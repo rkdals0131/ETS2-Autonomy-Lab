@@ -67,6 +67,7 @@ double bumper_s(const planning::World& w,const nlohmann::json& pose) {
 }
 } // namespace
 
+/// @brief 기록된 회사 출입구 충돌 위치에 닫힌 차단기 정지 목표 생성
 TEST(GateBarrier,TheClosedCompanyGateIsAStopWhereTheTruckHitIt) {
     const auto w=tick(0);
     ASSERT_EQ(w.barriers.size(),1u)<<"only the gate on the followed lane, not those of the crossing road or the way out";
@@ -83,6 +84,7 @@ TEST(GateBarrier,TheClosedCompanyGateIsAStopWhereTheTruckHitIt) {
     EXPECT_LT(d.distance_m,planning::BarrierStopSettings{}.range_m);
 }
 
+/// @brief 열리는 동안 대기하고 완전히 열린 뒤 통과 유지
 TEST(GateBarrier,StopsWhileItOpensAndGoesOnceOpenHoldingThroughIt) {
     const planning::BarrierStopSettings settings;
     planning::BarrierStopDecision previous;
@@ -115,6 +117,7 @@ TEST(GateBarrier,StopsWhileItOpensAndGoesOnceOpenHoldingThroughIt) {
     EXPECT_TRUE(planning::barrier_stop(w,settings,open).stop);
 }
 
+/// @brief 차단기가 작동하는 접근 거리 안에 정지선 설정
 TEST(GateBarrier,TheStopLineIsWithinTheReachThatOpenedTheGate) {
     // The gate began to open (state 1 -> 2) at 02:18:30.5 with the front bumper this far before the
     // arm; the truck stands its stop_margin_m (drive_speed's default 2 m) before the stop line.
@@ -125,6 +128,7 @@ TEST(GateBarrier,TheStopLineIsWithinTheReachThatOpenedTheGate) {
     EXPECT_LT(planning::BarrierStopSettings{}.line_before_m+2.0,opened_at);
 }
 
+/// @brief 반대편에서 같은 출입구로 접근해도 열릴 때까지 정지
 TEST(GateBarrier,TheSameGateTheOtherWayIsAStopUntilOpen) {
     const planning::BarrierStopSettings settings;
     const auto& c=fixture().at("northward");
@@ -145,6 +149,7 @@ TEST(GateBarrier,TheSameGateTheOtherWayIsAStopUntilOpen) {
     EXPECT_NEAR(w1.barriers.at(0).s_locator-bumper_s(w1,c.at("opening_started").at("pose")),13.3,.3);
 }
 
+/// @brief 신호기 정보를 차단기로 오인하지 않음
 TEST(GateBarrier,TrafficLightKeysOfKindTwoAreNoGate) {
     const auto& c=fixture().at("light_keys");
     const auto w=world_at(c.at("lane"),c.at("pose"),c.at("entries"));
@@ -159,6 +164,7 @@ TEST(GateBarrier,TrafficLightKeysOfKindTwoAreNoGate) {
     EXPECT_EQ(e.at("state").get<int>(),4);
 }
 
+/// @brief 반복 갱신 시 이전 차단기 항목 교체
 TEST(GateBarrier,ReplacesItsOwnEntriesEveryCall) {
     auto w=tick(0);
     const auto list=entries_of(fixture().at("ticks").at(0).at("entries"));
@@ -173,6 +179,7 @@ TEST(GateBarrier,ReplacesItsOwnEntriesEveryCall) {
 // driver took over at 03:36:17. The game never listed an entry with its key on that approach, its
 // list was not full (at most 52 of 64), and its nearest barrier entry (a company gate, open) stood
 // 46 m from the barrier.
+/// @brief 게임에 존재하지 않는 차단기로 인한 정지 방지
 TEST(GateBarrier,ABarrierTheGameDoesNotHaveIsNoStop) {
     const auto data=[] {std::ifstream in(ETS2_TEST_DATA "/drive-20261207-toll-not-in-game.json");return nlohmann::json::parse(in);}();
     const planning::BarrierStopSettings settings;
@@ -246,6 +253,7 @@ planning::Barrier plaza_event(int number) {
 // 19773.766), (6409.643, 19773.744). From pivot 2 that is dx 0.167, dy -2.957: along the forward axis (cos,
 // sin 0.0555) 0.003, to its right (sin, -cos) 2.962, within the 6 m arm. Pivot 26: dx -0.138, dy 2.545, to
 // the right -2.549 (its arm reaches the other way). Pivot 12: dx 0.465, dy -8.330, 8.343: beyond the arm.
+/// @brief 차단봉과 주행 차로의 실제 교차 위치 계산
 TEST(GateBarrier,ThePlazaArmThatCrossesTheLaneByHand) {
     const auto lane=plaza_lane();
     const auto p=lane->at(911.7331-lane->start_s);
@@ -263,6 +271,7 @@ TEST(GateBarrier,ThePlazaArmThatCrossesTheLaneByHand) {
 // 18:33:21.9: booth 26 open, booth 2 closed. The plaza's other booths are no gates of their own, so the
 // only barrier is booth 2 and it is a stop (booth 26 used to come in as a gate whose stop line lay 6 mm
 // nearer, and its open arm was a go).
+/// @brief 옆 부스가 열려 있어도 현재 차로 차단봉에 정지
 TEST(GateBarrier,TheRecordedPlazaStopsAtTheClosedArmBeside26Open) {
     planning::World w;
     w.lane=plaza_lane();w.path_s=895;w.gap_front_m=6;w.speed=8;w.semaphores_age_s=0;
@@ -279,6 +288,7 @@ TEST(GateBarrier,TheRecordedPlazaStopsAtTheClosedArmBeside26Open) {
 
 // An event that names the booth beside (26) joins the arm that crosses the lane: booth 2, its state and its
 // booth's type from the event.
+/// @brief 식별자가 가리키는 봉이 차로 밖이면 실제로 가로막는 봉 선택
 TEST(GateBarrier,AKeyWhoseArmMissesTheLaneTakesTheArmThatCrossesIt) {
     std::vector<planning::Barrier> barriers={plaza_event(26)};
     planning::join_barriers(barriers,plaza_entries(bs::closed,bs::open),plaza_lane(),6);

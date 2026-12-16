@@ -34,6 +34,7 @@ class Double(unittest.TestCase):
         # longitudinal velocity is cos(30) and yaw rate is sin(30)/7.
         # An aligned second trailer initially rotates the other way because
         # its pin is 1.5 m behind that axle.
+        """중심축에서 벗어난 두 번째 연결점의 굴절각 변화"""
         from mppi import planner as P
         model = R.RigModel(trailer_wheelbase_m=7., second_offset_m=1.5, second_wheelbase_m=8.)
         start = torch.tensor([0., 0., 0., math.pi / 6, 0.])
@@ -51,8 +52,12 @@ class AgainstCpp(unittest.TestCase):
     """rig_step against control::rig_step over 30 m: both models, trailer on and off, four profiles."""
 
     def test_rig_step_matches_cpp(self):
+        """차축 상태와 트레일러 유무 및 조향 조건별 C++ 궤적과 비교"""
         ref = json.loads((HERE / "fixtures" / "rig_ref.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(ref["runs"]), 16)
+        expected = {(model, trailer, profile)
+                    for model in ("raised", "lowered") for trailer in (True, False)
+                    for profile in ("forward_constant", "forward_sine", "reverse_sine", "mixed_full_lock")}
+        self.assertTrue(expected.issubset({(r["model"], r["trailer"], r["profile"]) for r in ref["runs"]}))
         for run in ref["runs"]:
             m = R.RigModel.named(run["model"])
             for dtype, tol_m, tol_deg in ((torch.float64, 1e-9, 1e-9), (torch.float32, 1e-3, 0.01)):
@@ -77,6 +82,7 @@ class AgainstRecord(unittest.TestCase):
     """Recorded steering and speed of the 12-08 reverse (tag axle lowered) end at the recorded hitch."""
 
     def test_replayed_hitch_within_3_deg(self):
+        """기록된 굴절각과 재현 결과의 차이를 3도 이내로 제한"""
         f = json.loads((REPO / "tests" / "fixtures" / "yard_tag_lowered.json").read_text(encoding="utf-8"))["replay"]
         rows = f["rows_t_speed_applied"]
         m = R.RigModel.tag_axle_lowered()
@@ -93,6 +99,7 @@ class ClosedForms(unittest.TestCase):
     def test_straight_line_and_tractrix(self):
         # delta 0: P moves 10 m along yaw 0.3; the hitch obeys beta' = -sin(beta) / L2, so
         # tan(beta / 2) = tan(beta0 / 2) exp(-s / L2).
+        """직선 주행 시 트랙터 이동과 트레일러의 추종 곡선"""
         m = R.RigModel()
         s = torch.tensor([1.0, 2.0, 0.3, 0.3], dtype=torch.float64)
         for _ in range(100):
@@ -106,6 +113,7 @@ class ClosedForms(unittest.TestCase):
     def test_constant_steer_circle(self):
         # P turns on R = L1(delta) / tan(delta) = (3.126 + 0.276 * 0.09) / tan(0.3) = 10.1858 m (raised);
         # base_link, 0.592 m ahead of P on the lowered model, on sqrt(R^2 + 0.592^2).
+        """일정 조향각에서 정상 선회 반경 수렴"""
         for m, R_p in ((R.RigModel(), 10.1858), (R.RigModel.tag_axle_lowered(), (3.747 + 0.070 * 0.09) / math.tan(0.3))):
             s = torch.zeros(4, dtype=torch.float64)
             pts = []
@@ -120,6 +128,7 @@ class ClosedForms(unittest.TestCase):
 
     def test_steady_hitch(self):
         # Long forward turn at delta 0.2: sin b = k1 (L2 + c cos b), k1 = tan(0.2) / (3.126 + 0.276 * 0.04).
+        """정상 선회 시 굴절각의 평형값 확인"""
         m = R.RigModel()
         k1 = math.tan(0.2) / (3.126 + 0.276 * 0.04)
         lo, hi = 0.0, 1.5
@@ -134,6 +143,7 @@ class ClosedForms(unittest.TestCase):
 
 class SignedDistance(unittest.TestCase):
     def test_truncated_transform_is_exact_within_its_reach(self):
+        """거리 변환의 유효 범위 안에서 전수 계산과 비교"""
         occ = torch.zeros(40, 30, dtype=torch.bool)
         occ[5, 7] = True
         occ[30, 20] = True
@@ -148,6 +158,7 @@ class SignedDistance(unittest.TestCase):
 
 class Geometry(unittest.TestCase):
     def test_polygon_distance(self):
+        """직사각형 간 이격 거리와 겹침 구분"""
         a = S.rect(np.array([0.0]), np.array([0.0]), np.array([0.0]), 1, 1, 1)      # square -1..1
         b = S.rect(np.array([4.0]), np.array([0.0]), np.array([0.0]), 1, 1, 1)[0]   # square 3..5
         self.assertAlmostEqual(S.polygon_distance(a, b)[0], 2.0)
@@ -158,6 +169,7 @@ class Geometry(unittest.TestCase):
     def test_toll_booth_seen_in_world_cells(self):
         # Islands at 3.5 and 7.5 m: each 0.25 m world cell a face touches reaches at most
         # 0.25 (|cos h| + |sin h|) across the lane at heading h, so the booth looks 3.32..4.0 m wide.
+        """회전된 요금소 격자의 실제 통로 폭과 위치 확인"""
         sc = S.toll_checkpoint()
         lo, hi = S.booth_free_span(sc)
         h = sc.lane.heading

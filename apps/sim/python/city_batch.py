@@ -144,13 +144,18 @@ def batch_output(run):
     return execute
 
 
+def development_runs(args):
+    from catalog.development import read_plan
+    return read_plan(args.plan)['runs']
+
+
 def start_history(runs):
     from run_history import Batch
     for run in runs:
         name = run['name']
         if Path(name).name != name or name in ('', '.', '..'):
             raise ValueError('Expected a run directory name')
-    return Batch('city')
+    return Batch('city_dev')
 
 
 def release_details(root, name):
@@ -186,7 +191,7 @@ def record_run(history, args, run, started, code, failed=False):
 
 @batch_output
 def run(args) -> int:
-    runs = json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]
+    runs = development_runs(args)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     exe = str((ROOT / args.exe).resolve())

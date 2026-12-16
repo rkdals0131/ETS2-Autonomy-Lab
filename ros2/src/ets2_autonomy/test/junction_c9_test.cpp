@@ -63,6 +63,7 @@ YieldSettings c9(bool parts=true) {
 }
 } // namespace
 
+/// @brief 추가 상호작용 판단을 끄면 기존 양보 규칙과 같은 결과
 TEST(JunctionC9,WithItsPartsOffItDecidesAsTheRuleAlone) {
     // Every combination of the truck's place and speed and a crosser's distance and speed, decided once and
     // as a sequence (the hold, the clearing): the same stops, lines, vehicles and reasons (C9 adds the cell).
@@ -97,6 +98,7 @@ TEST(JunctionC9,WithItsPartsOffItDecidesAsTheRuleAlone) {
     EXPECT_TRUE(d.stop);EXPECT_TRUE(d.cells.empty());EXPECT_FALSE(std::isfinite(d.cap_mps));EXPECT_TRUE(d.change.empty());
 }
 
+/// @brief 차체의 실제 후미 길이에 따라 충돌 구역 이탈 시각 보정
 TEST(JunctionC9,TheRealRearLeavesTheZoneSooner) {
     // Theirs in at 17.7 s (4 m/s, front 70.8 m before the zone): within ours (out 13.3 s with the 15 m rear)
     // plus the margin (4.54 s), not with the body's real rear (12.6 m: out 13.07 s).
@@ -118,6 +120,7 @@ TEST(JunctionC9,TheRealRearLeavesTheZoneSooner) {
     EXPECT_TRUE(planning::junction_yield(w,s,{}).stop);
 }
 
+/// @brief 정지선 앞에서 멈출 여유가 있을 때 대기 대신 감속 선택
 TEST(JunctionC9,SlowsInsteadOfWaitingWhileItCanStillStopAtTheLine) {
     // Theirs 9.25-10.75 s (margin 2.85 s), ours 10.6-13.3 s: the rule waits. Slowing lets it pass first:
     // the truck at the zone after 13.6 s. 7.5 m/s would do that but passes the line (90) at 11.6 s, before
@@ -147,6 +150,7 @@ TEST(JunctionC9,SlowsInsteadOfWaitingWhileItCanStillStopAtTheLine) {
     EXPECT_FALSE(next.stop);
 }
 
+/// @brief 감속으로 해결할 수 없으면 진행하지 않고 대기로 전환
 TEST(JunctionC9,ASlowThatNoLongerHoldsIsTheWaitNotAGo) {
     // The Slow of the test above, then the truck did not slow (10 m/s, front 13 m before the line: 4.5 m/s^2 to
     // stop there) and a crosser comes at once: no Slow holds. The rule alone, not held, stops where it can
@@ -163,6 +167,7 @@ TEST(JunctionC9,ASlowThatNoLongerHoldsIsTheWaitNotAGo) {
     EXPECT_DOUBLE_EQ(d.s,98.0);
 }
 
+/// @brief 정지선을 지나도 대기 결정을 유지하는 조건 확인
 TEST(JunctionC9,PastTheLineItCouldStopAtAHeldWaitStaysAWait) {
     // The truck 1 m past the yield line's reference point (90) at 2.5 m/s, a crosser in 2.1-3.6 s: holding
     // 2.5 m/s it would reach the zone after the crosser, but it is past the line already. Held (a yield last
@@ -177,6 +182,7 @@ TEST(JunctionC9,PastTheLineItCouldStopAtAHeldWaitStaysAWait) {
     EXPECT_TRUE(plain.stop);EXPECT_GT(plain.s,98);
 }
 
+/// @brief 통과 결정 후 교차로 접근 속도 제한
 TEST(JunctionC9,TheApproachCapOnAGo) {
     // 20 m/s, a crosser through before ours with 2 s to spare: a go, at most sqrt(2^2 + 2 * 1.5 * (90 - 20)).
     auto w=world();w.speed=w.set_speed=20;w.objects={crosser(7,115,3+2.25+5.4*12,5.4)};
@@ -195,6 +201,7 @@ TEST(JunctionC9,TheApproachCapOnAGo) {
     EXPECT_FALSE(std::isfinite(planning::junction_yield(w,s,{}).cap_mps));
 }
 
+/// @brief 상대가 멈출 수 없는 경우에 방어적 정지 적용
 TEST(JunctionC9,DefendsOnlyAgainstOneThatCannotStop) {
     // A flow below ours (4 under 5). At 12 m/s 24.75 m before the zone it needs 2.9 m/s^2 to stop: it may
     // not, and its time overlaps ours (the truck's front 40 m from the zone at 10 m/s): the truck gives way.
@@ -225,6 +232,7 @@ planning::World standoff() {
 }
 } // namespace
 
+/// @brief 상대가 계속 정지한 경우 천천히 진입한 뒤 통과
 TEST(JunctionC9,CreepsThenGoesWhenTheOtherStaysStanding) {
     auto w=standoff();
     YieldDecision plain,d;
@@ -265,6 +273,7 @@ TEST(JunctionC9,CreepsThenGoesWhenTheOtherStaysStanding) {
     EXPECT_TRUE(moved.stop) << moved.reason << " phase " << prediction::Interaction::phase_name(moved.interaction.phase) << " junction " << moved.junction;
 }
 
+/// @brief 서행 진입이 불가능할 때 교착 상태 기록
 TEST(JunctionC9,ADeadlockIsRecordedWhenNoCreepCanStart) {
     // No creeps allowed: after deadlock_s (6 s) of both standing it says so, waiting on.
     auto w=standoff();
@@ -279,6 +288,7 @@ TEST(JunctionC9,ADeadlockIsRecordedWhenNoCreepCanStart) {
     EXPECT_TRUE(d.change.empty());EXPECT_EQ(d.interaction.phase,prediction::Interaction::None);
 }
 
+/// @brief 접근 속도 상한과 표시되는 판단 내용 대조
 TEST(JunctionC9,TheSpeedCapAndTheDecisionWords) {
     planning::Context c;
     c.w=world();c.w.objects={crosser(7,115,70,7)};

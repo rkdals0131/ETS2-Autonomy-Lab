@@ -25,6 +25,7 @@ def car(x, y, yaw, v, a=0.0, kind=0, length=4.0, width=2.0, oid=1):
 
 class MeasureTest(unittest.TestCase):
     def test_iou_and_corridor_counts_on_hand_made_grids(self):
+        """직접 구성한 격자에서 점유 중첩과 주행 영역 오검출 집계"""
         truth = np.zeros((2, G.ROWS, G.COLS), bool)
         pred = np.zeros_like(truth)
         known = np.ones_like(truth)
@@ -46,6 +47,7 @@ class MeasureTest(unittest.TestCase):
 
     def test_corridor_is_the_path_capsule_on_to_the_front_bumper(self):
         # Straight path to x = 10 at 6 s (the 8 s point is left out), width 2.0, front 4.66 m.
+        """차량 폭과 앞범퍼 위치를 반영한 주행 영역"""
         sample = {"ego": {"size": {"width_m": 2.0, "front_m": 4.66, "rear_m": 2.29, "length_m": 6.95}},
                   "future": [[2.0, 10 / 3, 0, 0, 5, 0], [4.0, 20 / 3, 0, 0, 5, 0], [6.0, 10.0, 0, 0, 5, 0],
                              [8.0, 30.0, 0, 0, 5, 0]]}
@@ -63,6 +65,7 @@ class MeasureTest(unittest.TestCase):
 
 class PredictorTest(unittest.TestCase):
     def test_constant_velocity_moves_a_box_along_its_heading(self):
+        """등속 예측 시 차량 방향과 차종 유지"""
         sample = {"objects": [car(10.0, 0.0, 0.0, 10.0), car(10.0, 0.0, math.pi / 2, 4.0, oid=2)]}
         occ = O.constant_velocity(sample)
         # 1 s: the first at (20, 0): x 18..22 -> rows 116..123, y -1..1 -> cols 78..81; the second
@@ -76,6 +79,7 @@ class PredictorTest(unittest.TestCase):
 
     def test_line_predictor_follows_a_junction_curve_the_car_heads_into(self):
         # Curve from (5, 0) on to (20, 0), left to (20, 20); the car at the origin heading +x at 5 m/s.
+        """교차로에서 진입 방향과 이어지는 곡선을 따라 예측"""
         line = {"kind": "junction", "pts": [[5, 0], [20, 0], [20, 20]]}
         sample = {"objects": [car(0.0, 0.0, 0.0, 5.0)], "scene_lines": [line]}
         occ = O.line_predictor(sample)
@@ -89,6 +93,7 @@ class PredictorTest(unittest.TestCase):
         self.assertEqual(len(O.branches(O._rows(sample)[0], O.junction_lines({"scene_lines": [back]}))), 0)
 
     def test_line_predictor_standing_launch_parked_held_and_braking(self):
+        """정차 후 출발과 주차 유지 및 제동 가설 구분"""
         times = (2.0, 6.0)
         # Standing car: stays and launches at 1.5 m/s^2 (2 s: 3 m; 6 s: 27 m, under 13.9 m/s).
         hyps = O.line_hypotheses(O._rows({"objects": [car(0, 0, 0, 0.0)]}), [], times)

@@ -41,7 +41,7 @@ scripts = ["ros2/activate.bat"]
 env = { ROS_DOMAIN_ID = "42", RMW_IMPLEMENTATION = "rmw_fastrtps_cpp", ROS_AUTOMATIC_DISCOVERY_RANGE = "SYSTEM_DEFAULT", FASTDDS_BUILTIN_TRANSPORTS = "UDPv4" }
 
 [tasks]
-build = { cmd = "colcon build --merge-install --packages-select ets2_msgs ets2_relay ets2_sensor_degradation ets2_autonomy --cmake-args -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON", cwd = "ros2" }
+build = { cmd = "colcon build --merge-install --packages-select ets2_msgs ets2_relay ets2_sensor_degradation ets2_autonomy --cmake-args -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DPython3_EXECUTABLE:FILEPATH=\"$CONDA_PREFIX/python.exe\"", cwd = "ros2" }
 # Relay alone (host only): pixi run relay bridge/config/bridge.local.json [stop-event] [--input-only]
 relay = { cmd = "ros2/install/lib/ets2_relay/ets2_relay.exe" }
 # Detached GUI: the activated environment passes to pythonw and everything it starts.
@@ -50,13 +50,17 @@ launcher = { cmd = "cmd /c start \"\" pythonw apps/launcher/launcher.py" }
 # ot/ tests). test-python: the unittest cases in tests/python (tools, no game). test: build,
 # test-portable, test-python, then the gtests of ets2_relay, ets2_sensor_degradation and
 # ets2_autonomy (colcon).
+workbench = { cmd = "python tools/catalog/cli.py" }
 verify = { cmd = "python tools/verify.py" }
-test-city = { cmd = "cmake -S apps/sim -B apps/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build apps/sim/build && python tools/verify.py city" }
+test-city = { cmd = "cmake -S apps/sim -B apps/sim/build -G Ninja -DPython3_EXECUTABLE:FILEPATH=\"$CONDA_PREFIX/python.exe\" -DCMAKE_BUILD_TYPE=Release && cmake --build apps/sim/build && python tools/verify.py city" }
 test-learn = { cmd = "python tools/verify.py learn" }
-ci = { depends-on = ["test", "test-city"] }
+verify-links = { cmd = "python tools/verify.py links" }
+verify-changed = { cmd = "python tools/verify.py changed" }
+verify-inventory = { cmd = "python tools/verify.py inventory" }
+ci = { depends-on = ["test", "test-city"], cmd = 'cmd /d /c "call ros2\install\local_setup.bat && python tools/verify.py inventory"' }
 test-portable = { cmd = "cmake -S tests -B tests/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build tests/build && python tools/verify.py portable" }
 test-python = { cmd = "python tools/verify.py python" }
-test = { cmd = "colcon test --merge-install --packages-select ets2_relay ets2_sensor_degradation ets2_autonomy && colcon test-result --verbose", cwd = "ros2", depends-on = ["build", "test-portable", "test-python"] }
+test = { cmd = 'cmd /d /c "call ros2\install\local_setup.bat && python tools/verify.py ros"', depends-on = ["build", "test-portable", "test-python"] }
 # Comment lint (tools/lint_comments.py): lint-comments checks only the comment lines changed against HEAD
 # (exit 1 on any finding); lint-comments-all checks every hand-written production file.
 lint-comments = { cmd = "python tools/lint_comments.py --diff HEAD" }

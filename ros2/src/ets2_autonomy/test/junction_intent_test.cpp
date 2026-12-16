@@ -80,6 +80,7 @@ const planning::YieldTrace::Vehicle* traced(const planning::YieldTrace& t,uint64
 }
 } // namespace
 
+/// @brief 충돌 곡선과 같은 연결 구간을 지나는 차량 식별
 TEST(JunctionIntent,PassesWithASlotOfTheConflictsCurve) {
     const auto a=intent(7,{road_lane(60),prefab_part(30,prefab,0,1,3,12),road_lane(200)},{{1,9},{1,14}});
     const auto v=planning::exit_intent(&a,query());
@@ -87,6 +88,7 @@ TEST(JunctionIntent,PassesWithASlotOfTheConflictsCurve) {
     EXPECT_EQ(v.why,"slot of curve 14 on segment 1");
 }
 
+/// @brief 진입 구간과 출구 정보로 먼저 빠져나갈 차량 식별
 TEST(JunctionIntent,LeavesWithoutASlotAndAnExitNode) {
     const auto a=intent(7,{road_lane(60),prefab_part(30,prefab,0,2,3,9),road_lane(200)},{{1,9}});
     auto v=planning::exit_intent(&a,query());
@@ -104,6 +106,7 @@ TEST(JunctionIntent,LeavesWithoutASlotAndAnExitNode) {
     EXPECT_EQ(v.exit,ExitIntent::Unknown);EXPECT_EQ(v.why,"leaves into a prefab part of an unknown map item");
 }
 
+/// @brief 차량 진로를 특정할 수 없을 때 미상으로 유지
 TEST(JunctionIntent,UnknownWhenTheListsCannotTell) {
     // No intent, no curve for the flow.
     EXPECT_EQ(planning::exit_intent(nullptr,query()).exit,ExitIntent::Unknown);
@@ -130,6 +133,7 @@ TEST(JunctionIntent,UnknownWhenTheListsCannotTell) {
     EXPECT_EQ(planning::exit_intent(&none,query()).exit,ExitIntent::Unknown);
 }
 
+/// @brief 식별자가 없는 차량은 위치로 출구 추정
 TEST(JunctionIntent,ByPositionWithoutTheUid) {
     // Inside the prefab by the flow line (centre 20 m past its entry): segment 0, uids not read.
     const auto in=intent(7,{prefab_part(30,0,-1,1),road_lane(200)},{{0,9}});
@@ -157,6 +161,7 @@ TEST(JunctionIntent,ByPositionWithoutTheUid) {
     EXPECT_EQ(planning::exit_intent(&both,query(NAN),IntentMatch::Uid).by,"uid");
 }
 
+/// @brief 차량 식별자와 위치로 추정한 출구의 일치 여부 확인
 TEST(JunctionIntent,AutoTakesTheUidAndChecksItAgainstThePosition) {
     // By uid the prefab is segment 2 and left without a slot; by position (inside a prefab now) segment 0,
     // which has a slot of curve 12: they disagree, unknown.
@@ -197,6 +202,7 @@ Message two_vehicles() {
 }
 } // namespace
 
+/// @brief 교통 상태 배열에서 차량별 회전 의도 복원
 TEST(JunctionIntent,FromTheTrafficStateArrays) {
     auto m=two_vehicles();
     auto out=planning::intents_from_message(m);
@@ -218,6 +224,7 @@ TEST(JunctionIntent,FromTheTrafficStateArrays) {
     EXPECT_FALSE(planning::intents_from_message(m));
 }
 
+/// @brief 교차로 내부 곡선과 충돌 이벤트 연결
 TEST(JunctionIntent,ConflictEventCurveAndInPrefab) {
     const auto e=nlohmann::json::parse(R"({"type":"conflict","s":296.4,"prefab":"4ba11321f870001","kind":"merge","radius_m":7.3,"own_priority":6,
         "others":[{"priority":12,"curve":33,"signal":null,"approach":[[1,2],[3,4]],"approach_m":2.83,"in_prefab_m":61.5},
@@ -231,6 +238,7 @@ TEST(JunctionIntent,ConflictEventCurveAndInPrefab) {
     EXPECT_EQ(planning::yield_detail::intent_curves(*c,c->others[0]),std::vector<int>{33});
 }
 
+/// @brief 진로 예측 해제와 관찰 전용 및 제어 적용의 차이 비교
 TEST(JunctionIntentYield,OffShadowAndOn) {
     // The truck at 10 m/s from 0 (in the zone 10.6-13.3 s), a vehicle 70 m out at 7 m/s (9.25-10.75 s):
     // it gives way to it. The vehicle's plan leaves the prefab at node 1 without the conflict's slot.
@@ -272,6 +280,7 @@ TEST(JunctionIntentYield,OffShadowAndOn) {
     EXPECT_EQ(traced(trace,7)->intent,"");
 }
 
+/// @brief 충돌 구역 근처에서 기존 진로 추정 유지
 TEST(JunctionIntentYield,KeptNearTheZone) {
     // The truck standing at its stop line (front at 96: in the zone 7.5-11.8 s). A vehicle inside the
     // prefab at 1 m/s that leaves before the conflict:
@@ -298,6 +307,7 @@ TEST(JunctionIntentYield,KeptNearTheZone) {
     EXPECT_TRUE(planning::junction_yield(w,s,{}).stop);
 }
 
+/// @brief 관측 변화에도 확정된 진로 판단 유지
 TEST(JunctionIntentYield,TheVerdictHolds) {
     // Judged to leave at t 0: the truck goes. Its intent then gone (unknown): still leaving for 3 s after
     // the last definite verdict, then given way to again.
@@ -330,6 +340,7 @@ TEST(JunctionIntentYield,TheVerdictHolds) {
     EXPECT_FALSE(planning::junction_yield(w,s,{}).stop);
 }
 
+/// @brief 진로 예측을 다르게 적용했을 때의 양보 결정을 기록
 TEST(JunctionIntentYield,TheTreeRecordsTheOtherWay) {
     planning::Context c;
     BT::BehaviorTreeFactory factory;

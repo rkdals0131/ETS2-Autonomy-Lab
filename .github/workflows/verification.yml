@@ -21,11 +21,37 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Install SCS SDK headers for the gameplay event test
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP scs_sdk_1_15.zip
+          Invoke-WebRequest https://download.eurotrucksimulator2.com/scs_sdk_1_15.zip -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '77504f14d2ac1405ba70ee3a97351662adbb39c0cf9d3a085423f01d37bc28ec') {
+            throw 'SCS SDK 1.15 checksum mismatch'
+          }
+          Expand-Archive $archive -DestinationPath research/sdk
       - uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c
+      - name: Build the shared memory reader without the game plugin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ot/dist | Out-Null
+          Set-Location ot/dist
+          cl /nologo /LD /MT /std:c++latest /EHsc /utf-8 /guard:cf /DWIN32_LEAN_AND_MEAN /DNOMINMAX ../native/ipc_reader.cpp /link /OUT:ot_ipc.dll /guard:cf /DYNAMICBASE /NXCOMPAT
       - uses: prefix-dev/setup-pixi@82d477f15f3a381dbcc8adc1206ce643fe110fb7
         with:
           locked: true
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        id: learn
+        with:
+          python-version: '3.13'
+      - name: Install CPU dependencies for collecting learning tests
+        run: python -m pip install -r apps/learn/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
       - run: pixi run --locked ci
+        env:
+          PYTHONUTF8: '1'
+          ETS2_LEARN_PYTHON: ${{ steps.learn.outputs.python-path }}
+          VERIFY_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -46,6 +72,7 @@ jobs:
         shell: pwsh
         run: |
           & $env:ETS2_LEARN_PYTHON -E -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 'CUDA unavailable')"
+      - run: pixi run --locked verify-inventory learn
       - run: pixi run --locked test-learn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

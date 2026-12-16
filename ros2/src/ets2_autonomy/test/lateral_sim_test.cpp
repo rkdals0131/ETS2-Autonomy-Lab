@@ -195,6 +195,7 @@ Scenario arc(double radius,double speed) {
 }
 } // namespace
 
+/// @brief 제한 구간 탐색과 전체 경로 탐색의 위치 및 횡편차 대조
 TEST(LanePath,WindowedTrackMatchesFullScan) {
     LanePath windowed(PathBuilder{}.add(50,0).add(800,1/300.0).add(300,-1/500.0).points,3.5);
     LanePath full=windowed;
@@ -206,6 +207,7 @@ TEST(LanePath,WindowedTrackMatchesFullScan) {
     }
 }
 
+/// @brief 원호의 방향과 반경에 따른 곡률 확인
 TEST(LanePath,CurvatureOfArcs) {
     LanePath lane(PathBuilder{}.add(100,0).add(400,1/400.0).add(400,-1/1000.0).points,3.5);
     EXPECT_NEAR(lane.curvature(50,5),0,1e-9);
@@ -213,6 +215,7 @@ TEST(LanePath,CurvatureOfArcs) {
     EXPECT_NEAR(lane.curvature(700,5),-1/1000.0,1e-6);
 }
 
+/// @brief 연장한 경로와 한 번에 생성한 경로의 진행거리 및 곡률 비교
 TEST(LanePath,ExtendMatchesWholePath) {
     const auto all=PathBuilder{}.add(50,0).add(600,1/300.0).add(400,-1/700.0).add(200,0).points;
     const LanePath whole(all,3.5);
@@ -229,6 +232,7 @@ TEST(LanePath,ExtendMatchesWholePath) {
     for(double s=0;s<whole.points.back().s;s+=3.7) EXPECT_EQ(rolling.curvature(s,6),whole.curvature(s,6));
 }
 
+/// @brief 지도 갱신 후 기존 차로를 연장해도 진행 위치 유지
 TEST(LanePath,ExtendFromProviderRevision) {
     // Two revisions of a rolling provider file: the second drops points behind the
     // vehicle (start_s > 0) and appends ahead.
@@ -409,6 +413,7 @@ TEST(LateralSim,SoftEngagement) {
     }
 }
 
+/// @brief 차로 변경 기준 궤적의 횡편차와 최대 변화량 검사
 TEST(LaneMerge,ReferenceShape) {
     const auto merge=LaneMerge::start(100,2.0,.03,25);
     const auto a=merge.at(100);EXPECT_NEAR(a.offset,2.0,1e-12);EXPECT_NEAR(a.heading,.03,1e-12);
@@ -473,6 +478,7 @@ TEST(LateralSim,ModelPredictive) {
     EXPECT_LT(now.max_offset,.08); // curvature step reversals: cut on purpose by the jerk weight
 }
 
+/// @brief 원호 차로와 선행차 표시의 위치 확인
 TEST(Hud,ArcLaneAndLeadBar) {
     // Left arc R100 from the origin heading +x: every point 100 m from the centre (0, 100).
     auto arc=hud::arc(0,0,0,1/100.0,50);
@@ -488,6 +494,7 @@ TEST(Hud,ArcLaneAndLeadBar) {
     EXPECT_NEAR(ribbon.front()[0],10,1e-9);EXPECT_NEAR(ribbon.back()[0],lane.points.back().s,1e-9);
 }
 
+/// @brief 제어 상태에 따라 표시할 경로와 표식 선택
 TEST(Hud,MarksForEachState) {
     hud::Composer composer;
     hud::Inputs in;in.ego_yaw=0;in.lane_width=3.5;
@@ -524,6 +531,7 @@ TEST(Hud,MarksForEachState) {
     EXPECT_EQ(composer.update(in,.033).size(),1u);EXPECT_EQ(composer.join(),0);
 }
 
+/// @brief 점선과 화면 반경 밖 표시의 경계 검사
 TEST(Hud,SceneDashesAndViewRadius) {
     // A 20 m lane divider from arc length 1 (dashes on 0-3, 6-9, ...), a centre line, a light.
     const auto data=nlohmann::json::parse(R"({"frame_id":"world","center":[0,0,0],"radius_m":120,
@@ -544,6 +552,7 @@ TEST(Hud,SceneDashesAndViewRadius) {
     EXPECT_EQ(hud::within(scene.centre,0,0,6).size(),4u);
 }
 
+/// @brief 보조축 상승에 따른 차량 후방 기준점 이동
 TEST(KinematicAxles,TagAxleMovesTheRearPoint) {
     const std::map<uint32_t,AxleWheel> wheels{{0,{3.158,true,false}},{1,{3.158,true,false}},{2,{0,false,false}},
                                               {3,{0,false,false}},{4,{-1.295,false,true}},{5,{-1.295,false,true}}};

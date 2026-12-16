@@ -31,6 +31,7 @@ mppi::Frame driving() {
 }
 } // namespace
 
+/// @brief 명령 표본 사이의 보간과 마지막 시점 이후 처리
 TEST(MppiDrive,ControlsBetweenAndPastTheSteps) {
     std::string why;
     const auto a=mppi::answer_from(answer(),why);
@@ -51,6 +52,7 @@ TEST(MppiDrive,ControlsBetweenAndPastTheSteps) {
     EXPECT_DOUBLE_EQ(direct_steer({1.3,0,0}),1.0);EXPECT_DOUBLE_EQ(direct_steer({-1.3,0,0}),-1.0);
 }
 
+/// @brief 유효하지 않은 MPPI 응답 거부
 TEST(MppiDrive,InvalidAnswers) {
     std::string why;
     auto m=answer();m["controls"]["steer"]=nlohmann::json::array({0.0});
@@ -66,6 +68,7 @@ TEST(MppiDrive,InvalidAnswers) {
     EXPECT_FALSE(mppi::answer_from(nlohmann::json::parse(R"({"kind":"child","state":"exited"})"),why));
 }
 
+/// @brief 제어 권한과 응답 유효성의 판단 순서 확인
 TEST(MppiDrive,GateOrder) {
     const mppi::Settings s;   // 0.3 s
     using W=mppi::Why;
@@ -90,6 +93,7 @@ TEST(MppiDrive,GateOrder) {
     f=driving();f.answer_age_s=1;f.driver_steering=true;EXPECT_EQ(mppi::gate(f,s),W::Stale);
 }
 
+/// @brief 수신 메시지에 맞춰 최신 제어 상태 갱신
 TEST(MppiDrive,StateFollowsTheMessages) {
     mppi::State st;
     st.receive(answer());
@@ -108,6 +112,7 @@ TEST(MppiDrive,StateFollowsTheMessages) {
     EXPECT_TRUE(st.changed(mppi::Why::Stale));EXPECT_FALSE(st.changed(mppi::Why::Stale));EXPECT_TRUE(st.changed(mppi::Why::Drives));
 }
 
+/// @brief 자식 프로세스의 응답을 제어 적용 판단까지 전달
 TEST(MppiDrive,ChildAnswerMessageReachesTheGate) {
     // The child's line (traj_policy.py mppi) as the planner publishes it, read back by drive_speed.
     const std::string line=R"({"traj":[[0.0,0,0,0,8]],"lever":-1,"branch":"left/go","solve_ms":28.4,"controls":{"dt":0.1,"steer":[0.1,0.1],"accel":[0.3]}})";
@@ -124,6 +129,7 @@ TEST(MppiDrive,ChildAnswerMessageReachesTheGate) {
     st.receive(broken);EXPECT_TRUE(st.invalid);
 }
 
+/// @brief 예측 궤적을 세계 좌표로 복원
 TEST(MppiDrive,AnswerPathInTheWorld) {
     // pose (100, 50) heading +y (pi/2): the row's x ahead is +y in the world, its y (left) is -x.
     auto m=answer();
@@ -141,6 +147,7 @@ TEST(MppiDrive,AnswerPathInTheWorld) {
     EXPECT_TRUE(mppi::answer_from(m,why)->path.empty());
 }
 
+/// @brief MPPI 차로 변경 중 차로 유지 제어가 계획 경로 추종
 TEST(MppiDrive,LaneKeptOnMppisPathDuringItsLaneChange) {
     // A straight lane along +x, 3.5 m wide; MPPI's path moves 3.5 m left from x 40 to x 60 (0.175 m per m).
     std::vector<std::array<double,2>> xy;
@@ -168,6 +175,7 @@ TEST(MppiDrive,LaneKeptOnMppisPathDuringItsLaneChange) {
     EXPECT_EQ(mppi::gate(off,{}),mppi::Why::LccOff);
 }
 
+/// @brief 트럭 아래에서 끝나는 차로 구별
 TEST(MppiDrive,LaneEndsUnderTheTruck) {
     // A straight 200 m lane whose lane_end at s 100 merges into the lane on its left; the truck from s 90 to 110.
     LanePath lane(std::vector<std::array<double,2>>{{0,0},{200,0}},3.5);
@@ -186,6 +194,7 @@ TEST(MppiDrive,LaneEndsUnderTheTruck) {
     EXPECT_FALSE(lane_ends_under(lane,190,205,1,same));
 }
 
+/// @brief 특수 조작 중 MPPI 제어권 반환
 TEST(MppiDrive,ManeuversHandBack) {
     using W=mppi::Why;
     auto f=driving();f.make_room=true;
@@ -212,6 +221,7 @@ std::optional<double> cycle(VirtualEps& eps,std::optional<double> lcc,std::optio
 }
 } // namespace
 
+/// @brief 한 제어 주기에서 목표 조향 명령을 향해 한 번만 갱신
 TEST(SteerCycle,MppiDrivingStepsOnceTowardItsCommand) {
     VirtualEps eps;
     // LCC wishes +1, MPPI -1: one step toward -1 (two calls would leave the target at 0).
@@ -224,6 +234,7 @@ TEST(SteerCycle,MppiDrivingStepsOnceTowardItsCommand) {
     EXPECT_NEAR(eps.target,-2*one_step,1e-12);
 }
 
+/// @brief 차로 유지 단독 제어와 조향 주체 부재 구분
 TEST(SteerCycle,LccAloneAndNobody) {
     VirtualEps eps;
     const auto u=cycle(eps,1.0,std::nullopt,std::nullopt);
@@ -234,6 +245,7 @@ TEST(SteerCycle,LccAloneAndNobody) {
     EXPECT_NEAR(eps.target,one_step,1e-12);
 }
 
+/// @brief 제어권 반환과 특수 조작 중 조향 출력 확인
 TEST(SteerCycle,HandBackAndManeuvers) {
     VirtualEps eps;
     // Two MPPI cycles toward -1 (-0.02), then LCC takes back toward +1 from MPPI's target: -0.01.
@@ -252,6 +264,7 @@ TEST(SteerCycle,HandBackAndManeuvers) {
     EXPECT_NEAR(eps.target,one_step,1e-12);
 }
 
+/// @brief 조향 보간 중 변화율의 연속성 유지
 TEST(DirectControl,SmoothSteeringHasAContinuousRate) {
     // Steps 0, 0.1, 0.1, 0 every 0.1 s: slopes per step at the steps 0.1 (first to second), 0.05, -0.05, 0 (the last).
     DirectControl c;
@@ -299,6 +312,7 @@ DirectControl controls(std::vector<double> steer,double accel) {
 }
 } // namespace
 
+/// @brief 정지한 트럭의 조향각 보존
 TEST(DirectHold,StandingSteeringStaysWhereItIs) {
     // Standing with the brake request -0.5, answers every 0.1 s at -0.02 and +0.02 in turn, applied 0.05: the target
     // stays at 0.05 and the input at (0 + 0 * 0.05 + 6.5 * 0) / 0.65 = 0 (no centering at a standstill).
@@ -321,6 +335,7 @@ TEST(DirectHold,StandingSteeringStaysWhereItIs) {
     EXPECT_EQ(m.hold.update(0,-.5,.04,standing),.03);
 }
 
+/// @brief 표본 사이에 새 계획이 도착해도 제어 명령 연속성 유지
 TEST(SteerJoin,NewAnswerBetweenStepsContinues) {
     // Answer A: 0, 0.05, 0.10, 0.15 (0.5 /s, a straight line); frames at 0.02 s. Answer B, scene at 0.13 s, holds 0.2.
     const auto a=controls({0,.05,.1,.15},0),b=controls({.2,.2,.2},0);
@@ -341,6 +356,7 @@ TEST(SteerJoin,NewAnswerBetweenStepsContinues) {
     EXPECT_FALSE(join.joining());
 }
 
+/// @brief MPPI와 차로 유지 제어 사이에서 조향 인계
 TEST(SteerJoin,HandoversBetweenMppiAndLcc) {
     VirtualEps eps;SteerJoin join;
     const auto cycle=[&](std::optional<double> lcc,std::optional<double> direct,double rate,std::optional<double> maneuver) {
@@ -372,6 +388,7 @@ TEST(SteerJoin,HandoversBetweenMppiAndLcc) {
     EXPECT_DOUBLE_EQ(eps.target,.3);
 }
 
+/// @brief 계획기 방향지시 명령의 유효 시간 확인
 TEST(MppiDrive,PlannersLeverWatch) {
     const mppi::Settings s;   // 0.3 s
     mppi::LeverWatch w;
@@ -388,6 +405,7 @@ TEST(MppiDrive,PlannersLeverWatch) {
     w.receive(nlohmann::json::parse(R"({"kind":"child","state":"exited"})"));EXPECT_FALSE(w.at(1000000000,s));
 }
 
+/// @brief 차로 변경 요청부터 완료까지 같은 사건으로 기록
 TEST(LaneChangeLog,MppisChangeFromAskToEnd) {
     lane_change_log::Log log;
     lane_change_log::Frame f;
@@ -412,6 +430,7 @@ TEST(LaneChangeLog,MppisChangeFromAskToEnd) {
     EXPECT_TRUE(log.json().is_null());
 }
 
+/// @brief 행동 트리와 운전자 및 차로 재인식에 따른 변경 구별
 TEST(LaneChangeLog,TreeDriverAndReFound) {
     lane_change_log::Log log;
     lane_change_log::Frame f;
@@ -439,6 +458,7 @@ TEST(LaneChangeLog,TreeDriverAndReFound) {
     EXPECT_EQ(log.update(f).at(0),"Lane change asked: right by MPPI");
 }
 
+/// @brief 방향지시가 계속 켜진 동안 새로운 변경 사건을 만들지 않음
 TEST(LaneChangeLog,NoNewChangeWhileTheLeverStaysOn) {
     // The driver's change done with the lever still on: nothing opens until it goes off.
     lane_change_log::Log log;
@@ -457,6 +477,7 @@ TEST(LaneChangeLog,NoNewChangeWhileTheLeverStaysOn) {
 
 #ifdef _WIN32
 // A real child process (the environment's python): one answer per scene, then its exit is reported.
+/// @brief 자식 프로세스의 정상 응답 이후 종료 상태 전달
 TEST(MppiChildProcess,AnswersThenReportsItsExit) {
     const auto dir=std::filesystem::temp_directory_path()/"mppi_child_test";
     std::filesystem::create_directories(dir);

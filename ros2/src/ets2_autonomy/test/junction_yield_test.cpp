@@ -66,6 +66,7 @@ YieldDecision decide(const planning::World& w,const YieldDecision& previous={}) 
 }
 } // namespace
 
+/// @brief 지도에서 교차로 진입 구간과 충돌 지점 추출
 TEST(JunctionEvents,ParseTheProvidersEvents) {
     const auto events=nlohmann::json::parse(R"([
         {"type":"junction","s":281.2,"s_end":309.8,"prefab":"4ba11321f870001","turn_deg":-89.5,"priority":10,
@@ -108,6 +109,7 @@ TEST(JunctionEvents,ParseTheProvidersEvents) {
     EXPECT_FALSE(conflicts[0].others[0].signal_known);
 }
 
+/// @brief 통과 시간이 겹치면 우선순위가 높은 차량에 양보
 TEST(JunctionYield,GivesWayToAHigherPriorityFlowWhenTheTimesOverlap) {
     // Ours: 10.6 to 13.3 s. Theirs at 7 m/s from 70 m: 9.25 to 10.75 s, within the 2 s margin.
     auto w=world();
@@ -148,6 +150,7 @@ TEST(JunctionYield,GivesWayToAHigherPriorityFlowWhenTheTimesOverlap) {
     EXPECT_NEAR(d.ours_in,.75+std::sqrt(2*106/.7),.01);EXPECT_NEAR(d.ours_out,.75+std::sqrt(2*133/.7),.01);
 }
 
+/// @brief 우선순위가 같을 때 도착 순서 적용
 TEST(JunctionYield,EqualPriorityFirstComeFirstServed) {
     auto w=world();w.conflicts={crossing(115,5)};
     w.objects={crosser(7,115,70,7)};                                   // in at 9.25 s, before ours (10.6 s)
@@ -161,6 +164,7 @@ TEST(JunctionYield,EqualPriorityFirstComeFirstServed) {
     EXPECT_FALSE(decide(w).stop);
 }
 
+/// @brief 적색 신호로 차단된 접근 차량 제외
 TEST(JunctionYield,ARedLightEmptiesTheFlow) {
     auto w=world();
     w.conflicts[0].others[0].signal=true;w.conflicts[0].others[0].signal_prefab_uid=light_uid;w.conflicts[0].others[0].signal_number=2;
@@ -184,6 +188,7 @@ TEST(JunctionYield,ARedLightEmptiesTheFlow) {
     EXPECT_TRUE(decide(w).stop);
 }
 
+/// @brief 정차한 차량의 대기와 출발 가능성 구분
 TEST(JunctionYield,StoppedVehiclesWaitingOrAboutToGo) {
     // The truck 60 m on: its interval 4.6 to 7.3 s.
     auto w=world(60);
@@ -204,6 +209,7 @@ TEST(JunctionYield,StoppedVehiclesWaitingOrAboutToGo) {
     EXPECT_FALSE(decide(w).stop);
 }
 
+/// @brief 트랙터와 연결된 트레일러를 함께 이동시켜 점유 시간 계산
 TEST(JunctionYield,AnAiTrailerMovesWithItsTractor) {
     auto w=world(60);                                                  // ours 4.6 to 7.3 s
     // The tractor (6 m) past the conflict point, 10 m/s; its trailer (13.6 m, its own speed 0 in the
@@ -230,6 +236,7 @@ TEST(JunctionYield,AnAiTrailerMovesWithItsTractor) {
     EXPECT_FALSE(decide(w).stop);
 }
 
+/// @brief 고속도로 합류를 교차로 정지 대상으로 처리하지 않음
 TEST(JunctionYield,MotorwayMergesAreNotStops) {
     // The other flow merging from the right at about 10 degrees into the conflict point at 115.
     auto w=world(60);
@@ -274,6 +281,7 @@ TEST(JunctionYield,MotorwayMergesAreNotStops) {
     EXPECT_FALSE(planning::yield_detail::on_ramp_merge(lane_at(0),j,merge,{}));
 }
 
+/// @brief 정지 위치를 지난 뒤 이미 결정한 통과 유지
 TEST(JunctionYield,CommittedOncePastTheStopPosition) {
     auto w=world(60);w.objects={crosser(7,115,15,0)};
     const auto held=decide(w);
@@ -292,6 +300,7 @@ TEST(JunctionYield,CommittedOncePastTheStopPosition) {
     EXPECT_FALSE(decide(w).junction);
 }
 
+/// @brief 점유 시간이 겹치지 않는 상태가 0.5초 이어지면 양보 해제
 TEST(JunctionYield,ReleasedHalfASecondAfterTheOverlapGoes) {
     auto w=world(60);w.t=10;w.objects={crosser(7,115,15,0)};
     auto d=decide(w);
@@ -310,6 +319,7 @@ TEST(JunctionYield,ReleasedHalfASecondAfterTheOverlapGoes) {
     EXPECT_TRUE(d.stop);EXPECT_NE(d.reason,"clearing");EXPECT_TRUE(std::isnan(d.clear_since));
 }
 
+/// @brief 남은 거리에서 정지할 수 없을 때 통과 선택
 TEST(JunctionYield,TooCloseToStopGoesThrough) {
     // 20 m/s, the stop line 30 m ahead of the front bumper: 7.1 m/s^2 to stop 2 m before it.
     auto w=world(62);w.speed=w.set_speed=20;
@@ -328,6 +338,7 @@ TEST(JunctionYield,TooCloseToStopGoesThrough) {
 // The stopping distance of a late yield: 0.6 s at the truck's speed, then 2.5 m/s^2. The ACC goes to its
 // emergency below 2.0 s TTC to the stop point's virtual lead (closing faster than 3 m/s): a line moved to
 // 2.5 m/s^2 alone gave TTC v/5 + 5/v, 2.0 s at 5 m/s.
+/// @brief 늦게 나타난 양보선에서도 반응 거리 확보
 TEST(JunctionYield,ALateYieldLineLeavesTheReactionDistance) {
     // 5 m/s, the front bumper at 92, 6 m before the stop line: 3 + 5 m to stop, the line moved to 92 + 8 + 2.
     auto w=world(86);w.speed=5;w.objects={crosser(7,115,30,7)};
@@ -357,6 +368,7 @@ TEST(JunctionYield,ALateYieldLineLeavesTheReactionDistance) {
     EXPECT_DOUBLE_EQ(planning::yield_detail::stopping_m(s,1),.6+.2);
 }
 
+/// @brief 오래된 교통 정보를 빈 도로로 오인하지 않음
 TEST(JunctionYield,StaleTrafficIsNoEmptyRoad) {
     // Nobody in the list, but the traffic 0.6 s old: a yield at the stop line.
     auto w=world(60);w.traffic_age_s=.6;
@@ -389,6 +401,7 @@ TEST(JunctionYield,StaleTrafficIsNoEmptyRoad) {
     EXPECT_FALSE(decide(w).junction);
 }
 
+/// @brief 교통 정보가 없고 정지할 여유도 없는 경우의 진행 판단
 TEST(JunctionYield,TrafficUnknownTooCloseToStopGoesThrough) {
     // 20 m/s with the stop line 30 m ahead (7.1 m/s^2): through, as for a vehicle.
     auto w=world(62);w.speed=w.set_speed=20;w.traffic_age_s=.6;
@@ -396,6 +409,7 @@ TEST(JunctionYield,TrafficUnknownTooCloseToStopGoesThrough) {
     EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);EXPECT_EQ(d.reason,"too close to stop");EXPECT_FALSE(d.traffic_unknown);
 }
 
+/// @brief 새 교통 정보가 들어올 때까지 정지 상태 유지
 TEST(JunctionYield,TrafficUnknownHeldUntilFreshTrafficSaysGo) {
     auto w=world(60);w.t=10;w.traffic_age_s=.6;
     auto d=decide(w);
@@ -421,6 +435,7 @@ TEST(JunctionYield,TrafficUnknownHeldUntilFreshTrafficSaysGo) {
     EXPECT_FALSE(decide(w,d).junction);
 }
 
+/// @brief 실제로 양보가 필요한 가장 가까운 교차로 선택
 TEST(JunctionYield,TheNearestJunctionThatGivesWay) {
     constexpr uint64_t second=0x04ba11321f880001ULL;
     auto w=world(60);
@@ -439,6 +454,7 @@ TEST(JunctionYield,TheNearestJunctionThatGivesWay) {
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.prefab_uid,junction_uid);
 }
 
+/// @brief 옆 차로에서도 같은 양보 정지선 식별
 TEST(JunctionYield,TheSameStopOnTheLanesBeside) {
     auto w=world(60);w.objects={crosser(7,115,15,0)};
     w.left=lane_at(3.5,2,100);                                         // provider s = x + 100
@@ -451,6 +467,7 @@ TEST(JunctionYield,TheSameStopOnTheLanesBeside) {
     EXPECT_EQ(lines[0].path_id,2u);EXPECT_DOUBLE_EQ(lines[0].s,197);EXPECT_EQ(lines[0].side,-1);
 }
 
+/// @brief 교차로 구간 전방 30 m부터 구간 끝까지 방향지시 적용
 TEST(JunctionBlinker,FromThirtyMetresBeforeTheSpanToItsEnd) {
     auto w=world();
     w.junctions[0].blinkers={{110,125,1}};
@@ -467,6 +484,7 @@ TEST(JunctionBlinker,FromThirtyMetresBeforeTheSpanToItsEnd) {
 
 // P1-8: 3 s at the speed when that is farther than 30 m (30 m alone was 1.3 s at 85 km/h before an
 // exit in the 2026-12-01 drive's replay).
+/// @brief 속도에 따라 회전 3초 전에 지시등 작동
 TEST(JunctionBlinker,ThreeSecondsAheadAtSpeed) {
     auto w=world();
     w.junctions[0].blinkers={{200,230,1}};
@@ -485,6 +503,7 @@ TEST(JunctionBlinker,ThreeSecondsAheadAtSpeed) {
 
 // Once on, the signal holds to the span's end however the speed falls (a truck braking for a red light
 // before the exit: the 3 s window shrinks behind it); the stateless window would turn it off.
+/// @brief 교차로 구간을 빠져나갈 때까지 지시등 유지
 TEST(JunctionBlinker,HeldToTheSpansEnd) {
     auto w=world();
     w.junctions[0].blinkers={{200,230,1}};
@@ -522,12 +541,14 @@ struct Planner {
 };
 } // namespace
 
+/// @brief 양보 제어 해제 시 판단만 표시
 TEST(BehaviorTree,JunctionYieldShownOnlyWhenOff) {
     Planner p;
     EXPECT_EQ(p.tick(0),"lane change right (route): signalling; junction: yield (a vehicle with priority 12 over our 5) [shown only]");
     EXPECT_FALSE(planning::stop_output(p.c));
 }
 
+/// @brief 교차로 양보 결정을 정지 목표로 전달
 TEST(BehaviorTree,JunctionYieldIsAStopPoint) {
     Planner p;p.c.yields=true;
     EXPECT_EQ(p.tick(0),"route lane change held: stopping at a junction to give way; junction: yield (a vehicle with priority 12 over our 5)");
@@ -555,6 +576,7 @@ TEST(BehaviorTree,JunctionYieldIsAStopPoint) {
     EXPECT_EQ(p.c.decision,"lane change right (route): signalling; junction: go (clear)");
 }
 
+/// @brief 교통 정보가 없을 때 양보 사유와 정지 출력 확인
 TEST(BehaviorTree,JunctionYieldWithTrafficUnknown) {
     Planner p;p.c.yields=true;p.c.w.objects.clear();p.c.w.traffic_age_s=INFINITY;
     EXPECT_EQ(p.tick(0),"route lane change held: stopping at a junction to give way; junction: yield (traffic unknown)");
@@ -567,6 +589,7 @@ TEST(BehaviorTree,JunctionYieldWithTrafficUnknown) {
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));
 }
 
+/// @brief 회전 방향에 맞춰 교차로 지시등 전달
 TEST(BehaviorTree,TurnSignalForTheJunction) {
     Planner p;p.c.w.route.clear();p.c.w.objects.clear();p.c.commands_signal=true;
     p.c.w.junctions[0].blinkers={{110,125,1}};
@@ -613,6 +636,7 @@ LanePath right_turn(double r) {
 }
 } // namespace
 
+/// @brief 실제 회전 제한속도를 사용해 교차로 점유 시간 예측
 TEST(JunctionYield,PassingSpeedIsDriveSpeedsJunctionCap) {
     const auto lane=right_turn(10);
     const auto j=junction(100,100+5*pi,98);
@@ -684,6 +708,7 @@ TrafficObject on_arc(uint64_t id,double a_deg,double speed) {
 }
 }
 
+/// @brief 충돌 지점 전에 끊긴 접근 경로 연결
 TEST(JunctionYield,BridgesAnApproachThatEndsBeforeTheConflictPoint) {
     // The truck 52 m from the stop line at 10 m/s: zone in 6.4 s. A vehicle half way round the joining
     // curve at 2 m/s: in the zone now, out in 5.9 s: overlaps.
@@ -709,6 +734,7 @@ TEST(JunctionYield,BridgesAnApproachThatEndsBeforeTheConflictPoint) {
     d=decide(w);EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
 }
 
+/// @brief 회전교차로 순환 차량을 같은 차로 앞차와 구분
 TEST(JunctionYield,ACircleFlowComingRoundAlongTheTrucksLaneIsNoLead) {
     // A roundabout's circle flow: its approach runs along the truck's lane past the merge point (x 130 to 160),
     // round (160, -30), (100, -30) and back to the point (115, 0): 30 + 30 + 60 + 33.54 = 153.54 m.
@@ -728,6 +754,7 @@ TEST(JunctionYield,ACircleFlowComingRoundAlongTheTrucksLaneIsNoLead) {
     EXPECT_FALSE(planning::junction_yield(w,s,{}).stop);
 }
 
+/// @brief 짧은 접근 경로를 뒤로 연장해 진입 시각 계산
 TEST(JunctionYield,ExtendsAShortApproachBack) {
     // The crossing flow's approach only 20 m (the provider stopped at a prefab without curves): the
     // vehicle 70 m out at 7 m/s (GivesWayToAHigherPriorityFlowWhenTheTimesOverlap's) is on its straight
@@ -746,6 +773,7 @@ TEST(JunctionYield,ExtendsAShortApproachBack) {
 // right after 45 degrees of the circle turning left; 30 m before the span the planner signalled right
 // while the truck turned left. Here a lane straight to 100 m, 45 degrees left over 100-112 m, 45 degrees
 // right over 112-140 m (the exit), straight on; a right blinker span 120-140 m; 3 m/s (30 m ahead).
+/// @brief 반대 방향으로 휘는 차로에서 잘못된 방향지시 방지
 TEST(JunctionBlinker,NotWhileTheLaneTurnsTheOtherWay) {
     std::vector<std::array<double,2>> xy;
     double x=-200,y=0,h=0;
@@ -782,6 +810,7 @@ TEST(JunctionBlinker,NotWhileTheLaneTurnsTheOtherWay) {
 // P1-12: a truck creeping to its stop inside the 2 m margin needed an infinite deceleration ("too close
 // to stop") for every stop rule; at a stop sign the yield took over, read "go (too close to stop)" with a
 // vehicle coming and the city simulator's truck was hit (de-start seed 4: 0.19 m/s).
+/// @brief 정지 여유 거리 안에서 서행할 때도 정지 가능성 확인
 TEST(JunctionYield,NotTooCloseWhenCreepingInsideTheMargin) {
     EXPECT_DOUBLE_EQ(planning::stop_decel_mps2(10,52,2),100/100.0);    // at speed: to 2 m before it
     EXPECT_EQ(planning::stop_decel_mps2(10,1.5,2),INFINITY);
@@ -805,6 +834,7 @@ TEST(JunctionYield,NotTooCloseWhenCreepingInsideTheMargin) {
 // truck's front bumper rolled over the line at 0.80 m/s and was 0.13 m past it at 0.66 m/s, the vehicle
 // 28 m from the point at 7.74 m/s; the yield ended there, the truck went into the ring and the vehicle hit
 // it 5 s later. Recorded too: holding the yield the truck stood 0.5 m past the line and the vehicle went by.
+/// @brief 양보선을 지나도 충돌 구역 전에 정지할 수 있으면 대기 유지
 TEST(JunctionYield,HeldPastTheLineWhileItCanStopBeforeTheZone) {
     auto w=world(60);w.conflicts={crossing(112.3,12,6)};w.conflicts[0].radius_m=11.3;
     w.objects={crosser(56,112.3,28,7.74)};
@@ -826,6 +856,7 @@ TEST(JunctionYield,HeldPastTheLineWhileItCanStopBeforeTheZone) {
 // The same map, seed 1 (roundabout 2f99e818e2c7253a): the truck stood with its front bumper 3.6 m past the
 // stop line, a priority 12 vehicle stood short of the merge zone waiting for it, and both waited out the
 // run (583 s). A standing vehicle short of the zone holds the truck before its line, not past it.
+/// @brief 양보선과 충돌 구역 사이에 정지한 차량의 대기 판단
 TEST(JunctionYield,PastTheLineAStandingVehicleShortOfTheZoneWaits) {
     auto w=world(60);w.conflicts={crossing(112.3,12,6)};w.conflicts[0].radius_m=11.3;
     w.speed=0;w.objects={crosser(38,112.3,12,0)};
@@ -844,6 +875,7 @@ TEST(JunctionYield,PastTheLineAStandingVehicleShortOfTheZoneWaits) {
 // 6.2, 9.4, 12.5 and 15.5 s (four releases at roundabouts, the junction cap 3.29-3.68 m/s; here 3.37).
 // The planner's model (0.8 m/s^2 from the release) said 2.2-13.9 s, 0.75-1.7 s too early; the fitted
 // one (0.75 s, then 0.7 m/s^2 to 94 % of the cap) is within 0.3 s.
+/// @brief 정차 후 출발하는 차량의 도달 시간을 실측과 비교
 TEST(JunctionYield,LaunchFromStandstillAsMeasured) {
     const planning::YieldSettings s;
     planning::YieldProfile p;p.v0=0;p.accel=s.launch_mps2;p.delay=s.launch_delay_s;
@@ -866,6 +898,7 @@ TEST(JunctionYield,LaunchFromStandstillAsMeasured) {
     EXPECT_NEAR(p.time_to(50),10,1e-9);
 }
 
+/// @brief 예측 시간이 길어질수록 양보 판단 여유 확대
 TEST(JunctionYield,MarginGrowsWithTheHorizon) {
     const planning::YieldSettings s;
     EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,0),1);
@@ -880,6 +913,7 @@ TEST(JunctionYield,MarginGrowsWithTheHorizon) {
 // The margin's cap in a decision: the truck at 10 m/s is in the zone 10.6-13.3 s. A vehicle at 5 m/s,
 // 85.25 m out on a 150 m approach, is in at (85.25 - 3 - 2.25) / 5 = 16 s: uncapped the margin is 1 + 0.2 *
 // 16 = 4.2 s and 16 < 13.3 + 4.2 overlaps; capped at 2 s, 16 > 15.3 is clear.
+/// @brief 먼 차량까지 막지 않도록 시간 여유 상한 적용
 TEST(JunctionYield,TheMarginsCapLetsAFarVehicleBy) {
     auto w=world();w.conflicts[0].others[0].approach=line(115,-150,115,0);
     w.objects={crosser(7,115,85.25,5)};
@@ -906,6 +940,7 @@ planning::yield_detail::MergeMotion crossing_motion(double decel) {
 // further on, brakes at a from the truck's entry (10.6 s) and must stay 3 m + 1 s * its speed before the zone
 // (3 m before the point) until the truck's rear is out (13.3 s, 2.7 s later), without stopping. At 13.3 s:
 // -f + 116 + 27 - a 2.7^2 / 2 <= -6 - (10 - 2.7 a), so a >= (159 - f) / 6.345.
+/// @brief 교차 상황에서 상대 차량에 필요한 양보 판단
 TEST(JunctionYield,CourtesyAtACrossing) {
     planning::YieldSettings s;
     double needed=NAN;
@@ -938,6 +973,7 @@ TEST(JunctionYield,CourtesyAtACrossing) {
 // then, a >= (155.95 - f) / 6.345), which pulls away at 10 m/s. Kept behind the rear projected onto its line
 // from the truck's entry on (10.6 s, the rear then 106 - 132.95 = 26.95 m before the point) it would have to be
 // 39.95 m short of the point before any braking: -f + 116 <= -39.95, f >= 155.95 whatever it brakes at.
+/// @brief 합류 시 후미가 빠져나갈 때까지 상대 차량의 감속 필요량 계산
 TEST(JunctionYield,CourtesyAtAMergeBeforeTheRearIsPast) {
     planning::YieldSettings s;
     auto merge=[](double decel) {auto m=crossing_motion(decel);m.crossing=false;return m;};
@@ -953,6 +989,7 @@ TEST(JunctionYield,CourtesyAtAMergeBeforeTheRearIsPast) {
 
 // The impatience: the deceleration asked is 1 m/s^2 up to 5 s of standing at the yield, rising linearly to 2
 // m/s^2 at 15 s and staying there.
+/// @brief 대기 시간에 따라 상대 차량에 허용하는 감속 수준 조절
 TEST(JunctionYield,TheDecelerationAskedRisesWithTheWait) {
     const planning::YieldSettings s;
     using planning::yield_detail::courtesy_decel;
@@ -996,6 +1033,7 @@ TEST(JunctionYield,TheDecelerationAskedRisesWithTheWait) {
 // The standing timeout: the truck 60 m on at 10 m/s (in the zone 4.6-7.3 s); a vehicle standing 9.75 m from
 // the zone may start now (in at sqrt(2 9.75 / 1.5) = 3.6 s) and is given way to until it has stood 3 s, then
 // it is parked or yields. It moving again at 3 m/s (in at 3.25 s) is a vehicle again.
+/// @brief 3초 이상 서 있는 차량의 주차와 양보 가능성 판단
 TEST(JunctionYield,AVehicleStandingThreeSecondsParksOrYields) {
     const planning::YieldSettings s;
     auto w=world(60);w.objects={crosser(7,115,15,0)};
@@ -1049,6 +1087,7 @@ std::string verdict(const planning::World& w,const planning::YieldSettings& s,Yi
 // keeping 3 m + 1 s short of the zone until the truck's rear is past the point, behind that rear projected
 // onto its line after it), or pass first (its rear past the merge point, with the margin, before the truck's
 // front reaches the zone).
+/// @brief 합류 차량이 뒤따라올 때와 먼저 통과할 때 구분
 TEST(JunctionYield,MergeComeBehindOrPassFirst) {
     planning::YieldSettings on,off;off.merge_follow=false;
     on.decel_mps2=off.decel_mps2=100;                                  // not "too close to stop" here
@@ -1107,6 +1146,7 @@ TEST(JunctionYield,MergeComeBehindOrPassFirst) {
 // merge (6618.8); the truck's front stood at 6616.74 and the vehicles on the circle stopped 12 m short of
 // the merge, 4-5 s each, while the yield waited for them (42 s). Now 11.7 m before it, the radius (8.7
 // m) and 3 m, where the AI waits at the other entries (3.0-3.8 m beyond the radius).
+/// @brief 기록된 회전교차로에서 상대 차량의 실제 대기 위치와 정지선 대조
 TEST(JunctionYield,RecordedRoundaboutStopsWhereTheAiWaits) {
     const std::vector<std::array<double,2>> path{{-8215.18,-51144.52},{-8214.15,-51145.60},{-8213.12,-51146.69},{-8212.09,-51147.78},{-8211.06,-51148.87},{-8210.03,-51149.95},{-8209.00,-51151.05},{-8207.97,-51152.13},{-8206.94,-51153.22},{-8205.90,-51154.31},{-8204.87,-51155.40},{-8203.83,-51156.48},{-8202.79,-51157.57},{-8201.75,-51158.65},{-8200.70,-51159.73},{-8199.66,-51160.81},{-8198.60,-51161.89},{-8197.55,-51162.96},{-8196.50,-51164.04},{-8195.43,-51165.10},{-8194.37,-51166.17},{-8193.30,-51167.23},{-8192.23,-51168.30},{-8191.15,-51169.34},{-8190.07,-51170.40},{-8188.98,-51171.45},{-8187.91,-51172.49},{-8186.85,-51173.55},{-8185.81,-51174.62},{-8184.78,-51175.72},{-8183.77,-51176.83},{-8182.78,-51177.95},{-8181.81,-51179.10},{-8180.86,-51180.26},{-8179.94,-51181.44},{-8179.04,-51182.63},{-8178.16,-51183.85},{-8177.40,-51185.05},{-8176.76,-51186.32},{-8176.22,-51187.65},{-8175.77,-51189.02},{-8175.41,-51190.43},{-8175.11,-51191.86},{-8174.87,-51193.29},{-8174.68,-51194.73},{-8174.51,-51196.16},{-8174.28,-51197.52},{-8173.91,-51198.87},{-8173.40,-51200.17},{-8172.76,-51201.42},{-8172.00,-51202.59},{-8171.13,-51203.66},{-8170.20,-51204.57},{-8169.17,-51205.41},{-8168.06,-51206.16},{-8166.88,-51206.79},{-8165.65,-51207.29},{-8164.39,-51207.64},{-8163.11,-51207.84},{-8161.77,-51207.91},{-8160.43,-51207.89},{-8159.11,-51207.73}};
     const std::vector<std::array<double,2>> circle{{-8146.03,-51174.79},{-8148.40,-51176.63},{-8150.87,-51178.34},{-8153.51,-51179.75},{-8156.33,-51180.77},{-8159.25,-51181.41},{-8162.24,-51181.67},{-8165.18,-51182.23},{-8167.88,-51183.52},{-8170.24,-51185.36},{-8172.17,-51187.65},{-8173.57,-51190.30},{-8174.40,-51193.17},{-8174.51,-51196.16}};

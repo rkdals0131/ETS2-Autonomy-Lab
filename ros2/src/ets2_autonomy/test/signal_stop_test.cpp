@@ -39,6 +39,7 @@ SignalStopDecision decide(const planning::World& w,const SignalStopDecision& pre
 }
 } // namespace
 
+/// @brief 지도 신호와 게임 신호 상태를 교차로 및 신호기 번호로 연결
 TEST(TrafficLightEvent,JoinsTheGameStateByKey) {
     EXPECT_EQ(planning::prefab_uid_from_hex("57be2c3c76b0001"),uid);
     EXPECT_EQ(planning::prefab_uid_from_hex("4DF1CA296570001"),0x04df1ca296570001ULL);
@@ -75,6 +76,7 @@ TEST(TrafficLightEvent,JoinsTheGameStateByKey) {
     EXPECT_FALSE(lights[0].known);
 }
 
+/// @brief 적색 및 적황색 신호에서 정지 요청
 TEST(SignalStop,RedAndRedAmberStop) {
     auto d=decide(world(st::red,10,20));
     EXPECT_TRUE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"red");
@@ -90,6 +92,7 @@ TEST(SignalStop,RedAndRedAmberStop) {
 // P1-8: a red first seen when the stop would need more than the ACC's emergency threshold (3.2 m/s^2)
 // is passed, as amber's "too close to stop" (before, every red was a stop: the replay's 01:09:23.8
 // asked for 21.9 m/s^2, 3.8 m ahead at 32 km/h).
+/// @brief 감속 여유가 없는 적색 신호의 통과 판단
 TEST(SignalStop,ARedTooCloseToStopIsPassed) {
     EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.red_decel_mps2,3.2);
     auto d=decide(world(st::red,10,26));                                 // 676 / 196 = 3.45 > 3.2
@@ -114,6 +117,7 @@ TEST(SignalStop,ARedTooCloseToStopIsPassed) {
     EXPECT_TRUE(planning::signal_stop(world(st::red,10,26),strict,{}).stop);
 }
 
+/// @brief 황색 신호에서 필요한 감속도로 정지 여부 선택
 TEST(SignalStop,AmberStopsWhenTheDecelerationAllows) {
     // After the 0.6 s reaction: 20 m/s, 98 - 12 = 86 m: 400 / 172 = 2.33 m/s^2 <= 2.5; 25 m/s, 98 - 15 = 83 m:
     // 625 / 166 = 3.77 > 2.5.
@@ -130,6 +134,7 @@ TEST(SignalStop,AmberStopsWhenTheDecelerationAllows) {
 // stops (2.25 <= 3.2). The amber stop line at exactly 2.5 m/s^2 after the reaction gives the stop point's
 // virtual lead (5 m past the front bumper's stop, control/stop_point.hpp) a TTC of
 // (0.6 v + v^2 / 5 + 5) / v: 2.6 s at 5 m/s, against v / 5 + 5 / v = 2.0 s without it.
+/// @brief 황색과 적색 판단에 서로 다른 반응 거리 적용
 TEST(SignalStop,AmberHasTheReactionDistanceRedHasNot) {
     auto d=decide(world(st::amber_to_red,2,21));
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");
@@ -153,6 +158,7 @@ TEST(SignalStop,AmberHasTheReactionDistanceRedHasNot) {
 // Below 1 m/s there is no reaction distance (the ACC stops within centimetres there), as for the yields:
 // the stop line 2.5 m ahead of the bumper. 0.99 m/s: to the line itself, 0.98 / 5 = 0.20 m/s^2, a stop;
 // 1 m/s: 2.5 - 0.6 - 2 = -0.1 m of room, too close; red at 1 m/s: 1 / (2 * 0.5) = 1, a stop.
+/// @brief 초속 1 m 미만에서 반응 거리 제외
 TEST(SignalStop,NoReactionDistanceBelowOneMetrePerSecond) {
     auto w=world(st::amber_to_red,2,.99);w.lights[0].s=6+2.5;
     auto d=decide(w);
@@ -167,6 +173,7 @@ TEST(SignalStop,NoReactionDistanceBelowOneMetrePerSecond) {
     w.speed=1;EXPECT_EQ(decide(w).reason,"state unknown, too close to stop");
 }
 
+/// @brief 잔여 시간과 무관하게 녹색에서 진행
 TEST(SignalStop,GreenGoesWhateverTimeIsLeft) {
     // Green goes: no arrival estimate from the time remaining or the plan. 20 m/s, 98 m: arrival in
     // 4.9 s, past a green with 1 or 2 s left.
@@ -189,12 +196,14 @@ TEST(SignalStop,GreenGoesWhateverTimeIsLeft) {
     EXPECT_FALSE(decide(w).stop);
 }
 
+/// @brief 꺼진 신호와 비활성 신호에서 불필요한 정지 방지
 TEST(SignalStop,AsleepAndOffDoNotStop) {
     EXPECT_FALSE(decide(world(st::asleep,0,10)).stop);
     EXPECT_EQ(decide(world(st::asleep,0,10)).reason,"asleep");
     EXPECT_FALSE(decide(world(st::off,0,10)).stop);
 }
 
+/// @brief 상태가 확인되지 않으면 정지 가능 거리에서 정지
 TEST(SignalStop,UnknownStateStopsWhenTheDecelerationAllows) {
     // No fresh state: the topic older than 0.5 s (a known entry in it is unknown too).
     auto w=world(st::green,10,20);w.semaphores_age_s=.6;
@@ -220,6 +229,7 @@ TEST(SignalStop,UnknownStateStopsWhenTheDecelerationAllows) {
 
 // The topic's reach (World::semaphores_reach_m): every semaphore the game has is listed until the
 // list is full (64 entries, nearest first); a full list ends at its farthest entry.
+/// @brief 신호 목록 용량에 도달했을 때 유효 탐색 범위 산출
 TEST(TrafficLightEvent,TheListReachesItsFarthestEntryWhenFull) {
     std::vector<planning::SemaphoreEntry> entries(63);
     for(size_t i=0;i<entries.size();++i) {entries[i].x=10.0+double(i);entries[i].y=0;}
@@ -234,6 +244,7 @@ TEST(TrafficLightEvent,TheListReachesItsFarthestEntryWhenFull) {
     EXPECT_EQ(planning::semaphore_list_limit,64u);
 }
 
+/// @brief 이미 지난 신호를 제외하고 가장 가까운 전방 신호 선택
 TEST(SignalStop,RangePassedLightsAndTheNearestFirst) {
     auto w=world(st::red,10,20);
     EXPECT_FALSE(decide(planning::World{}).light);                       // no lane
@@ -246,6 +257,7 @@ TEST(SignalStop,RangePassedLightsAndTheNearestFirst) {
     EXPECT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,150);EXPECT_EQ(d.number,2u);
 }
 
+/// @brief 녹색이 되기 전까지 정지 요청 유지
 TEST(SignalStop,KeepsTheStopUntilTheLightIsGreen) {
     // Amber decided at 20 m/s (can stop); a tick later the numbers say it could not: still stopping.
     auto w=world(st::amber_to_red,2,20);
@@ -292,6 +304,7 @@ struct Planner {
 };
 } // namespace
 
+/// @brief 신호 제어 해제 시 정지 명령 없이 판단만 표시
 TEST(BehaviorTree,TrafficLightShownOnlyWithSignalsOff) {
     Planner p(false);
     EXPECT_EQ(p.tick(0),"lane change right (route): signalling; traffic light: stop (red) [shown only]");
@@ -300,6 +313,7 @@ TEST(BehaviorTree,TrafficLightShownOnlyWithSignalsOff) {
     EXPECT_FALSE(planning::stop_output(p.c));                      // nothing to publish
 }
 
+/// @brief 신호 정지 지점 근처에서 경로상 차로 변경 보류
 TEST(BehaviorTree,TrafficLightStopHoldsRouteLaneChangesNearIt) {
     Planner p(true);
     EXPECT_EQ(p.tick(0),"route lane change held: stopping at a traffic light; traffic light: stop (red)");
@@ -331,6 +345,7 @@ TEST(BehaviorTree,TrafficLightStopHoldsRouteLaneChangesNearIt) {
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);EXPECT_EQ(out->prefab_uid,0u);
 }
 
+/// @brief 신호 정차 중 추월 금지
 TEST(BehaviorTree,TrafficLightStopHoldsOvertaking) {
     Planner p(true);
     p.c.w.route.clear();p.c.w.left=straight_lane(3.5);p.c.overtake_policy="auto";
@@ -356,6 +371,7 @@ TrafficLight event(double s,uint64_t prefab,uint32_t number) {
 }
 } // namespace
 
+/// @brief 옆 차로의 같은 신호를 동일한 정지 대상으로 인식
 TEST(SignalStop,TheSameStopOnTheLaneFilesBeside) {
     // The followed lane (path 10, s from 0): the red light's stop line at s 106 (x -194).
     auto w=world(st::red,10,10);
@@ -385,6 +401,7 @@ TEST(SignalStop,TheSameStopOnTheLaneFilesBeside) {
     EXPECT_TRUE(planning::side_stop_lines(w,d,settings).empty());
 }
 
+/// @brief 옆 차로 파일로 전환해도 정지 위치 전달
 TEST(BehaviorTree,TrafficLightStopPublishedOnTheLaneFilesBeside) {
     Planner p(true);
     p.c.w.route.clear();
@@ -408,6 +425,7 @@ TEST(BehaviorTree,TrafficLightStopPublishedOnTheLaneFilesBeside) {
     EXPECT_FALSE(planning::stop_output(q.c));
 }
 
+/// @brief 게임에 없는 프로필 전용 신호 구분
 TEST(TrafficLightEvent,AUseProfileLightIsNotInTheGame) {
     // The provider found no profile slot for the number: the game spawns no semaphore for it.
     const auto e=nlohmann::json::parse(R"({"type":"traffic_light","s":12,"prefab":"4df141890370001","semaphore":15,"semaphore_type":"UseProfile","descriptor_type":"UseProfile","profile":"ab_toll"})");
@@ -416,6 +434,7 @@ TEST(TrafficLightEvent,AUseProfileLightIsNotInTheGame) {
     EXPECT_TRUE(planning::traffic_light_event(other));
 }
 
+/// @brief 탐색 범위에 들어왔지만 목록에 없는 신호 처리
 TEST(SignalStop,ALightWithoutAnEntryInRangeIsNotInTheGame) {
     // Fresh topic, no entry with the key, the stop line 25 m ahead of the bumper: no stop.
     auto w=world(st::red,10,5);w.lights[0].known=false;w.lights[0].s=6+25;
@@ -453,6 +472,7 @@ TEST(SignalStop,ALightWithoutAnEntryInRangeIsNotInTheGame) {
 
 // A light the game listed on this approach and that then drops out of a fresh list is not one the game
 // does not have: its state is unknown (a stop held for its red stays).
+/// @brief 이전에 관측한 신호가 누락되면 처음부터 없던 신호와 구별
 TEST(SignalStop,ALightOnceListedIsNotTakenForAnAbsentOne) {
     auto w=world(st::red,10,10);
     auto d=decide(w);ASSERT_TRUE(d.stop);EXPECT_TRUE(d.listed);
@@ -469,6 +489,7 @@ TEST(SignalStop,ALightOnceListedIsNotTakenForAnAbsentOne) {
     EXPECT_EQ(d.reason,"not in the game");
 }
 
+/// @brief 멀리 있는 미확인 신호는 감속이 필요한 시점까지 대기
 TEST(SignalStop,AFarUnknownLightWaitsUntilAStopIsNeeded) {
     // A stale topic, 98 m, after the reaction: 10 m/s needs 0.54 m/s^2 (below 1.0: not yet), 20 m/s 2.33
     // (stop), 25 m/s 3.77 (too close).
@@ -500,6 +521,7 @@ TEST(SignalStop,AFarUnknownLightWaitsUntilAStopIsNeeded) {
 // rig (and one of 40 t) stops as before. The 80 t cargo rig of 112 t (a 12 t truck, a 20 t special transport lowbed)
 // reaches about 9.6 * 0.257 * 86.6 / 112 = 1.9 m/s^2 at full brake at this speed (the 86.6 t rig's
 // measured gain over the 20.3 t brake map, its brake force fixed): it goes.
+/// @brief 중량 차량이 정지할 수 없는 황색 신호에서 진행 판단
 TEST(SignalStop,AmberGoesWhenTheHeavyRigCannotStop) {
     for(const double rig:{20000.0,40000.0}) {
         auto w=world(st::amber_to_red,2,20);w.brake_factor=rig_brake_factor(rig);

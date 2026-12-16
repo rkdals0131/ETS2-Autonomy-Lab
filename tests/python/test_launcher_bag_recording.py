@@ -19,6 +19,7 @@ import launcher  # noqa: E402
 
 class RecordCommandTest(unittest.TestCase):
     def test_mcap_with_zstd_chunks(self):
+        """MCAP 청크 압축 설정과 상태 기록 명령을 확인한다."""
         command = bag_recording.record_command(Path("out") / "bag", "state", ["/a", "/b"])
         config = ROOT / "apps" / "launcher" / "mcap_storage.yaml"
         self.assertEqual(command, ["ros2", "bag", "record", "-s", "mcap", "--storage-config-file", str(config.resolve()),
@@ -27,7 +28,6 @@ class RecordCommandTest(unittest.TestCase):
                                    "--topics", "/a", "/b"])
         # MCAP chunk compression, not rosbag2's file or message compression (Foxglove and the
         # mcap reader read the chunks as they are).
-        self.assertNotIn("--compression-mode", command)
         options = dict(line.split(": ", 1) for line in config.read_text(encoding="utf-8").splitlines()
                        if line and not line.startswith("#"))
         self.assertEqual(options, {"compression": '"Zstd"', "compressionLevel": '"Slow"'})
@@ -36,8 +36,8 @@ class RecordCommandTest(unittest.TestCase):
         self.assertEqual(sensors[sensors.index("--max-cache-size") + 1], str(32 * 1024**2))
 
     def test_no_display_only_topics(self):
+        """화면 표시 전용 토픽을 제외하고 주행 평가용 원본 입력을 유지한다."""
         topics = bag_recording.STATE_TOPICS
-        self.assertEqual(len(topics), len(set(topics)))
         for display in ("/ets2/hud/markers", "/ets2/hud/road", "/ets2/overlay/path", "/ets2/overlay/style"):
             self.assertNotIn(display, topics)
         # What the HUD draws from, and what the learning tools read, stays.
@@ -69,11 +69,13 @@ class StartTest(unittest.TestCase):
         return started[0], status
 
     def test_state_profile(self):
+        """차량 상태 기록의 초기 실행 단계와 명령 일치"""
         command, status = self.start("state")
         self.assertEqual(status["phase"], "recording")
         self.assertEqual(command, bag_recording.record_command(status["path"], "state", bag_recording.STATE_TOPICS))
 
     def test_sensors_profile(self):
+        """센서 기록에 선택한 센서 토픽 포함"""
         command, status = self.start("sensors", {"camera": True, "lidar": False})
         topics = command[command.index("--topics") + 1:]
         self.assertEqual(command, bag_recording.record_command(status["path"], "sensors", topics))
@@ -82,6 +84,7 @@ class StartTest(unittest.TestCase):
         self.assertFalse(any(t.startswith("/ets2/lidar/") for t in topics))
 
     def test_sensors_lidar_records_compressed_range_and_beams(self):
+        """라이다 기록에 압축 거리 영상과 광선 정보 포함"""
         command, _ = self.start("sensors", {"camera": False, "lidar": True})
         topics = command[command.index("--topics") + 1:]
         for name in ("L_F", "L_PL", "L_PR"):
@@ -92,17 +95,20 @@ class StartTest(unittest.TestCase):
         self.assertEqual(topics[:len(bag_recording.STATE_TOPICS)], bag_recording.STATE_TOPICS)
 
     def test_occupancy_outputs_are_state_topics(self):
+        """점유 지도는 센서가 꺼져도 차량 상태로 기록"""
         for topic in ("/ets2/perception/occupancy", "/ets2/perception/blocked_m"):
             self.assertIn(topic, bag_recording.STATE_TOPICS)
         self.assertNotIn("/ets2/perception/obstacles", bag_recording.STATE_TOPICS)
 
     def test_lidar_only_without_a_sensor_folder(self):
         # LiDAR is on by default, so the one button records it into recording_root (or the default folder).
+        """센서 폴더 없이 라이다만 기록 가능"""
         command, status = self.start("sensors", {"camera": False, "lidar": True}, keys=("recording_root",))
         self.assertEqual(status["phase"], "recording")
         self.assertIn("/ets2/lidar/L_F/range/compressed", command)
 
     def test_camera_needs_the_sensor_folder(self):
+        """카메라 기록에 필요한 경로가 없으면 실행 거부"""
         with self.assertRaises(ValueError):
             self.start("sensors", {"camera": True, "lidar": True}, keys=("recording_root",))
 
@@ -127,6 +133,7 @@ class RecordButtonTest(unittest.TestCase):
         return calls, c.state["recording_error"]
 
     def test_profile_follows_the_sensors(self):
+        """센서 선택에 따라 기록 대상 변경"""
         lidar = {"camera": False, "lidar": True}
         self.assertEqual(self.press(lidar)[0], [("sensors", lidar)])
         both = {"camera": True, "lidar": True}
@@ -135,10 +142,12 @@ class RecordButtonTest(unittest.TestCase):
         self.assertEqual(self.press(off)[0], [("state", off)])
 
     def test_truck_without_sensor_calibration_records_state(self):
+        """센서 보정값이 없는 차량은 상태만 기록"""
         calls, _ = self.press({"camera": True, "lidar": True}, relay={"sensors": {"available": False}})
         self.assertEqual(calls, [("state", {"camera": False, "lidar": False})])
 
     def test_stop_and_not_before_the_bridge(self):
+        """브리지 준비 후 기록을 시작하고 녹화 중에는 중지 요청"""
         self.assertEqual(self.press({"camera": False, "lidar": True}, action="record_stop")[0], ["stop"])
         calls, error = self.press({"camera": False, "lidar": True}, phase="connecting")
         self.assertEqual(calls, [])

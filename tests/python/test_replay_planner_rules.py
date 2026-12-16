@@ -23,6 +23,7 @@ class JunctionStopTest(unittest.TestCase):
         return rl.Lane({"start_s": 0.0, "lane_width_m": width, "points": [[x, 0.0] for x in range(0, 1201, 5)]})
 
     def test_junction_stop_position(self):
+        """교차로의 목표 정지 위치 계산"""
         lane = self.lane()
 
         def crossing(s, radius, prefab="4cd14de4dfa67fb5"):
@@ -47,6 +48,7 @@ class JunctionStopTest(unittest.TestCase):
         self.assertAlmostEqual(rl.junction_stop_s(dict(j, s_end=171.4), [merge], lane, standoff_m=-10), 147.05, places=6)
 
     def test_polyline_distance(self):
+        """꺾인 경로까지 최단거리 계산"""
         self.assertAlmostEqual(rl.polyline_distance([[0, 0], [10, 0]], 5, 3), 3.0)
         self.assertAlmostEqual(rl.polyline_distance([[0, 0], [10, 0]], 13, 4), 5.0)
         self.assertEqual(rl.polyline_distance([[0, 0]], 5, 3), math.inf)
@@ -54,6 +56,7 @@ class JunctionStopTest(unittest.TestCase):
 
 class BlinkerWindowTest(unittest.TestCase):
     def test_window(self):
+        """방향지시등 선행 작동 시간 평가 구간"""
         self.assertAlmostEqual(rl.blinker_lead_m(85 / 3.6), 70.83, places=2)
         self.assertEqual(rl.blinker_lead_m(5.0), 30.0)
         self.assertEqual(rl.blinker_lead_m(math.nan), 30.0)
@@ -63,6 +66,7 @@ class BlinkerWindowTest(unittest.TestCase):
 class InstallTest(unittest.TestCase):
     def test_an_install_with_its_messages_replaces_the_default(self):
         # P1-13: an own build with ets2_msgs takes ros2/install's place everywhere (this process too).
+        """대체 ROS 설치의 메시지 경로 적용"""
         default = str(replay.DEFAULT_INSTALL)
         env = {"AMENT_PREFIX_PATH": os.pathsep.join([default, "B"]), "PATH": os.pathsep.join([default + os.sep + "bin", "P"]),
                "PYTHONPATH": os.pathsep.join([default + os.sep + "Lib" + os.sep + "site-packages", "Q"]), "OTHER": "x"}
@@ -77,6 +81,7 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(out["OTHER"], "x")
 
     def test_another_install_comes_first(self):
+        """여러 ROS 설치가 있을 때 선택한 설치 우선"""
         env = {"AMENT_PREFIX_PATH": os.pathsep.join(["A", "B"]), "PATH": "P", "OTHER": "x"}
         # The default (ros2/install, already in the pixi environment): unchanged.
         self.assertEqual(replay.install_environment(env, replay.DEFAULT_INSTALL), env)

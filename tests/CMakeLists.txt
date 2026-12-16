@@ -23,15 +23,18 @@ enable_testing()
 add_executable(drive_control_test "${ROOT}/ot/native/drive_control_test.cpp" "${ROOT}/ot/native/manual_input.cpp")
 target_include_directories(drive_control_test PRIVATE "${ROOT}/ot/native")
 add_test(NAME drive_control COMMAND drive_control_test "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/controls_xbox.sii" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/controls_xbox_cstm.sii")
+set_property(TEST drive_control APPEND PROPERTY LABELS "운전 권한 전환과 제어 명령 만료")
 
 add_executable(topics_test topics_test.cpp)
 target_include_directories(topics_test PRIVATE "${ROOT}/bridge/common")
 add_test(NAME topics COMMAND topics_test "${ROOT}/ros2/src/ets2_msgs/package.xml")
+set_property(TEST topics APPEND PROPERTY LABELS "ROS 메시지 버전과 토픽 이름 중복 검사")
 
 add_executable(motion_sensors_test motion_sensors_test.cpp "${ROOT}/bridge/windows/motion_sensors.cpp")
 target_include_directories(motion_sensors_test PRIVATE "${ROOT}/bridge/windows")
 target_link_libraries(motion_sensors_test PRIVATE nlohmann_json::nlohmann_json)
 add_test(NAME motion_sensors COMMAND motion_sensors_test)
+set_property(TEST motion_sensors APPEND PROPERTY LABELS "바퀴 회전량과 관성 센서 및 위성 위치 좌표 변환")
 
 # The stack's compiled functions (ros2/src/ets2_autonomy/core_sources.cmake) for the tests on its headers.
 include("${ROOT}/ros2/src/ets2_autonomy/core_sources.cmake")
@@ -42,6 +45,7 @@ ets2_autonomy_add_libraries(portable_autonomy_core)
 add_executable(junction_path_test junction_path_test.cpp)
 target_link_libraries(junction_path_test PRIVATE portable_autonomy_core)
 add_test(NAME junction_path COMMAND junction_path_test "${ROOT}/research/junction_turn")
+set_property(TEST junction_path APPEND PROPERTY LABELS "직각 및 기록 교차로에서 회전 경로와 진출 차로 연결")
 
 # Yard trajectory, planner and follower (S34, docs/42 C5/C6): trajectory rules and the rig model; a
 # synthetic C6 yard closed loop (fixtures/yard_synthetic.json). The study's seven yards
@@ -49,6 +53,7 @@ add_test(NAME junction_path COMMAND junction_path_test "${ROOT}/research/junctio
 add_executable(trajectory_test trajectory_test.cpp)
 target_link_libraries(trajectory_test PRIVATE portable_autonomy_core)
 add_test(NAME trajectory COMMAND trajectory_test)
+set_property(TEST trajectory APPEND PROPERTY LABELS "경로 구간 투영과 차량 굴절기하 및 저속 추종 제어")
 add_executable(yard_parking_test yard_parking_test.cpp)
 target_link_libraries(yard_parking_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/yard_synthetic.json")
@@ -82,6 +87,7 @@ if(MSVC)
   target_compile_definitions(ot_parallel_test PRIVATE _WIN32_WINNT=0x0A00)
   target_include_directories(ot_parallel_test PRIVATE "${OT}")
   add_test(NAME ot_parallel_passes COMMAND ot_parallel_test)
+  set_property(TEST ot_parallel_passes APPEND PROPERTY LABELS "병렬 처리 후 데이터 순서 유지")
 
   # The first uniform ring slice hook relocates test/je (1.62.3.3 0x2ED90E), with the vendored SafetyHook.
   enable_language(C)
@@ -92,27 +98,32 @@ if(MSVC)
   target_include_directories(ot_slice_hook_test PRIVATE "${OT}")
   target_link_libraries(ot_slice_hook_test PRIVATE ot_test_safetyhook)
   add_test(NAME ot_slice_hook COMMAND ot_slice_hook_test)
+  set_property(TEST ot_slice_hook APPEND PROPERTY LABELS "렌더링 버퍼의 조건 분기 보존")
 
   add_executable(ot_proxy_gate_test "${OT}/proxy_gate_test.cpp" "${OT}/proxy_gate.cpp")
   target_include_directories(ot_proxy_gate_test PRIVATE "${OT}")
   add_test(NAME ot_proxy_gate COMMAND ot_proxy_gate_test)
+  set_property(TEST ot_proxy_gate APPEND PROPERTY LABELS "로컬 이미지에서 프록시 호출 경로 확인")
 
   # When the camera rig rests its sensor views (docs/28 §11.23-11.24).
   add_executable(ot_sensor_rest_test "${OT}/sensor_rest_test.cpp")
   target_include_directories(ot_sensor_rest_test PRIVATE "${OT}")
   add_test(NAME ot_sensor_rest COMMAND ot_sensor_rest_test)
+  set_property(TEST ot_sensor_rest APPEND PROPERTY LABELS "센서 카메라의 휴지 조건 검사")
 
   # AI trailers, semaphores, publish caps and the state slot (docs/34) on a synthetic memory image.
   add_executable(ot_world_read_test world_read_test.cpp)
   target_include_directories(ot_world_read_test PRIVATE "${OT}")
   target_link_libraries(ot_world_read_test PRIVATE nlohmann_json::nlohmann_json)
   add_test(NAME ot_world_read COMMAND ot_world_read_test "${ROOT}/ot/schema/1.62.3.3/fields.json")
+  set_property(TEST ot_world_read APPEND PROPERTY LABELS "교통 차량과 트레일러 및 신호 상태를 합성 자료에서 복원")
 
   # Job target reader (core 0.70.0) on the fixture's memory images, against job_probe.py's readings.
   add_executable(ot_job_target_test "${OT}/job_target_test.cpp")
   target_include_directories(ot_job_target_test PRIVATE "${OT}")
   target_link_libraries(ot_job_target_test PRIVATE nlohmann_json::nlohmann_json)
   add_test(NAME ot_job_target COMMAND ot_job_target_test "${ROOT}/ot/schema/1.62.3.3/fields.json" "${ROOT}/ot/test/job_target_fixture.json")
+  set_property(TEST ot_job_target APPEND PROPERTY LABELS "배송 목표 위치 추출")
 
   # SDK gameplay events (P2-7): the core's copy of each event of the SDK header, the state's
   # window, and the module API tails between loaders 0.48.0/0.49.0 and cores 0.66.0/0.67.0.
@@ -120,10 +131,12 @@ if(MSVC)
   target_include_directories(ot_game_events_test PRIVATE "${OT}" "${ROOT}/research/sdk/include")
   target_link_libraries(ot_game_events_test PRIVATE nlohmann_json::nlohmann_json)
   add_test(NAME ot_game_events COMMAND ot_game_events_test)
+  set_property(TEST ot_game_events APPEND PROPERTY LABELS "게임 이벤트의 JSON 변환" "구성요소 시험" REQ-ETS-GAME-FINE)
 
   add_executable(ot_overlay_test "${OT}/overlay_test.cpp")
   target_include_directories(ot_overlay_test PRIVATE "${OT}")
   add_test(NAME ot_overlay COMMAND ot_overlay_test)
+  set_property(TEST ot_overlay APPEND PROPERTY LABELS "화면 표시용 좌표 변환과 동시 읽기")
 
   add_executable(ot_sampler_test "${OT}/thread_sampler_test.cpp" "${OT}/thread_sampler.cpp" "${OT}/stack_unwind.cpp" "${OT}/platform.cpp")
   target_compile_definitions(ot_sampler_test PRIVATE _WIN32_WINNT=0x0A00)
@@ -131,6 +144,7 @@ if(MSVC)
   target_link_libraries(ot_sampler_test PRIVATE bcrypt advapi32 dbghelp psapi)
   # Slow: only with ETS2_SLOW_TESTS=1 at test time (slow_test.cmake), else listed as skipped (S43).
   add_test(NAME ot_sampler COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:ot_sampler_test> -P "${CMAKE_CURRENT_SOURCE_DIR}/slow_test.cmake")
+  set_property(TEST ot_sampler APPEND PROPERTY LABELS "스레드별 실행 시간 표본과 호출 스택 수집")
   set_tests_properties(ot_sampler PROPERTIES SKIP_REGULAR_EXPRESSION "ETS2 slow test skipped")
 
   # System images only: without arguments the test also maps the installed game.
@@ -141,4 +155,5 @@ if(MSVC)
   file(TO_NATIVE_PATH "$ENV{SystemRoot}/System32" ot_system32)
   add_test(NAME ot_unwind COMMAND ot_unwind_test "${ot_system32}\\ntdll.dll" "${ot_system32}\\kernel32.dll"
     "${ot_system32}\\KernelBase.dll" "${ot_system32}\\d3d11.dll")
+  set_property(TEST ot_unwind APPEND PROPERTY LABELS "Windows 호출 스택 복원 결과 비교")
 endif()

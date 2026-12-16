@@ -65,6 +65,7 @@ class LaneGraphCheckTest(unittest.TestCase):
         return code, json.loads(out.getvalue()), err.getvalue()
 
     def test_good_miniature(self):
+        """정상 차로 그래프의 도달 가능성과 옆 차로 관계 확인"""
         code, summary, err = self.run_file(good())
         self.assertEqual(code, 0, err)
         self.assertEqual(summary["lanes"], 4)
@@ -75,6 +76,7 @@ class LaneGraphCheckTest(unittest.TestCase):
         self.assertEqual(summary["side_branches"], 0)
 
     def test_one_sided_link(self):
+        """한 방향만 기록된 차로 연결 검출"""
         doc = good()
         by_id(doc, "r:b:f:0")["prev"] = []
         by_id(doc, "r:a:f:0")["right"] = None
@@ -84,6 +86,7 @@ class LaneGraphCheckTest(unittest.TestCase):
         self.assertIn("j:p:3 -> r:b:f:0: r:b:f:0.prev lacks j:p:3", err)
 
     def test_unknown_id(self):
+        """존재하지 않는 차로 ID 검출"""
         doc = good()
         by_id(doc, "r:a:f:0")["next"] = ["j:p:9"]
         doc["exits"].append("r:c:f:0")
@@ -93,6 +96,7 @@ class LaneGraphCheckTest(unittest.TestCase):
         self.assertIn("names 'r:c:f:0'", err)
 
     def test_gap_and_group(self):
+        """차로 경계의 틈과 잘못된 연결 그룹 검출"""
         doc = good()
         j = by_id(doc, "j:p:3")
         j["points"] = [[p[0], p[1] + 2.0, p[2]] for p in j["points"]]   # 2 m beside the lane end, no next_offset_m
@@ -110,6 +114,7 @@ class LaneGraphCheckTest(unittest.TestCase):
         self.assertEqual(summary["next_offsets"], 2)
 
     def test_no_route(self):
+        """출발지와 도착지가 연결되지 않은 경로 거부"""
         doc = good()
         for lid in ("j:p:3",):
             by_id(doc, lid)["on_route"] = False
@@ -123,6 +128,7 @@ class LaneGraphCheckTest(unittest.TestCase):
         # entered on the right lane only (the left lane starts beside it, a lane gain). Only the left
         # lane reaches the curve, so there is no path along next through on_route lanes (docs/37,
         # --strict); through route_item lanes it takes one lane change and passes.
+        """차로 변경이 필요한 경로와 직진 가능한 경로 구별"""
         doc = good()
         a0, a1, j = by_id(doc, "r:a:f:0"), by_id(doc, "r:a:f:1"), by_id(doc, "j:p:3")
         a1["next"], a0["next"], j["prev"] = [], ["j:p:3"], ["r:a:f:0"]
@@ -139,6 +145,7 @@ class LaneGraphCheckTest(unittest.TestCase):
         self.assertIn("no path along next through on_route lanes only", err)
 
     def test_not_a_lane_graph(self):
+        """좌표나 차로 정의가 누락된 입력 거부"""
         doc = copy.deepcopy(good())
         doc["version"] = 2
         del doc["lanes"][0]["points"]

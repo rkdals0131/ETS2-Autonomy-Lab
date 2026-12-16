@@ -10,6 +10,7 @@ namespace {
 constexpr double kInf=std::numeric_limits<double>::infinity(),kNaN=std::numeric_limits<double>::quiet_NaN();
 }
 
+/// @brief 화면 경로에서 비유한 좌표 제외
 TEST(HudInput,FinitePoints) {
     const std::vector<std::array<double,2>> in{{1,2},{kNaN,0},{3,kInf},{-kInf,4},{4,5}};
     const auto out=hud::finite_points(in,[](const auto& p) {return p;});
@@ -19,12 +20,14 @@ TEST(HudInput,FinitePoints) {
     EXPECT_TRUE(hud::finite_points(std::vector<std::array<double,2>>{},[](const auto& p) {return p;}).empty());
 }
 
+/// @brief 관련 배열이 공유하는 유효 구간만 사용
 TEST(HudInput,CommonSize) {
     EXPECT_EQ(hud::common_size({3,3,2,3}),2u);
     EXPECT_EQ(hud::common_size({5}),5u);
     EXPECT_EQ(hud::common_size({}),0u);
 }
 
+/// @brief 앞차 상태에 맞는 거리와 속도 표시
 TEST(HudInput,LeadText) {
     // drive_speed without a lead: lead_valid false, lead_gap_m +inf (every such AssistState of the 2026-12-07 21:35 drive).
     EXPECT_EQ(hud::lead_text(false,kInf),"");
@@ -34,6 +37,7 @@ TEST(HudInput,LeadText) {
     EXPECT_EQ(hud::lead_text(false,37.6),"");
 }
 
+/// @brief 멀리 있는 계획 지점에도 차로 변경 점선 표시
 TEST(HudInput,LaneChangeDashesOnAFarPlanPoint) {
     // A plan whose second point is 1e12 m away: dashes 8-26 m along it as on any straight plan,
     // one lane width to the right (ROS y negative): [8, 10.5], [14, 16.5], [20, 22.5]; the point at 26 m alone is no dash.
@@ -50,6 +54,7 @@ TEST(HudInput,LaneChangeDashesOnAFarPlanPoint) {
     }
 }
 
+/// @brief 교통 장면의 비유한 좌표가 다른 표시를 방해하지 않음
 TEST(HudInput,SceneSkipsNonFinite) {
     nlohmann::json data{{"frame_id","world"},{"center",{0,0}},{"radius_m",180}};
     data["lines"]=nlohmann::json::array({

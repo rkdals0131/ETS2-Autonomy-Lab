@@ -222,6 +222,7 @@ class InteractionTest(unittest.TestCase):
                     self.assertEqual(cf.audit(role), n == pairs and hits == collisions)
 
     def test_v3_proposal_current_offset(self):
+        """현재 횡편차를 기준으로 제안 궤적 생성"""
         from traj.v3 import K, Proposal
         net = Proposal()
         ref = torch.zeros(2, 10, 16)
@@ -244,6 +245,7 @@ class InteractionTest(unittest.TestCase):
         self.assertAlmostEqual(float(dense[1, 1, -1]), 4.5)
 
     def test_v3_sim_outlier_gradient(self):
+        """이상치가 포함된 예측의 기울기 유한성 확인"""
         from traj.v3_stage3_train import sim_wm_loss
         target = torch.zeros(1, 1, 16, 2)
         target[..., 0] = torch.arange(1, 17)
@@ -260,6 +262,7 @@ class InteractionTest(unittest.TestCase):
         self.assertFalse(future.grad[..., 4:].any())
 
     def test_v3_dense_rear_approach(self):
+        """밀집 교통에서 후방 접근 차량 보존"""
         from mppi.planner import warm_scenes
         from traj.v3 import relevant
         from traj.v3_obs import observe
@@ -305,6 +308,7 @@ class InteractionTest(unittest.TestCase):
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     @torch.inference_mode()
     def test_v3_driver_dense_graph(self):
+        """혼잡 장면에서 CUDA 그래프 반복 실행과 진단 결과 확인"""
         from pathlib import Path
         from mppi.planner import warm_scenes
         from traj.v3_driver import V3Driver
@@ -329,6 +333,7 @@ class InteractionTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_v3_shared_lattice_and_student_scores(self):
+        """같은 후보 궤적에 대한 학생 정책 점수 경로 대조"""
         from mppi.planner import warm_scenes
         from traj.v3 import V3, physics
         from traj.v3_obs import observe
@@ -353,6 +358,7 @@ class InteractionTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_v3_cached_road_candidates_and_p0(self):
+        """캐시된 도로 후보와 초기 기준 궤적의 유한성 검사"""
         from pathlib import Path
         from traj.v3 import V3
         from traj.v3_recordings import OUT
@@ -375,6 +381,7 @@ class InteractionTest(unittest.TestCase):
         self.assertTrue(heads.isfinite().all() and scores.isfinite().all())
 
     def test_v3_margin_respects_speed_tolerance_and_teacher_order(self):
+        """속도 허용 범위와 교사의 후보 순서를 반영한 순위 손실"""
         from traj.v3_road_train import rank_margin
         y = torch.ones(1, 2, 9)
         use = torch.ones(1, 2, dtype=torch.bool)
@@ -388,6 +395,7 @@ class InteractionTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_v3_hybrid_line_and_destination_tolerances(self):
+        """정지선과 목적지 허용 오차 경계에서 혼합 정책의 점수 구분"""
         from mppi.planner import warm_scenes
         from traj.v3 import V3, signal_features
         from traj.v3_obs import observe
@@ -406,6 +414,7 @@ class InteractionTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_v3_previous_plan_normalisation(self):
+        """이전 주행 계획을 현재 좌표계와 시간 범위로 정규화"""
         from traj.v3 import Encoder
         from traj.v3_obs import observe
         obs, _ = observe(crossing())
@@ -420,6 +429,7 @@ class InteractionTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_v3_full_empty_road_and_transfer(self):
+        """빈 도로 조건과 전체 교통 모델 사이의 가중치 전이 확인"""
         from mppi.planner import warm_scenes
         from traj.v3_obs import observe
         from traj.v3 import Forecast, V3
@@ -441,6 +451,7 @@ class InteractionTest(unittest.TestCase):
         self.assertFalse(y["features"][..., :2].any())
 
     def test_v3_blind_to_labels_and_stack_decisions(self):
+        """정답과 기존 제어기 결정을 변경해도 정책 입력은 동일"""
         from traj.v3_obs import observe
         sample = crossing()
         sample.update(route=[[0., 0.], [100., 0.]], lights=[[12., 2, 10.]])
@@ -461,6 +472,7 @@ class InteractionTest(unittest.TestCase):
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     @torch.inference_mode()
     def test_v3_cuda_graph_observes_a_changed_stop(self):
+        """정지 지시 변경이 CUDA 그래프의 새 입력에 반영되는지 확인"""
         from mppi.planner import warm_scenes
         from traj.v3 import V3
         from traj.v3_obs import observe
@@ -491,6 +503,7 @@ class InteractionTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_v3_same_world_for_one_or_many_candidates(self):
+        """평가 후보 수가 달라도 같은 장면을 예측"""
         from traj.v3 import Forecast, relevant
         from traj.v3_obs import observe
         obs, _ = observe(crossing())
@@ -507,6 +520,7 @@ class InteractionTest(unittest.TestCase):
         torch.testing.assert_close(score[0, 0, mask[0]], logits[0, 0, indices])
 
     def test_v3_wta_ignores_unobserved_tail(self):
+        """미관측 미래를 최적 후보 손실에서 제외"""
         from traj.v3_train import loss_terms
         p = torch.zeros(1, 1, 3, 16, 6, requires_grad=True)
         target = torch.ones(1, 1, 16, 3)
@@ -521,6 +535,7 @@ class InteractionTest(unittest.TestCase):
         self.assertEqual((empty.item(), count.item()), (0, 0))
 
     def test_same_physical_interval_for_previous_and_new_plan(self):
+        """이전 계획과 새 계획을 같은 물리 시간 구간에서 비교"""
         from traj.v2_data import plan_history
         from traj.v2 import transition_cost
         from traj import scene as S
@@ -539,6 +554,7 @@ class InteractionTest(unittest.TestCase):
         self.assertTrue((transition_cost(d, paths) == 0).all())
 
     def test_over_limit_progress_cannot_win_a_road_target(self):
+        """제한속도 초과로 얻은 진행량이 경로 선택을 지배하지 않음"""
         from traj.v2_data import CoupledDecoder
         from traj import road_teacher
         from traj.train_integrated import targets
@@ -571,11 +587,13 @@ class InteractionTest(unittest.TestCase):
         self.assertEqual(road_teacher.eligible(checks, *outcome[:, 1:3].T).tolist(), [True, False])
 
     def test_route_limit_events_can_lower_and_raise_the_cap(self):
+        """제한속도 이벤트에 따라 속도 상한 증감"""
         from traj.road_teacher import limits
         scene = dict(ego=dict(set_speed=20., speed_limit=15.), speed_limits=[[80., 25.], [30., 10.]])
         np.testing.assert_allclose(limits(scene, [0., 40., 90.]), [15., 10., 20.])
 
     def test_v3_brakes_for_curves_and_junctions_before_the_cap(self):
+        """곡선과 교차로 진입 전 감속 시작"""
         from mppi.planner import warm_scenes
         from traj import v3_teacher as teacher
 
@@ -591,6 +609,7 @@ class InteractionTest(unittest.TestCase):
         self.assertLess(cap[3], 25.)  # the last bend lies beyond the route samples
 
     def test_v3_stopping_beats_progress_through_red_or_occupied_space(self):
+        """적색 신호와 점유 공간 통과보다 정지를 우선"""
         from mppi.planner import warm_scenes
         from traj import v3_teacher as teacher
 
@@ -608,6 +627,7 @@ class InteractionTest(unittest.TestCase):
                 self.assertGreater(result.score[1], result.score[0])
 
     def test_v3_reserves_stopping_space_before_unseen_lane_tail(self):
+        """관측이 끝난 차로 너머로 진행하기 전 정지 거리 확보"""
         from mppi.planner import warm_scenes
         from traj import v3_teacher as teacher
 
@@ -626,6 +646,7 @@ class InteractionTest(unittest.TestCase):
         self.assertGreater(result.score[2], 0.)
 
     def test_v3_must_be_able_to_stop_beyond_the_horizon(self):
+        """예측 구간 너머의 정지 가능성 반영"""
         from mppi.planner import warm_scenes
         from traj import v3_teacher as teacher
 
@@ -652,6 +673,7 @@ class InteractionTest(unittest.TestCase):
         self.assertEqual(result.safety[0, 3], 1.)
 
     def test_v3_credits_the_continuing_lane_at_a_split(self):
+        """분기점에서 본선 진행에 대한 점수 보존"""
         from mppi.planner import warm_scenes
         from traj import v3_teacher as teacher
 
@@ -666,6 +688,7 @@ class InteractionTest(unittest.TestCase):
         self.assertGreater(exit_right, keep)
 
     def test_v2_preserves_tail_pose_and_future_plan_cannot_change_earlier_reaction(self):
+        """트레일러 자세 유지와 미래 계획 변경의 과거 반응 영향 차단"""
         from traj.v2_data import GRID, INPUTS, observations
         from traj.v2 import Policy
         second = dict(c_m=1., l2_m=6., front_m=1., rear_m=9., half_width_m=1.2, hitch=-math.pi/2)
@@ -684,6 +707,7 @@ class InteractionTest(unittest.TestCase):
         torch.testing.assert_close(shift[0, 0, :4], shift[0, 1, :4])
 
     def test_follower_cannot_react_to_a_later_change_of_plan(self):
+        """뒤차가 미래의 자차 계획 변경에 미리 반응하지 않음"""
         speed = np.array([12.])
         u = np.array([[[0., -3.], [0., 1.]]])
         leader = plans(speed, np.zeros_like(speed), u, Config())
@@ -696,6 +720,7 @@ class InteractionTest(unittest.TestCase):
         torch.testing.assert_close(forecast[0, 0, :2], forecast[0, 1, :2])
 
     def test_trailer_centers_from_kingpins_and_axles(self):
+        """킹핀과 차축에서 트레일러 중심 좌표 복원"""
         first = dict(c_m=1., l2_m=7., length_m=12., front_m=2.)
         ego = dict(trailer=first, hitch=math.pi/2)
         bodies = data.trailer_bodies(ego)
@@ -707,6 +732,7 @@ class InteractionTest(unittest.TestCase):
         np.testing.assert_allclose(data.trailer_bodies(ego)[1, :3], [-5., 8., 0.], atol=1e-6)
 
     def test_labels_follow_ids_after_sorting_without_exposing_the_future(self):
+        """정렬 후 차량 ID별 정답 연결과 미래 정보 차단"""
         scene = crossing()
         observed, ids = data.history(scene, [])
         xyv, valid = data.labels(scene, ids)
@@ -721,6 +747,7 @@ class InteractionTest(unittest.TestCase):
             np.testing.assert_array_equal(observed[key], changed[key])
 
     def test_rigid_transform_of_the_scene_rotates_the_forecast(self):
+        """장면 회전과 이동에 따라 예측 궤적도 같은 방식으로 변환"""
         obs, _ = data.history(crossing(), [])
         batch = {k: torch.from_numpy(a).unsqueeze(0) for k, a in obs.items()}
         net = TrafficNet(width=32).eval()
@@ -735,6 +762,7 @@ class InteractionTest(unittest.TestCase):
         torch.testing.assert_close(after, torch.stack((3-y, x+7, v), -1), atol=2e-5, rtol=1e-5)
 
     def test_continuous_following_excludes_a_leader_switch(self):
+        """앞차가 바뀐 구간을 동일 차량 연속 추종에서 제외"""
         row = (5., 10., 9., 0, 20., 0., 0., 4.)
         track = {i: {7: row} for i in range(5)}
         self.assertEqual(len(list(matched(track))), 1)

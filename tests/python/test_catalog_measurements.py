@@ -5,6 +5,7 @@ from tools.catalog.catalog import measurement_delta, measurements
 
 
 def test_pytest_properties_have_units_and_numeric_values():
+    """pytest 수치 속성의 숫자와 단위 복원"""
     case = ElementTree.fromstring("""
         <testcase classname="test_latency" name="test_infer" time="3.2">
           <properties>
@@ -26,6 +27,7 @@ def test_pytest_properties_have_units_and_numeric_values():
 
 
 def test_google_test_attributes_and_nested_properties_compare():
+    """GoogleTest 속성 형식이 달라도 기준 대비 증감 계산"""
     before = ElementTree.fromstring("""
         <testcase file="control.cpp" line="17" time="0.6" p99_ms="2.75"
                   type_param="4" value_param="2"/>""")
@@ -42,5 +44,6 @@ def test_google_test_attributes_and_nested_properties_compare():
 
 
 def test_elapsed_time_is_not_controller_latency():
+    """테스트 실행 시간을 제어기 지연으로 집계하지 않음"""
     old = ElementTree.fromstring('<testcase classname="Old" name="Works" time="0.03" line="9"/>')
     assert not list(measurements(old))

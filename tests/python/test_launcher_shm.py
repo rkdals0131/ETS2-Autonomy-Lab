@@ -15,6 +15,7 @@ import launcher  # noqa: E402
 
 class RemoveStaleShmTest(unittest.TestCase):
     def test_removes_stale_skips_open_keeps_others(self):
+        """사용 중인 공유 메모리와 다른 파일을 남기고 오래된 항목만 정리"""
         with tempfile.TemporaryDirectory() as name:
             directory = Path(name)
             (directory / "fastrtps_0123abcd").write_bytes(b"x" * 100)
@@ -34,6 +35,7 @@ class RemoveStaleShmTest(unittest.TestCase):
             self.assertTrue((directory / "fastrtps_dir").is_dir())
 
     def test_missing_directory(self):
+        """공유 메모리 폴더가 없을 때 안전하게 종료"""
         with tempfile.TemporaryDirectory() as name:
             self.assertEqual(launcher.remove_stale_shm(Path(name) / "absent"), (0, 0))
 

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 
+/// @brief 설정된 시간과 주기로 최근 주행 상태 보존
 TEST(DisengageLog,RingKeepsTheLastSecondsAtItsPeriod) {
     DisengageLog log("");
     log.start(80/3.6);
@@ -16,6 +17,7 @@ TEST(DisengageLog,RingKeepsTheLastSecondsAtItsPeriod) {
     EXPECT_NEAR(h[1].t-h[0].t,.1,1e-9);
 }
 
+/// @brief 제어 해제 사유가 사건 기록과 요약에 일치
 TEST(DisengageLog,EventAndSummaryNameTheCause) {
     const auto file=std::filesystem::temp_directory_path()/"disengage_log_test.jsonl";
     std::filesystem::remove(file);
@@ -53,6 +55,7 @@ TEST(DisengageLog,EventAndSummaryNameTheCause) {
 
 // The yard mode keeps its whole epoch (the 2026-12-08 13:28 park failed 60 s after the reverse that went
 // wrong, beyond a 10 s ring) and each sample carries the maneuver's part.
+/// @brief 같은 야드 세션 안에서 조작 단계와 기록 주기 유지
 TEST(DisengageLog,YardKeepsTheEpochWithTheManeuversPart) {
     DisengageLog log("");
     log.start(NAN,DisengageLog::kYardKeepS);

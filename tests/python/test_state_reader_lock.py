@@ -47,11 +47,13 @@ def reader(**options):
 class ReaderLockTest(unittest.TestCase):
     def test_defaults_are_the_live_names(self):
         # Only the tests pass other names; every other caller gets the relay's lock and the game's mapping.
+        """게임과 릴레이에서 쓰는 기본 잠금 및 공유 메모리 이름 확인"""
         defaults = inspect.signature(client.StateReader).parameters
         self.assertEqual(defaults["lock_name"].default, r"Local\OT_State_Reader")
         self.assertEqual(defaults["mapping_name"].default, r"Local\OT_State")
 
     def test_second_reader_refused(self):
+        """동일한 상태 자료를 읽는 두 번째 프로세스 거부"""
         holder = subprocess.Popen([sys.executable, "-c", HOLD, LOCK], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(holder.stdout.readline().strip(), "0")  # the other "reader" holds it
@@ -70,6 +72,7 @@ class ReaderLockTest(unittest.TestCase):
             holder.communicate("\n")
 
     def test_failed_open_releases_the_lock(self):
+        """상태 자료 열기 실패 후 잠금 해제"""
         with self.assertRaises(OSError):
             reader()  # takes the lock, then finds no mapping
         free = subprocess.run([sys.executable, "-c", TRY, LOCK], capture_output=True, text=True, check=True)
@@ -81,6 +84,7 @@ class StateAbiTest(unittest.TestCase):
     its slots are mapped; the matching header passes the check."""
 
     def test_header_check(self):
+        """공유 메모리 헤더 형식 불일치 거부"""
         client.check_state_abi(b"OTSTATE1", 2, 8, 262144)
         with self.assertRaises(ValueError) as old:
             client.check_state_abi(b"OTSTATE1", 1, 8, 65536)
@@ -90,6 +94,7 @@ class StateAbiTest(unittest.TestCase):
             client.check_state_abi(b"OTBNDL01", 2, 8, 262144)
 
     def test_old_ring_refused(self):
+        """이전 ABI로 작성된 원형 버퍼 거부"""
         k = ctypes.WinDLL("kernel32", use_last_error=True)
         k.CreateFileMappingW.restype = ctypes.c_void_p
         k.CreateFileMappingW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_wchar_p]

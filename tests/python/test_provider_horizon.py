@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ProviderHorizon(unittest.TestCase):
     def test_matches_mppi_config(self):
+        """지도 제공 범위가 MPPI 예측 시간과 일치"""
         planner = (ROOT / "apps/learn/mppi/planner.py").read_text(encoding="utf-8")
         steps = int(re.search(r"^\s+horizon:\s*int\s*=\s*(\d+)", planner, re.M).group(1))
         dt = float(re.search(r"^\s+dt:\s*float\s*=\s*([0-9.]+)", planner, re.M).group(1))

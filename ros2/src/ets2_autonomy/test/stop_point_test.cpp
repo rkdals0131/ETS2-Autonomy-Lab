@@ -311,6 +311,7 @@ TEST(AccLeads,HoldReleaseOnceWhatTheTruckStoppedForHasGone) {
     EXPECT_TRUE(made.resume);EXPECT_TRUE(made.released);EXPECT_STREQ(made.why,"lead gone");EXPECT_TRUE(std::isnan(made.gap_stop));
 }
 
+/// @brief 트레일러가 없을 때 트럭 자체 질량으로 감속 계산
 TEST(AccMassPrior,TheTruckAloneWithoutATrailer) {
     const AccCargo stacker{true,true,54000,54000};
     EXPECT_EQ(acc_mass_prior(0).kg,0);EXPECT_EQ(acc_mass_prior(1.9).kg,0);   // a trailer (or a late message), no job yet
@@ -327,6 +328,7 @@ TEST(AccMassPrior,TheTruckAloneWithoutATrailer) {
 
 // The prior with a trailer against the rig's mass measured in the game: the engine torque over the
 // acceleration, rolling resistance and grade in the throttle windows of a recording.
+/// @brief 트레일러 체결 시 화물 질량을 초기 제어값에 반영
 TEST(AccMassPrior,TheJobsCargoWithATrailer) {
     // 2026-12-07 16:14: a 54 t log stacker (one unit) on a 4-axle lowloader; 86.6 t over 450 s.
     const auto stacker=acc_mass_prior(0,AccCargo{true,true,54000,54000});
@@ -397,6 +399,7 @@ HeavyStop heavy_stop(double prior_kg,double v0,double line_m,double m=86600) {
 // 72 km/h towards a stop line 200 m ahead, then one 35 m ahead at 36 km/h (1.5 m/s^2 to the stop point
 // 2 m before it; the loaded rig brakes 2.3-3.3 m/s^2 at full input): with the job's prior the controller
 // asks the brake the heavy rig needs and stops at the stop point, before the line.
+/// @brief 적재 상태에서 질량 추정과 정지선 초과 거리 확인
 TEST(AccMassPrior,TheLoadedRigStopsAtALine) {
     const double prior=acc_mass_prior(0,AccCargo{true,true,54000,54000}).kg;
     for(const auto& [v0,line]:{std::pair{20.0,200.0},std::pair{10.0,35.0}}) {
@@ -412,6 +415,7 @@ TEST(AccMassPrior,TheLoadedRigStopsAtALine) {
 // special transport lowbed (scs_lowbed/ch_7_3, trailer_mass 20 t) behind a truck of at most 15 t; the
 // heaviest gross trailer weight of the trailer_defs is 99 t (scs.lowloader.single_4_1). The ACC holds
 // its prior, and its brake scale is no stronger than the measured gain at that mass.
+/// @brief 최대 적재 조합의 질량 범위와 제동 명령 확인
 TEST(AccMassRange,CoversTheHeaviestRigOfTheGame) {
     EXPECT_GE(ets2::acc_mass_max_kg,15000+20000+80000.0);EXPECT_GE(ets2::acc_mass_max_kg,15000+99000.0);
     EXPECT_LE(ets2::acc_mass_min_kg,11000);   // the truck alone, as the estimator reads it (11.0-11.1 t)
@@ -427,6 +431,7 @@ TEST(AccMassRange,CoversTheHeaviestRigOfTheGame) {
 
 // The learnt brake scale's floor: the smallest gain of the 86.6 t rig's braking windows (0.13, small
 // inputs) at the heaviest mass the estimator takes.
+/// @brief 제동 이득 하한이 측정된 제동 이득보다 낮은지 확인
 TEST(AccMassRange,TheBrakeFloorIsBelowTheMeasuredGain) {
     EXPECT_LE(ets2::acc_brake_scale_min,.13*86600/ets2::acc_mass_max_kg);
 }
@@ -434,6 +439,7 @@ TEST(AccMassRange,TheBrakeFloorIsBelowTheMeasuredGain) {
 // The red light's "can stop" at 72 km/h for the 80 t cargo rig (above), with the planner's brake factor
 // for the ACC's mass (its prior) against the stack's fixed limit: the stop line at the nearest distance
 // the planner stops for, then the generated ACC on the pedal plant of that rig.
+/// @brief 최대 적재 상태에서 계획한 정지 위치와 실제 정지 위치 비교
 TEST(RigBraking,TheHeaviestRigStopsWhereThePlannerStops) {
     const double v0=20,rig=acc_truck_alone_kg+20000+80000;
     const double prior=acc_mass_prior(0,AccCargo{true,true,80000,80000}).kg;

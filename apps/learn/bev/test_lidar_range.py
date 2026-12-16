@@ -37,12 +37,14 @@ def cloud(xyz, height, width, point_step=12):
 
 class HandValues(unittest.TestCase):
     def test_range_cm(self):
+        """유효 거리의 센티미터 반올림과 결측값 표현"""
         got = lidar_range.range_cm([10.0, 12.344, 12.346, 0.006, 0.0, 655.34, 655.35, 1000.0, -0.5, math.nan, math.inf])
         self.assertEqual(got.tolist(), [1000, 1234, 1235, 1, 0, 65534, 65535, 65535, 65535, 65535, 65535])
 
     def test_points_from_range_and_beams(self):
         # Beam (0, 0): direction (0.6, 0.8, 0) at 12.34 m; beam (0, 1): no return; beam (1, 0):
         # straight up at 2.5 m; beam (1, 1): (0, -1, 0) at 0.01 m.
+        """광선 방향과 거리로 3차원 위치 복원"""
         beams = lidar_range.beam_table(cloud([(0.6, 0.8, 0), (1, 0, 0), (0, 0, 1), (0, -1, 0)], 2, 2, point_step=16))
         ranges = lidar_range.range_image(image(2, 2, [[1234, 65535], [250, 1]], pad=2))
         p = lidar_range.points(ranges, beams)
@@ -53,15 +55,18 @@ class HandValues(unittest.TestCase):
         np.testing.assert_allclose(p[1, 1], [0, -0.01, 0], atol=1e-7)
 
     def test_big_endian_image(self):
+        """빅엔디언 거리 영상 해석"""
         self.assertEqual(lidar_range.range_image(image(1, 2, [[258, 65535]], big_endian=True)).tolist(), [[258, 65535]])
 
     def test_delta_shuffle_round_trip(self):
+        """차분 부호화 및 바이트 재배열 후 거리 영상 복원"""
         arr = np.array([[0, 65535, 1000, 65535, 0, 32768], [1234, 1235, 1233, 65535, 25000, 1]], dtype=np.uint16)
         payload = lidar_range.encode_delta_shuffle(arr)
         msg = types.SimpleNamespace(format=f"{lidar_range.COMPRESSED_FORMAT_PREFIX}2x6", data=payload)
         np.testing.assert_array_equal(lidar_range.range_image(msg), arr)
 
     def test_layouts_must_agree(self):
+        """거리 영상과 광선 배열의 크기 불일치 거부"""
         with self.assertRaises(ValueError):
             lidar_range.points(np.zeros((2, 3), np.uint16), np.zeros((3, 2, 3), np.float32))
         wrong = image(1, 1, [[1]]); wrong.encoding = "mono16"
@@ -86,6 +91,7 @@ class RealRecording(unittest.TestCase):
                 cls.frames[channel.topic.split("/")[3]].append((m.height, m.width, xyz, rng))
 
     def test_rebuilt_points_match_the_recorded_ones(self):
+        """기록된 점군 대비 복원 위치 오차가 거리 양자화 범위 안인지 확인"""
         report = []
         for name in LIDARS:
             frames = self.frames[name]

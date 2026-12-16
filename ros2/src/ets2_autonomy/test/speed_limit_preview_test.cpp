@@ -15,6 +15,7 @@ constexpr double kmh=1/3.6;
 double game_target(double limit_mps,const LimitPreviewSettings& s) {return limit_mps>0?limit_target(limit_mps,s):INFINITY;}
 } // namespace
 
+/// @brief 지도 제공기의 제한속도 이벤트 위치와 속도 해석
 TEST(SpeedLimitPreview,ParseTheProvidersEvents) {
     const auto events=nlohmann::json::parse(R"([
         {"type":"speed_limit","s":349.61,"limit_mps":22.22,"source":"default","truck":true,"rule":"motorway_st"},
@@ -33,6 +34,8 @@ TEST(SpeedLimitPreview,ParseTheProvidersEvents) {
     EXPECT_TRUE(speed_limit_events(nlohmann::json::object()).empty());
 }
 
+/// 표지 2 m 전까지 목표 속도 하향
+/// [단위 시험](../../../../docs/game_rules.md#req-ets-limit-preview)
 TEST(SpeedLimitPreview,ALowerLimitAheadIsReachedBy2mBeforeItsSign) {
     // 80 km/h now, 60 from s 500: the target falls on a 0.45 m/s^2 ramp to 60's (64.3 km/h with the
     // 9 % tolerance less 0.3 m/s) at the front bumper 2 m before the sign.
@@ -46,7 +49,9 @@ TEST(SpeedLimitPreview,ALowerLimitAheadIsReachedBy2mBeforeItsSign) {
     const double start=498-(v80*v80-v60*v60)/(2*s.deceleration_mps2); // where the ramp meets 80's target
     EXPECT_NEAR(limit_preview(events,start,start-6,s).cap,v80,1e-9);
     EXPECT_NEAR(limit_preview(events,400,394,s).cap,std::sqrt(v60*v60+2*.45*98),1e-9);
-    EXPECT_NEAR(limit_preview(events,498,492,s).cap,v60,1e-9);
+    const double cap=limit_preview(events,498,492,s).cap;
+    RecordProperty("adjusted_cap_kmh",std::to_string(cap/kmh));
+    EXPECT_NEAR(cap,v60,1e-9);
     // A truck that slows on the ACC's set-speed ramp (0.5 m/s^2 at most) toward the lower of the two
     // targets (50 Hz, the target of the frame's position): at 60's target, within one frame's step, by
     // the front bumper's arrival 2 m before the sign, the ramp never saturated (the profile asks
@@ -65,9 +70,13 @@ TEST(SpeedLimitPreview,ALowerLimitAheadIsReachedBy2mBeforeItsSign) {
     EXPECT_NEAR(limit_preview(events,400,394,gentle).cap,std::sqrt(v60*v60+2*.3*98),1e-9);
     // drive_speed's tolerance and margin 0: the limit itself.
     LimitPreviewSettings exact;exact.tolerance=0;exact.margin_mps=0;
-    EXPECT_NEAR(limit_preview(events,498,492,exact).cap,60*kmh,1e-12);
+    const double unadjusted=limit_preview(events,498,492,exact).cap;
+    RecordProperty("unadjusted_cap_kmh",std::to_string(unadjusted/kmh));
+    EXPECT_NEAR(unadjusted,60*kmh,1e-12);
 }
 
+/// 게임의 제한속도 갱신 전까지 낮은 상한 유지
+/// [단위 시험](../../../../docs/game_rules.md#req-ets-limit-preview)
 TEST(SpeedLimitPreview,APassedLowerLimitHoldsUntilTheGameChanges) {
     const LimitPreviewSettings s;
     const std::vector<SpeedLimitEvent> events{{500,60*kmh}};
@@ -87,6 +96,8 @@ TEST(SpeedLimitPreview,APassedLowerLimitHoldsUntilTheGameChanges) {
     EXPECT_NEAR(p.cap,limit_target(80*kmh,s),1e-12);EXPECT_DOUBLE_EQ(p.limit_mps,80*kmh);
 }
 
+/// 앞쪽 표지만 보고 속도 상한을 높이지 않음
+/// [단위 시험](../../../../docs/game_rules.md#req-ets-limit-preview)
 TEST(SpeedLimitPreview,AHigherLimitAheadWaitsForTheGame) {
     // 60 now, 80 from s 300: the preview's cap is never below 80's target, so drive_speed's target
     // (the lower of the game's and the preview's) stays at 60's until the game changes.
@@ -104,6 +115,7 @@ TEST(SpeedLimitPreview,AHigherLimitAheadWaitsForTheGame) {
     EXPECT_DOUBLE_EQ(p.limit_mps,50*kmh);EXPECT_NEAR(p.cap,std::sqrt(std::pow(limit_target(50*kmh,s),2)+2*.45*8),1e-9);
 }
 
+/// @brief 제한 해제와 여러 제한 중 가장 낮은 속도 적용
 TEST(SpeedLimitPreview,NoLimitAndTheLowestCap) {
     const LimitPreviewSettings s;
     // Limit 0 (no limit) lowers nothing ahead, and passed it is no limit to hold.
@@ -124,6 +136,7 @@ TEST(SpeedLimitPreview,NoLimitAndTheLowestCap) {
     EXPECT_DOUBLE_EQ(p.limit_mps,30*kmh);EXPECT_FALSE(p.passed);
 }
 
+/// @brief 현재 차로 경로에 대응하는 제한속도 파일 선택
 TEST(SpeedLimitPreview,TheFileOfTheLanesPath) {
     const auto directory=std::filesystem::temp_directory_path()/("ets2_limit_preview_"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(directory);

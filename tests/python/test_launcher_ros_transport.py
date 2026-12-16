@@ -59,6 +59,7 @@ except ImportError:
 
 class EnvironmentTest(unittest.TestCase):
     def test_job_child_gets_the_udp_environment(self):
+        """런처 자식에게 UDP 전송 설정 전달"""
         job = launcher.Job()
         try:
             child = job.popen([sys.executable, "-c", PRINT_ENV], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -75,6 +76,7 @@ class EnvironmentTest(unittest.TestCase):
         self.assertEqual(env["PATH"], os.environ.get("PATH"))  # the rest inherited
 
     def test_recorder_gets_the_udp_environment(self):
+        """녹화 프로세스의 UDP 환경 전달"""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "bridge.local.json").write_text(json.dumps({"recording_root": str(root)}), encoding="utf-8")
@@ -122,6 +124,7 @@ class RosTransportTest(unittest.TestCase):
             return sent, received, seen
 
     def test_udp_children_use_no_shared_memory(self):
+        """공유 메모리 없이 ROS 메시지 송수신"""
         env = ros_transport.ros_environment()
         sent, received, files = self.exchange(env, env)
         self.assertEqual(sent, 40)
@@ -133,6 +136,7 @@ class RosTransportTest(unittest.TestCase):
         self.assertEqual(files, set())
 
     def test_udp_child_and_a_pixi_process_talk(self):
+        """런처와 Pixi 실행 환경 사이의 UDP 통신"""
         udp = ros_transport.ros_environment()
         for pub_env, sub_env in ((udp, os.environ), (os.environ, udp)):
             sent, received, _ = self.exchange(pub_env, sub_env)

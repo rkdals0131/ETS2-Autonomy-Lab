@@ -34,6 +34,7 @@ planning::AiIntent plan(uint64_t id,int first,int last,std::vector<int> slots={}
 }
 } // namespace
 
+/// @brief 교차로 곡선에 시설과 곡선 식별자 연결
 TEST(IntentPredictor,SceneJunctionLinesNameTheirPrefabAndCurve) {
     const auto s=pr::scene_space(scene());
     ASSERT_EQ(s.junction.size(),3u);ASSERT_EQ(s.junction_tags.size(),3u);ASSERT_EQ(s.lane.size(),1u);
@@ -42,6 +43,7 @@ TEST(IntentPredictor,SceneJunctionLinesNameTheirPrefabAndCurve) {
     EXPECT_EQ(s.junction_tags[2].prefab,0u);EXPECT_EQ(s.junction_tags[2].curve,-1);   // an older provider's
 }
 
+/// @brief 예상 경로가 없을 때 차로 정보와 속도 순으로 후보 결정
 TEST(IntentPredictor,ThePlanNarrowsTheBranchesElseLineThenVelocity) {
     const auto space=pr::scene_space(scene());
     // A car 10 m before the curves' common start heading +x: both curves are branches.
@@ -88,6 +90,7 @@ TEST(IntentPredictor,ThePlanNarrowsTheBranchesElseLineThenVelocity) {
 
 // Prefab 0xa: curve 1 (0, 0) to (10, 0); curve 2 a quarter circle about (10, 10) in 10 chords to (20, 10); curve 3
 // on to (20, 20); curve 4 from curve 1's end straight on to (30, 0). Prefab 0xb: curve 0 (20, 60) to (20, 80).
+/// @brief 이름 없는 연결 곡선에서도 누적 길이에 따라 차량 경로 추적
 TEST(IntentPredictor,ThePlanIsFollowedThroughUnnamedChainCurvesAndRoadsByTheirLength) {
     nlohmann::json arc=nlohmann::json::array();
     for(int i=0;i<10;++i) {const double a=i*std::numbers::pi/20;arc.push_back({10+10*std::sin(a),10-10*std::cos(a),0.0});}
@@ -124,6 +127,7 @@ TEST(IntentPredictor,ThePlanIsFollowedThroughUnnamedChainCurvesAndRoadsByTheirLe
     EXPECT_NEAR(at(p.hypotheses[0],12).x,20,.05);EXPECT_NEAR(at(p.hypotheses[0],12).y,23.45,.05);
 }
 
+/// @brief 예측값은 0.5초만 유효하고 만료 사실은 한 번만 전달
 TEST(PlannerCap,AValueCountsForHalfASecondAndItsLapseIsSaidOnce) {
     PlannerCap cap;
     EXPECT_FALSE(std::isfinite(cap.update(0)));EXPECT_FALSE(cap.lapse);   // nothing received: none, nothing to say

@@ -38,6 +38,7 @@ std::string error_of(const std::string& file) {
 }
 } // namespace
 
+/// @brief 좌우 차로 파일 경로 선택
 TEST(LaneSource,SideFileNames) {
     EXPECT_EQ(LaneSource("C:/lanes/follow.json").file(0),"C:/lanes/follow.json");
     EXPECT_EQ(LaneSource("C:/lanes/follow.json").file(-1),"C:/lanes/follow.left.json");
@@ -46,6 +47,7 @@ TEST(LaneSource,SideFileNames) {
     EXPECT_EQ(LaneSource("").file(0),"");
 }
 
+/// @brief 변경되지 않은 차로를 한 번만 해석해도 새로 읽은 값과 일치
 TEST(LaneSource,UnchangedFileIsParsedOnceAndReadsAsAFreshParse) {
     Dir dir("unchanged");
     const auto file=dir.file("follow.json");
@@ -59,6 +61,7 @@ TEST(LaneSource,UnchangedFileIsParsedOnceAndReadsAsAFreshParse) {
     EXPECT_GT(first->progress,0);
 }
 
+/// @brief 차로 버전 변경을 감지해 갱신
 TEST(LaneSource,NewVersionsAreParsedAgain) {
     Dir dir("versions");
     const auto file=dir.file("follow.json");
@@ -83,6 +86,7 @@ TEST(LaneSource,NewVersionsAreParsedAgain) {
     EXPECT_EQ(LanePath(file).revision,6);
 }
 
+/// @brief 이전 읽기 실패가 정상 파일의 복구를 막지 않음
 TEST(LaneSource,FailuresAreNotKept) {
     Dir dir("failures");
     const auto file=dir.file("follow.json");
@@ -110,6 +114,7 @@ TEST(LaneSource,FailuresAreNotKept) {
 // drive_speed's use: reads interleaved with the provider replacing the files (written aside and
 // moved over, at most every 0.5 s), or a side lane going away; every read equals a parse at that
 // moment, and only a new version or a missing file is parsed.
+/// @brief 반복 변경한 차로의 캐시와 매번 해석한 결과 비교
 TEST(LaneSource,RandomRewritesReadAsParses) {
     Dir dir("random");
     const auto file=dir.file("follow.json");
@@ -142,6 +147,7 @@ TEST(LaneSource,RandomRewritesReadAsParses) {
     EXPECT_LT(expected,200u);
 }
 
+/// @brief 경로 연장 시 새 차로 버전 반영
 TEST(LaneSource,ExtendReadsTheFile) {
     Dir dir("extend");
     const auto file=dir.file("follow.json");
@@ -159,6 +165,7 @@ TEST(LaneSource,ExtendReadsTheFile) {
     EXPECT_EQ(lane->revision,2);
 }
 
+/// @brief 사용 가능한 차로가 없을 때 원인과 거리 전달
 TEST(LaneSource,ExplicitNoLaneRaisesReasonAndDistance) {
     Dir dir("no_lane");
     const auto file=dir.file("follow.json");

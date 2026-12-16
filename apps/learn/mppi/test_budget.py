@@ -31,9 +31,11 @@ class PhaseSplitTest(unittest.TestCase):
         self.dir.cleanup()
 
     def test_spans(self):
+        """상태 전환 시각에 따라 프레임 측정 구간 분리"""
         self.assertEqual(self.spans, [("off-1", 0, 1000), ("on-1", 1000, 2000)])
 
     def test_stats_per_phase(self):
+        """구간별 프레임률과 GPU 사용 시간 집계"""
         s = B.split_frames(self.frames, self.spans, 0)
         off, on = s["off-1"], s["on-1"]
         self.assertEqual(off["frames"], 100)
@@ -49,6 +51,7 @@ class PhaseSplitTest(unittest.TestCase):
 
     def test_settle_drops_phase_start(self):
         # t = 500 .. 990: 50 frames, 49 x 10 ms + 40 ms
+        """전환 직후 안정화 시간을 통계에서 제외"""
         off = B.split_frames(self.frames, self.spans, 500)["off-1"]
         self.assertEqual(off["frames"], 50)
         self.assertAlmostEqual(off["fps"], 50_000 / 530)

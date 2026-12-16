@@ -76,6 +76,7 @@ struct CruiseBefore {
 int outcome(CruiseButton::Event e) {return e==CruiseButton::Event::Off?1:e==CruiseButton::Event::Reengage?2:e==CruiseButton::Event::NotCancelled?3:0;}
 } // namespace
 
+/// @brief 무작위 입력에서 분리 전 차로 유지 상태와 합류 초기화 동작 대조
 TEST(LccState,SameAsDriveSpeedsCodeOnRandomFrames) {
     std::mt19937 random(3);
     std::uniform_real_distribution<double> u(0,1);
@@ -99,6 +100,7 @@ TEST(LccState,SameAsDriveSpeedsCodeOnRandomFrames) {
     for(const int n:states) EXPECT_GT(n,500);
 }
 
+/// @brief 안정된 위치에서 조향을 시작하고 차로 폭 안에서 유지
 TEST(LccState,TakesTheLaneSettledAndKeepsItWithinHalfAWidth) {
     // 3.5 m lane: settled within 1.35 m (half the width less 0.4) and 0.1 rad, heading away from
     // the centre counting the travel to turn back.
@@ -129,6 +131,7 @@ TEST(LccState,TakesTheLaneSettledAndKeepsItWithinHalfAWidth) {
     EXPECT_EQ(lcc.state,Lcc::Off);
 }
 
+/// @brief 운전자 조향 개입과 차로 정보 없는 초기 상태 구분
 TEST(LccState,YieldsToTheDriverAndStartModeWithoutALane) {
     LccState lcc;
     lcc.update(true,true,true,false,lane_fit(0,0,0,3.5,20),false);
@@ -148,6 +151,7 @@ TEST(LccState,YieldsToTheDriverAndStartModeWithoutALane) {
     start.update(true,false,false,true,{},false);EXPECT_EQ(start.state,Lcc::Yield);
 }
 
+/// @brief 조향 개입 지속 시간에 따른 인계 판단을 이전 구현과 대조
 TEST(DriverSteering,SameAsDriveSpeedsCodeOnRandomFrames) {
     std::mt19937 random(9);
     std::uniform_real_distribution<double> u(0,1);
@@ -169,6 +173,7 @@ TEST(DriverSteering,SameAsDriveSpeedsCodeOnRandomFrames) {
     EXPECT_GT(takeovers,50);EXPECT_GT(yields,1000);
 }
 
+/// @brief 일시 양보 후 복귀와 운전자에게 완전 인계 구분
 TEST(DriverSteering,YieldResumeAndTakeover) {
     DriverSteering d;
     // Steering yields at once and 0.5 s after the stick is let go.
@@ -197,6 +202,7 @@ TEST(DriverSteering,YieldResumeAndTakeover) {
     EXPECT_FALSE(n.update(NAN,true,t0,3));EXPECT_FALSE(n.yields(true,t0));
 }
 
+/// @brief 크루즈 버튼 상태 전이를 분리 전 구현과 대조
 TEST(CruiseButton,SameAsDriveSpeedsCodeOnRandomFrames) {
     std::mt19937 random(13);
     std::uniform_real_distribution<double> u(0,1);
@@ -221,6 +227,7 @@ TEST(CruiseButton,SameAsDriveSpeedsCodeOnRandomFrames) {
     for(const int n:outcomes) EXPECT_GT(n,50);
 }
 
+/// @brief 활성화와 취소 이후 다음 버튼 입력으로 해제
 TEST(CruiseButton,EngageCancelThenThePressTurnsItOff) {
     CruiseButton b(true,t0);
     // Armed with the game's cruise on: brake until it cancels.
@@ -235,6 +242,7 @@ TEST(CruiseButton,EngageCancelThenThePressTurnsItOff) {
     EXPECT_EQ(b.update(0,true,0,t0+10200ms),CruiseButton::Event::Off);
 }
 
+/// @brief ACC 없이 재활성화하는 조건과 취소 시간 경계 확인
 TEST(CruiseButton,ReengageWithoutAccAndTheCancelDeadline) {
     CruiseButton b(true,t0);
     b.update(0,false,0,t0+200ms);                                     // cancelled at arm

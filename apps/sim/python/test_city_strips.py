@@ -47,6 +47,7 @@ def strip():
 
 class StripTools(unittest.TestCase):
     def test_cut_route(self):
+        """절단한 도로 구간에서 경로 항목과 연결 유지"""
         items = [{"kind": k, "uid": u, "entry_node": "e", "exit_node": "x", "s_start_m": s, "length_m": 100.0}
                  for k, u, s in [("road", "1", 0), ("prefab", "2", 100), ("road", "3", 200), ("gap", None, 300), ("road", "5", 400)]]
         route = {"source": "game", "length_m": 500.0, "items": items, "polyline": [[100.0 * i, 0.0, 0.0] for i in range(6)],
@@ -63,6 +64,7 @@ class StripTools(unittest.TestCase):
         self.assertEqual(route["items"][1]["s_start_m"], 100)               # the input is left as it was
 
     def test_c1_route_and_turn_offs(self):
+        """주 경로와 분기 경로를 분리하고 회전 방향 확인"""
         graph, dump = strip()
         route = city_strips.c1_route(graph, dump)
         self.assertEqual(len(route["items"]), 1)
@@ -80,6 +82,7 @@ class StripTools(unittest.TestCase):
         self.assertEqual(city_strips.turn_offs(graph, dump, route, min_branch_m=500), [])
 
     def test_lane_starts(self):
+        """차로별 출발 좌표와 방향 계산"""
         graph, _ = strip()
         starts = city_strips.lane_starts(graph, 0.0, 2.0)
         self.assertEqual(len(starts), 2)
@@ -88,6 +91,7 @@ class StripTools(unittest.TestCase):
         self.assertAlmostEqual(starts[0][2], 0.0)
 
     def test_plan_and_counts(self):
+        """실행 계획 조합과 표본 집계 대조"""
         graph, dump = strip()
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

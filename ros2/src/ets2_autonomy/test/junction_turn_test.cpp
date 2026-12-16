@@ -107,6 +107,7 @@ double max_gap(const LanePath& lane) {
 }
 } // namespace
 
+/// @brief 회전 곡률에 따른 횡가속도와 속도 상한 계산
 TEST(JunctionSpeed,CapRule) {
     // Lateral acceleration 1.0 m/s^2 to R 6 m, 1.5 at 8 m, 2.5 from 12 m, piecewise linear between.
     EXPECT_DOUBLE_EQ(junction_lateral_acceleration(5),1);EXPECT_DOUBLE_EQ(junction_lateral_acceleration(6),1);
@@ -130,6 +131,7 @@ TEST(JunctionSpeed,CapRule) {
     EXPECT_TRUE(std::isinf(junction_radius(lane,800,900)));            // past the lane
 }
 
+/// @brief 회전 전부터 감속하고 구간을 지난 뒤 상한 해제
 TEST(JunctionTurn,SpeedCapBeforeAndInTheSpan) {
     auto d=left_turn();
     // In the span: the cap of its radius; before it: down at 0.45 m/s^2 to it; past it: none.
@@ -167,6 +169,7 @@ TEST(JunctionTurn,SpeedCapBeforeAndInTheSpan) {
     EXPECT_TRUE(std::isinf(gentle.at(1040,true,false).cap));
 }
 
+/// @brief 차로와 장면 버전이 바뀔 때만 회전 경로 재계산
 TEST(JunctionTurn,PlansOncePerLaneOrSceneVersion) {
     auto d=left_turn();
     // Not before the span is within 100 m of the front bumper (4.66 m ahead of the reference point).
@@ -194,6 +197,7 @@ TEST(JunctionTurn,PlansOncePerLaneOrSceneVersion) {
     EXPECT_EQ(d.lane.points.size(),lane_before);                      // the same splice
 }
 
+/// @brief 넓은 회전 공간이 점유되면 원래 차로 유지
 TEST(JunctionTurn,LaneAsIsWhileTheSpaceIsOccupied) {
     auto d=left_turn();
     d.actors=parked_outside();
@@ -227,6 +231,7 @@ TEST(JunctionTurn,LaneAsIsWhileTheSpaceIsOccupied) {
     EXPECT_TRUE(d.turns.state(uid).wide);
 }
 
+/// @brief 회전 궤적을 이어 붙여도 위치 연속성과 지도 진행거리 유지
 TEST(JunctionTurn,SpliceKeepsTheLaneContinuousAndMapsTheProvidersArcLength) {
     auto d=left_turn();
     const LanePath base=d.lane;
@@ -272,6 +277,7 @@ TEST(JunctionTurn,SpliceKeepsTheLaneContinuousAndMapsTheProvidersArcLength) {
     EXPECT_NEAR(d.turns.provider_s(lane,lane.progress),1150-60,1e-9);
 }
 
+/// @brief 회전 경로를 확정한 뒤 다른 후보로 변경하지 않음
 TEST(JunctionTurn,NoSwitchingOnceCommitted) {
     auto d=left_turn();
     d.drive(1000,1150-60);
@@ -323,6 +329,7 @@ TEST(JunctionTurn,NoSwitchingOnceCommitted) {
     EXPECT_TRUE(late.said("planned too late"));
 }
 
+/// @brief 정지선이 이동 구간에 있거나 공간이 부족할 때 원래 경로 유지
 TEST(JunctionTurn,StopLineInsideTheShiftAndNoRoomLeaveTheLaneAsIs) {
     // A stop line where the wide path is well off the lane: the lane as is while it holds.
     auto d=left_turn();
@@ -362,6 +369,7 @@ TEST(JunctionTurn,StopLineInsideTheShiftAndNoRoomLeaveTheLaneAsIs) {
     EXPECT_EQ(off.lane.points.size(),LanePath(arc_turn(10,1),4.5).points.size());
 }
 
+/// @brief 차로 교체 시 이전 회전 계획의 유효성 판단
 TEST(JunctionTurn,ReplacedLanes) {
     auto d=left_turn();
     d.drive(1000,1150-60);
@@ -404,6 +412,7 @@ void write_lane(const std::string& file,const Points& xy,long long revision,long
 }
 } // namespace
 
+/// @brief 새 차로 구간을 기존 회전 궤적에 연결
 TEST(JunctionTurn,NewerRevisionsAreExtendedIntoTheSplicedLane) {
     Dir dir("extend");
     const auto file=dir.file("follow.json");
@@ -444,6 +453,7 @@ TEST(JunctionTurn,NewerRevisionsAreExtendedIntoTheSplicedLane) {
 // P1-16: the lane file's end_reason survives the Turns object's rebuild of the lane (each revision after the
 // first with the junction speed cap or wide turns on) and the extension of a spliced lane: the fifth drive's
 // route end arrival never matched (revision 5 of a lane ending route_end read as no end reason).
+/// @brief 차로 갱신 후에도 종점 사유 유지
 TEST(JunctionTurn,TheLaneEndReasonSurvivesRevisions) {
     Dir dir("end_reason");
     const auto file=dir.file("follow.json");
@@ -473,6 +483,7 @@ TEST(JunctionTurn,TheLaneEndReasonSurvivesRevisions) {
     EXPECT_EQ(w.lane.end_reason,"site_entry");EXPECT_EQ(w.lane.revision,2);
 }
 
+/// @brief 차로와 장면 파일에서 회전 구간 이벤트 복원
 TEST(JunctionTurn,FileSourcesAndEvents) {
     const auto events=nlohmann::json::parse(R"([
         {"type":"junction","s":281.2,"s_end":309.8,"prefab":"4ba11321f870001","turn_deg":-89.5},
@@ -507,6 +518,7 @@ TEST(JunctionTurn,FileSourcesAndEvents) {
     EXPECT_EQ(scene.parses(),1u);
 }
 
+/// @brief 회전 공간을 점유한 차량과 통과 예상 시간 계산
 TEST(JunctionTurn,OccupantAndPassingTime) {
     const LanePath lane(arc_turn(10,1),4.5);
     // The area right of the lane from s 150 to 166, out to 4 m.
@@ -556,6 +568,7 @@ std::vector<TrafficObject> adjacent_lane_cars(double width,double r=10) {
 }
 } // namespace
 
+/// @brief 원호 바깥쪽으로 벗어나는 트랙터 앞 모서리의 거리 계산
 TEST(JunctionWidth,OuterExcessIsTheTractorsFrontCornerOnTheArc) {
     // Every candidate's outer excess (the side opposite the turn: right of a left turn) against the hand
     // geometry; the polygon of 1.5 m chords sits up to 1.5^2 / (8 R) = 0.03 m inside the circle.
@@ -572,6 +585,7 @@ TEST(JunctionWidth,OuterExcessIsTheTractorsFrontCornerOnTheArc) {
     EXPECT_NEAR(hand_outer_excess(10,1.5,5),1.074,.001);
 }
 
+/// @brief 옆 차로 차량 때문에 넓은 회전을 포기하고 차로 안에서 회전
 TEST(JunctionWidth,ACarInTheAdjacentLaneKeepsTheTurnInTheOwnLane) {
     // 5 m lane, R 10 left turn, the adjacent lane's cars 4.25 m right of the centre line (their inner side
     // 3.25 m out, 0.75 m beyond the lane edge).
@@ -605,6 +619,7 @@ TEST(JunctionWidth,ACarInTheAdjacentLaneKeepsTheTurnInTheOwnLane) {
     EXPECT_TRUE(d.said("occupied: vehicle 400 in "));
 }
 
+/// @brief 이미 시작된 전방 회전 경로를 중간에 교체하지 않음
 TEST(JunctionWidth,NoSwitchOnceThePathAheadHasBegun) {
     // The own lane's path while the cars stand; they leave once the truck is within 3 m of the wide path's
     // start but still before the own path's: the truck keeps the own path (the wide one would begin
@@ -644,6 +659,7 @@ TEST(JunctionWidth,NoSwitchOnceThePathAheadHasBegun) {
     EXPECT_GT(e.turns.state(uid).shift_m,.25);
 }
 
+/// @brief 연석 침범이 예상되면 무리한 차로 내 회전 대신 대기
 TEST(JunctionWidth,WithTurnConflictsAnOwnLanePathOverTheKerbWaitsInstead) {
     // The scene has nothing inside the turn, so the own lane's smaller shift leaves the trailer farther over
     // the inner kerb than the wide one. kerb_wait_m decides between the own lane's path and the wide one
@@ -739,6 +755,7 @@ struct ConflictDrive {
 TrafficObject vehicle(uint64_t id,double x,double y,double yaw,double speed) {return {id,x,y,yaw,speed,4.5,1.9};}
 } // namespace
 
+/// @brief 맞은편 차량이 통과한 뒤 회전 시작
 TEST(TurnConflicts,WaitsForAnOncomingCarThenTurns) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -769,6 +786,7 @@ TEST(TurnConflicts,WaitsForAnOncomingCarThenTurns) {
     EXPECT_TRUE(c.d.said("for vehicle 4711"))<<c.trace;
 }
 
+/// @brief 감속해 맞은편 차량을 먼저 보내고 회전
 TEST(TurnConflicts,SlowsSoAnOncomingCarPassesFirst) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -794,6 +812,7 @@ TEST(TurnConflicts,SlowsSoAnOncomingCarPassesFirst) {
     EXPECT_TRUE(c.d.said("vehicle 4711 passes first"))<<c.trace;
 }
 
+/// @brief 멀리 정차한 차량 때문에 불필요하게 회전을 중지하지 않음
 TEST(TurnConflicts,AFarStandingCarDoesNotStopTheTurn) {
     ConflictDrive c(right_turn());
     c.s=1100;c.v=4;
@@ -807,6 +826,7 @@ TEST(TurnConflicts,AFarStandingCarDoesNotStopTheTurn) {
     EXPECT_GT(slowest,1.5)<<c.trace;
 }
 
+/// @brief 회전 공간에 정차한 차량은 진입을 차단
 TEST(TurnConflicts,AStandingCarInTheSpaceBlocks) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -822,6 +842,7 @@ TEST(TurnConflicts,AStandingCarInTheSpaceBlocks) {
     EXPECT_TRUE(c.d.said("blocked by standing vehicle 4711"))<<c.trace;
 }
 
+/// @brief 상대가 계속 멈춰 있으면 서행 후 통과
 TEST(TurnConflicts,CreepsThenGoesWhenTheOtherStaysStanding) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -846,6 +867,7 @@ TEST(TurnConflicts,CreepsThenGoesWhenTheOtherStaysStanding) {
 
 // 43-1b: standing at the space's edge (no room to creep before it), with only the waited-for car's cells in the
 // way, the truck creeps on into the space; the car stays, the truck turns (it waited for ever before).
+/// @brief 회전 공간 가장자리에서 서행 진입
 TEST(TurnConflicts,CreepsIntoTheSpaceFromItsEdge) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -863,6 +885,7 @@ TEST(TurnConflicts,CreepsIntoTheSpaceFromItsEdge) {
     EXPECT_GE(c.s,leave+30)<<c.trace;
 }
 
+/// @brief 서행을 세 차례 중단한 뒤 교착 상태 판단
 TEST(TurnConflicts,CreepsBrokenOffThreeTimesAreADeadlock) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -892,6 +915,7 @@ TEST(TurnConflicts,CreepsBrokenOffThreeTimesAreADeadlock) {
 // 43-1b: the last metres to a Wait's line go with CrawlSpeed (Frame::creep, its cap at least the creep's speed), so
 // the truck stops at the line and holds there; the frame says when the body is in the space, and what the
 // decisions cost.
+/// @brief 대기 지점 직전 저속 접근 제어
 TEST(TurnConflicts,TheLastMetresToAWaitGoWithCrawlSpeed) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -921,6 +945,7 @@ TEST(TurnConflicts,TheLastMetresToAWaitGoWithCrawlSpeed) {
 
 // 43-1b: a car standing near the truck's swing but clear of it (only the prediction's growth meets the path)
 // does not block the turn for good: its launch is what counts, and standing for the truck it is passed.
+/// @brief 경로와 겹치지 않는 정차 차량 때문에 계속 대기하지 않음
 TEST(TurnConflicts,AStandingCarClearOfThePathDoesNotBlockForGood) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -941,6 +966,7 @@ TEST(TurnConflicts,AStandingCarClearOfThePathDoesNotBlockForGood) {
 }
 
 // 43-1b: drive_speed's turn_predictor (Inputs::predictor) chooses the prediction; empty, the Settings'.
+/// @brief 예측 입력에 따라 회전 판단이 달라지는지 확인
 TEST(TurnConflicts,ThePredictorIsAnInput) {
     for(const std::string predictor:{"","line"}) {
         ConflictDrive c(right_turn());
@@ -953,6 +979,7 @@ TEST(TurnConflicts,ThePredictorIsAnInput) {
     }
 }
 
+/// @brief 충돌 예측을 끄면 기존 회전 제어 유지
 TEST(TurnConflicts,OffChangesNothing) {
     // turn_conflicts off: no decision, no record (the frames as before; the tests above cover the rest).
     auto d=right_turn();
@@ -970,6 +997,7 @@ TEST(TurnConflicts,OffChangesNothing) {
 // on: without the line the turn's decision waits for the oncoming car while the obstacle holds the truck (as
 // WaitsForAnOncomingCarThenTurns), and the truck turns once the car has passed. Given the line, the Go profile
 // ends at the line short of the car's path and the decision says go with the car coming.
+/// @brief 장애물 정지선과 회전 대기 지점을 구별
 TEST(TurnConflicts,AnObstacleStopLineIsNoLineForTheTurn) {
     for(const bool given:{false,true}) {
         ConflictDrive c(right_turn());

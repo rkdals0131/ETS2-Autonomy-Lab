@@ -32,6 +32,7 @@ def pose_cdr(x, y, z, yaw, frame="world", sec=5, nanosec=7):
 
 class PoseAndSnapshotTest(unittest.TestCase):
     def test_pose_from_cdr(self):
+        """CDR에서 차량 자세와 시각 복원"""
         for frame in ("world", "map", "w"):   # the pose's alignment after frame ids of each length
             x, y, z, yaw = rl.pose_from_cdr(pose_cdr(4684.94, 17573.37, 2.73, math.radians(173.86), frame))
             self.assertAlmostEqual(x, 4684.94)
@@ -42,6 +43,7 @@ class PoseAndSnapshotTest(unittest.TestCase):
             rl.pose_from_cdr(b"\x00\x00\x00\x00" + b"\0" * 80)   # big endian
 
     def test_snapshot_line(self):
+        """한 줄의 위치 기록을 재생 입력으로 변환"""
         data = json.loads(rl.snapshot_line(10.0, 20.0, 3.0, math.radians(90)))
         placement = data["sdk"]["truck.world.placement"]["value"]
         self.assertEqual(placement["position_m"], [10.0, 3.0, -20.0])   # game x, height, z = -y
@@ -55,6 +57,7 @@ class SpeedOffsetTest(unittest.TestCase):
     def test_offset_from_drive_log(self):
         # drive.log of the 2026-12-10 02:36 drive (bridge/recordings/logs/20261210-023642): armed at +9 %; a later
         # line in km/h and one at the limit itself are made up from the same format (session's offset text).
+        """주행 로그에서 지도 좌표 보정량 추출"""
         log = ("02:38:25.513 Driving armed; owner=speed-34488-891551258316000, epoch=5, axes=7, autopilot at the limit +9 %, "
                "at most 90 km/h. The pad's LB+RT or the cruise control button disengages.\n"
                "02:40:00.000 Disengaged.\n"
@@ -67,6 +70,7 @@ class SpeedOffsetTest(unittest.TestCase):
         self.assertIsNone(rl.offset_from_drive_log("02:40:00.000 Disengaged.\n"))
 
     def test_parse_offset(self):
+        """수동 보정값 해석과 잘못된 값 거부"""
         self.assertEqual(rl.parse_offset("9%"), ("percent", 9.0))
         self.assertEqual(rl.parse_offset("10 km/h"), ("kmh", 10.0))
         with self.assertRaises(ValueError):
@@ -75,6 +79,7 @@ class SpeedOffsetTest(unittest.TestCase):
 
 class TimesAndSwitchesTest(unittest.TestCase):
     def test_parse_time(self):
+        """시각 표현을 재생 기준 시간으로 변환"""
         self.assertEqual(rl.parse_time("+12.5", START), START + 12_500_000_000)
         self.assertEqual(rl.parse_time("0", START), START)
         self.assertEqual(rl.clock_text(rl.parse_time("02:30:41.5", START)), "02:30:41.5")
@@ -85,6 +90,7 @@ class TimesAndSwitchesTest(unittest.TestCase):
             rl.parse_time("half past two", START)
 
     def test_parse_route_at(self):
+        """시각별 경로 선택 인자 검증"""
         schedule = rl.parse_route_at(["02:32:07.7=b.json", "+0=none", "02:30:41.5=a.json"], START)
         self.assertEqual([p for _, p in schedule], [None, "a.json", "b.json"])
         self.assertEqual(schedule[0][0], START)
@@ -92,11 +98,13 @@ class TimesAndSwitchesTest(unittest.TestCase):
             rl.parse_route_at(["02:30:41.5"], START)
 
     def test_unavailable_route(self):
+        """경로가 없을 때 이전 경로 좌표를 사용하지 않음"""
         route = rl.unavailable_route(revision=3)
         self.assertEqual(route["unavailable"], "no route")
         self.assertNotIn("polyline", route)   # the planner's route_goal_from_json: no goal
 
     def test_switch_names(self):
+        """재생할 운전 보조 설정 이름 검증"""
         self.assertEqual(rl.switch_names("rules"), list(rl.RULE_SWITCHES))
         self.assertEqual(rl.switch_names("off"), [])
         self.assertEqual(rl.switch_names("destination_stop, signals,barriers"), ["signals", "barriers", "destination_stop"])
@@ -104,6 +112,7 @@ class TimesAndSwitchesTest(unittest.TestCase):
             rl.switch_names("signals,lights")
 
     def test_rules_are_the_launchers_switch(self):
+        """런처와 재생기가 동일한 계획 규칙을 사용"""
         import launcher
         import replay
         self.assertEqual(replay.planner_command("lane.json", "rules", "E", []),
@@ -117,6 +126,7 @@ class TimesAndSwitchesTest(unittest.TestCase):
         self.assertEqual([p.split(":=")[0] for p in rules if p != "-p"], list(rl.RULE_SWITCHES))
 
     def test_switches_from_planner_log(self):
+        """계획기 로그에서 실행 당시 설정 복원"""
         drive2 = ("02:30:25.171 Planner (commands the turn signal): C:\\x\\behavior.xml, 48 nodes -> /ets2/planning/behavior; "
                   "stops -> /ets2/planning/stop: traffic lights on, barriers on, destination on")
         self.assertEqual(rl.switches_from_planner_log(drive2), ["signals", "barriers", "destination_stop"])
@@ -127,6 +137,7 @@ class TimesAndSwitchesTest(unittest.TestCase):
         self.assertEqual(rl.switches_from_planner_log(now), [n for n in rl.RULE_SWITCHES if n != "yield_junction_speed_cap"])
 
     def test_seed_and_logs_folder(self):
+        """녹화 폴더에 대응하는 초기 상태와 로그 탐색"""
         log = "02:30:25.414 route: x\n02:30:25.437 map: synchronous open for (4799,-17565) margin 4000, nothing loading\n"
         self.assertEqual(rl.seed_from_follow_log(log), (4799.0, 17565.0))
         self.assertIsNone(rl.seed_from_follow_log("nothing here"))
@@ -143,6 +154,7 @@ class LaneTest(unittest.TestCase):
         self.lane = rl.Lane({"path_id": 7, "start_s": 1000.0, "points": [[0, 0], [50, 0], [100, 0], [100, 50]]})
 
     def test_project(self):
+        """경로 시작 거리와 좌표를 반영해 위치 투영"""
         s, lateral, inside = self.lane.project(30, 2)
         self.assertAlmostEqual(s, 1030)
         self.assertAlmostEqual(lateral, 2)          # left of the lane: positive
@@ -155,6 +167,7 @@ class LaneTest(unittest.TestCase):
         self.assertAlmostEqual(self.lane.end_s, 1150)
 
     def test_at(self):
+        """경로 진행거리에 대응하는 좌표 보간"""
         x, y, heading = self.lane.at(1125)
         self.assertAlmostEqual(x, 100)
         self.assertAlmostEqual(y, 25)
@@ -162,16 +175,19 @@ class LaneTest(unittest.TestCase):
         self.assertEqual(self.lane.at(0)[:2], (0.0, 0.0))     # clamped
 
     def test_lateral_distances(self):
+        """차로 중심과 측면 거리 산출"""
         d = rl.lateral_distances([[10, 0.5], [60, -1], [-10, 0]], self.lane)
         self.assertEqual(len(d), 2)                  # the point before the start is not compared
         self.assertAlmostEqual(d.max(), 1)
 
     def test_needed_decel(self):
+        """저속과 정지 여유 거리 부족 조건에서 감속도 계산"""
         self.assertAlmostEqual(rl.needed_decel(20, 82), 400 / 160)
         self.assertEqual(rl.needed_decel(0.05, 1), 0)
         self.assertEqual(rl.needed_decel(10, 1.5), math.inf)
 
     def test_flow_vehicles(self):
+        """충돌 가능 지점으로 접근하는 차량 선별"""
         approach = [[-80 + 3 * i, 0] for i in range(27)] + [[0, 0]]   # toward the conflict point (0, 0) along +x
         vehicles = [{"id": 1, "x": -40, "y": 1, "yaw": 0.0, "speed": 10},      # on it
                     {"id": 2, "x": -20, "y": 0, "yaw": math.pi, "speed": 10},  # the other way
@@ -186,6 +202,7 @@ class LaneTest(unittest.TestCase):
 
 class DecisionWordsTest(unittest.TestCase):
     def test_parts(self):
+        """재생 로그에서 신호와 양보 등 판단 항목 분리"""
         text = ("standby (assistance off); traffic light: stop (state unknown, stopping until green) [shown only]; "
                 "stop sign: stopping; junction: yield (a vehicle with priority 12 over our 10); turn signal right for the junction; limit 60 in 380 m")
         p = rl.decision_parts(text)
@@ -203,6 +220,7 @@ class DecisionWordsTest(unittest.TestCase):
         self.assertEqual(rl.decision_parts("keep lane; arrived at the destination: take over")["destination"], "arrived at the destination: take over")
 
     def test_main_kind(self):
+        """계획기 판단을 주행 유형별로 분류"""
         self.assertEqual(rl.main_kind("lane change right (route): signalling"), ("lane_change", 1, "route", "signalling"))
         self.assertEqual(rl.main_kind("lane change left: moving over"), ("lane_change", -1, "", "moving over"))
         self.assertEqual(rl.main_kind("overtake possible: signal left to confirm")[:2], ("propose_overtake", -1))
@@ -212,6 +230,7 @@ class DecisionWordsTest(unittest.TestCase):
         self.assertEqual(rl.main_kind("")[0], "")
 
     def test_normalized(self):
+        """표현 차이를 제거하고 동등한 주행 판단 비교"""
         text = "keep lane; traffic light: go (green); junction: go (clear); turn signal left for the junction; limit 50 in 100 m"
         self.assertEqual(rl.normalized_decision(text), "keep lane; traffic light: go (green)")
         self.assertEqual(rl.normalized_decision("standby (assistance off); traffic light: stop (red) [shown only]"),
@@ -220,12 +239,14 @@ class DecisionWordsTest(unittest.TestCase):
 
 class RunsAndMatchingTest(unittest.TestCase):
     def test_episodes(self):
+        """같은 결정이 이어진 시간 구간과 첫 시점 확인"""
         samples = [(0.0, None), (0.1, "a"), (0.2, "a"), (0.3, "b"), (0.4, None), (0.5, "a"), (2.0, "a")]
         eps = rl.episodes(samples, gap_s=0.5)
         self.assertEqual([(e["value"], e["start"], e["end"]) for e in eps], [("a", 0.1, 0.2), ("b", 0.3, 0.3), ("a", 0.5, 0.5), ("a", 2.0, 2.0)])
         self.assertEqual((eps[0]["first"], eps[0]["last"]), (1, 2))
 
     def test_flapping(self):
+        """짧은 시간 안에 되돌아오는 결정 검출"""
         eps = [{"start": 0, "end": 5, "value": "x"}, {"start": 6, "end": 6.5, "value": "x"}, {"start": 20, "end": 30, "value": "x"}]
         flagged = rl.flapping(eps)
         self.assertEqual(len(flagged), 1)
@@ -234,6 +255,7 @@ class RunsAndMatchingTest(unittest.TestCase):
         self.assertIn("1.0 s", flagged[0][1])   # how soon it came back
 
     def test_change_events_and_matching(self):
+        """두 재생 결과에서 같은 상태 변경 사건 연결"""
         self.assertEqual(rl.change_events([(0, 1), (1, 1), (2, 2), (3, 1)]), [(0, 1), (2, 2), (3, 1)])
         a = [(1.0, "stop"), (5.0, "go"), (9.0, "stop")]
         b = [(1.2, "stop"), (5.5, "go"), (8.95, "stop"), (12.0, "go")]
@@ -243,6 +265,7 @@ class RunsAndMatchingTest(unittest.TestCase):
         self.assertEqual(only_b, [(5.5, "go"), (12.0, "go")])
 
     def test_binned_differences(self):
+        """시간 구간별 재생 결과 차이 집계"""
         recorded = [(0.0, 0), (1.0, 1), (2.0, 0)]
         replay = [(0.0, 0), (1.3, 1), (2.0, 0)]
         fraction, intervals, compared = rl.binned_differences(recorded, replay, 0.05, 2.9, stale_s=5)
@@ -258,6 +281,7 @@ class RunsAndMatchingTest(unittest.TestCase):
         self.assertEqual(compared, 10)
 
     def test_blinker_verdict(self):
+        """회전 방향과 방향지시등 작동 여부 대조"""
         self.assertTrue(rl.turn_direction_ok(1, -85))
         self.assertFalse(rl.turn_direction_ok(-1, -85))
         self.assertFalse(rl.turn_direction_ok(1, -5))
@@ -269,6 +293,7 @@ class RunsAndMatchingTest(unittest.TestCase):
         self.assertIsNone(rl.blinker_verdict(1, None, None, None)[0])
 
     def test_stall_windows(self):
+        """정체 시간 구간의 시작과 끝 판별"""
         s = 10**9
         late = [{"t_ns": 10 * s, "late_ms": 30}, {"t_ns": 20 * s, "late_ms": 900}, {"t_ns": int(20.2 * s), "late_ms": 700},
                 {"t_ns": int(20.6 * s), "late_ms": 300}, {"t_ns": 40 * s, "late_ms": 150}]
@@ -284,6 +309,7 @@ class PassageTest(unittest.TestCase):
     """report.passage over a straight drive that slows to a stop 3 m before a line and goes on."""
 
     def test_stop_then_pass(self):
+        """먼저 정지한 뒤 정지선을 통과하는 경우 구분"""
         import numpy as np
         import report
 
@@ -315,6 +341,7 @@ class TrafficIntentUpgradeTest(unittest.TestCase):
     appended empty (checked against the fifth drive's messages and the installed 0.8.0 type in the session)."""
 
     def test_appended_empty_and_aligned(self):
+        """빈 교통 자료를 시간축에 맞춰 추가"""
         old = bytes([0, 1, 0, 2]) + b"\x07" * 10   # body of 10 bytes, options saying 2 padding bytes
         new = rl.with_empty_intent(old)
         self.assertEqual(len(new), 4 + 10 + 2 + 4 * rl.TRAFFIC_INTENT_SEQUENCES)
@@ -325,6 +352,7 @@ class TrafficIntentUpgradeTest(unittest.TestCase):
         self.assertEqual(len(rl.with_empty_intent(aligned)), 12 + 4 * rl.TRAFFIC_INTENT_SEQUENCES)
 
     def test_needs_it_only_when_it_helps(self):
+        """재생에 필요한 경우만 교통 자료 요구"""
         old = bytes([0, 1, 0, 0]) + b"\x07" * 8
         new_len = len(rl.with_empty_intent(old))
 

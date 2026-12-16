@@ -30,6 +30,7 @@ def lines(text):
 
 class TimeAndLogs(unittest.TestCase):
     def test_clock_and_log_time(self):
+        """주행 시계와 로그 시각 변환"""
         self.assertEqual(al.clock_text(T0), "11:08:19.0")
         self.assertAlmostEqual(al.log_time(("11", "10", "30.758"), T0), T0 + 131.758, places=3)
         # A log line just after midnight belongs to the next day.
@@ -37,11 +38,13 @@ class TimeAndLogs(unittest.TestCase):
         self.assertAlmostEqual(al.log_time(("00", "00", "30"), late) - late, 90.0, places=3)
 
     def test_parse_log_joins_continuation_lines(self):
+        """여러 줄로 나뉜 로그를 한 사건으로 복원"""
         entries = lines("11:08:04.925 Waiting\n  more of it\n11:08:05.633 Next\n")
         self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0][1], "Waiting more of it")
 
     def test_parse_drive_log(self):
+        """주행 제어 시작과 해제 시각 추출"""
         d = al.parse_drive_log(lines(
             "11:09:35.748 Driving armed; owner=speed-1, epoch=5, axes=7, set 30.0649 km/h. The cruise control button disengages.\n"
             "11:09:35.787 speed=8.30319 target=4.40632 lcc=steering mass_t=20.3(learning) lead=none\n"
@@ -56,6 +59,7 @@ class TimeAndLogs(unittest.TestCase):
         self.assertEqual(d["disengaged"][0]["kmh"], 58.1)
 
     def test_parse_follow_log(self):
+        """경로 추종 기록에서 도로 선택과 예외 분리"""
         f = al.parse_follow_log(lines(
             "11:08:58.527 route: C:\\x\\follow-lane.route.json game revision 2, 39 prefabs\n"
             "11:07:29.568 route: C:\\x\\follow-lane.route.json game revision 5, 0 prefabs, unavailable: no route\n"
@@ -77,6 +81,7 @@ class TimeAndLogs(unittest.TestCase):
 
     def test_parse_follow_log_sites_and_route_ends(self):
         # P1-14's site line before its end line, P1-7's route end line in both formats.
+        """사업장 진입과 경로 종료 사유 추출"""
         f = al.parse_follow_log(lines(
             "21:24:07.390 prefab dlc_no_39 2f99e8189c075e90 is a ferry entrance: ferry porto_vec prefab 30626420c1830001 "
             "at node 2f99e8186307ef87; the lane ends at its entry\n"
@@ -96,6 +101,7 @@ class TimeAndLogs(unittest.TestCase):
         self.assertEqual(f["other"], [])
 
     def test_find_logs_folder(self):
+        """녹화 자료에 대응하는 로그 위치 선택"""
         names = ["20261201-110751", "20261201-023018", "bash.exe.stackdump", "20261201-110900"]
         self.assertEqual(al.find_logs_folder(names, "20261201-110804-0631f3b5"), "20261201-110751")
         self.assertIsNone(al.find_logs_folder(["20261201-100000"], "20261201-110804-0631f3b5"))
@@ -106,6 +112,7 @@ class ProviderWalks(unittest.TestCase):
         return {"t": t, "x": x, "y": 0.0, "rank_in": rank, "rank_out": rank}
 
     def test_main_walk_is_the_first_of_a_cycle_that_wrote(self):
+        """한 갱신 주기에 실제로 기록된 첫 경로 선택"""
         truck = lambda t: (0.0, 0.0)  # noqa: E731
         ps = [self.prefab(10.00, 100), self.prefab(10.01, 400), self.prefab(10.02, 30, 1), self.prefab(10.03, 250, 1),
               self.prefab(20.00, 60)]
@@ -119,6 +126,7 @@ class ProviderWalks(unittest.TestCase):
         # 2026-12-11 01:15:55: the followed lane (path 16, rank 1) and the lane beside it (path 18, rank 0) walked
         # prefab 52969e550e0d0000 4.5 m apart in one cycle; untagged, both counted as the followed walk and the
         # second line read as the lane leaving the route there. The path numbers are the ones the status names.
+        """경로 이름으로 추종한 탐색 결과 식별"""
         f = al.parse_follow_log(lines(
             "01:15:55.143 prefab un_14045 52969e550e0d0000 at (10510.7, 26622.0): exits [1:2:un02:0.0 2:1:un01:15.0] "
             "route 2, lane rank 1->0, curves [6,7,1,2], join 0.000 m 0.00 deg, path 16\n"
@@ -129,6 +137,7 @@ class ProviderWalks(unittest.TestCase):
         self.assertEqual([(p["path"], p["main"]) for p in ps], [(16, True), (18, False)])
 
     def test_end_path_needs_the_same_end_reason(self):
+        """같은 종료 사유를 가진 경로만 연결"""
         statuses = [(5.01, {"updated": True, "end_reason": "distance_limit", "path_id": 30}),
                     (9.01, {"updated": True, "end_reason": "loop", "path_id": 32})]
         self.assertIsNone(al.end_path(5.0, "loop", statuses))
@@ -137,6 +146,7 @@ class ProviderWalks(unittest.TestCase):
 
 class Decisions(unittest.TestCase):
     def test_decision_parts(self):
+        """주행 결정과 부가 사유 분리"""
         p = al.decision_parts("keep lane; traffic light: stop (state unknown, can stop) [shown only]; junction: go (clear); "
                               "turn signal right for the junction; limit 70 in 180 m; policy shadow: keep")
         self.assertEqual(p["main"], "keep lane")
@@ -152,6 +162,7 @@ class Decisions(unittest.TestCase):
 
 class Runs(unittest.TestCase):
     def test_runs_min_and_join(self):
+        """최소 지속 시간과 구간 병합 간격 적용"""
         t = np.arange(10) * 0.1
         mask = np.array([0, 1, 1, 0, 1, 1, 1, 0, 0, 1], dtype=bool)
         self.assertEqual(al.runs(mask, t), [(1, 2), (4, 6), (9, 9)])
@@ -159,6 +170,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(al.runs(mask, t, join_s=0.2), [(1, 6), (9, 9)])
 
     def test_value_runs_and_flapping(self):
+        """상태가 빠르게 번갈아 바뀌는 구간 검출"""
         t = [0, 0.1, 0.2, 0.3, 1.0, 1.1, 5.0]
         v = ["stop", "stop", "", "", "stop", "", "stop"]
         eps = al.value_runs(v, t)
@@ -167,6 +179,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(len(flagged), 2)  # the first comes back within 3 s; the second came back within 3 s
 
     def test_last_at(self):
+        """관측 시각 직전의 마지막 값 선택"""
         times = np.array([0.0, 1.0, 2.0])
         vals = np.array([10.0, 11.0, 12.0])
         self.assertEqual(al.last_at(times, vals, 1.5), 11.0)
@@ -176,6 +189,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(out[2], 12.0)
 
     def test_motion_accel_uses_speed_magnitude(self):
+        """후진 시에도 속력 변화로 가감속 산출"""
         sim = np.arange(0, 2, 1 / 60)
         v = 5.0 - 2.0 * sim
         a = al.motion_accel(sim, v)
@@ -185,12 +199,14 @@ class Runs(unittest.TestCase):
         self.assertAlmostEqual(float(np.nanmedian(a)), 1.5, places=3)
 
     def test_path_length_skips_jumps(self):
+        """위치가 순간적으로 바뀐 구간을 주행거리에서 제외"""
         d = al.path_length([0, 3, 6, 1006], [0, 4, 8, 8])
         self.assertEqual(list(d), [0.0, 5.0, 10.0, 10.0])
 
 
 class Geometry(unittest.TestCase):
     def test_box_gap(self):
+        """차량 경계 상자의 분리와 접촉 거리 계산"""
         one = al.box_corners(0, 0, 0, 4, 2)[0]
         others = al.box_corners([5, 0, 1, 0], [0, 3, 0.5, 0], [0, 0, 0.3, math.pi / 4], [4, 4, 4, 1], [2, 2, 2, 1])
         g = al.box_gap(one, others)
@@ -204,6 +220,7 @@ class Geometry(unittest.TestCase):
         # base_link (GT trailer pose + configuration hook in the 2026-12-07 recordings), the body's collision
         # box front 6.654 m and the parking check point 7.045 m from the trailer origin, which is 5.066 m
         # behind the kingpin (scs_box dry_van_136.pmc, ch_3.pmd "hook", research/job_target).
+        """굴절각에 따른 트랙터와 트레일러 위치 복원"""
         boxes = dict(al.truck_boxes(0, 0, 0, 5.3, trailer_yaw=0.0))
         self.assertAlmostEqual(boxes["tractor"][:, 0].max(), 5.3)
         kingpin = -0.50
@@ -215,6 +232,7 @@ class Geometry(unittest.TestCase):
         self.assertAlmostEqual(bent["trailer"][:, 1].max(), 6.654 - 5.066, delta=0.03)
 
     def test_polyline(self):
+        """경로 위 진행거리와 측면 거리 산출"""
         line = al.Polyline([[0, 0], [10, 0], [10, 10]])
         s, lat, inside = line.project(5, 1)
         self.assertEqual((s, lat, inside), (5.0, 1.0, True))
@@ -224,6 +242,7 @@ class Geometry(unittest.TestCase):
         self.assertEqual(line.length, 20.0)
 
     def test_heading_change_and_turn_side(self):
+        """방향각의 경계에서도 좌회전과 우회전 구분"""
         a = np.linspace(0, math.pi / 2, 50)
         x, y = 20 * np.sin(a), 20 * (1 - np.cos(a))
         dist = al.path_length(x, y)
@@ -234,6 +253,7 @@ class Geometry(unittest.TestCase):
         self.assertIsNone(al.turn_side_ok(1, 5.0))
 
     def test_revisits_find_a_second_lap(self):
+        """같은 장소를 두 번째로 통과한 구간 탐색"""
         a = np.linspace(0, 4 * math.pi, 400)
         t = np.arange(400) * 0.5
         x, y = 30 * np.cos(a), 30 * np.sin(a)
@@ -244,6 +264,7 @@ class Geometry(unittest.TestCase):
         self.assertEqual(al.revisits(np.arange(200.0), line, line * 0, np.zeros(200)), [])
 
     def test_needed_decel(self):
+        """남은 정지 거리로 필요한 감속도 산출"""
         self.assertAlmostEqual(al.needed_decel(10, 27), 2.0)
         self.assertEqual(al.needed_decel(10, 1.5), math.inf)
         self.assertEqual(al.needed_decel(0, 10), 0.0)
@@ -251,6 +272,7 @@ class Geometry(unittest.TestCase):
 
 class Replay(unittest.TestCase):
     def test_replay_arrays(self):
+        """재생 신호를 시간순 배열로 변환"""
         rows = [{"topic": "/ets2/planning/behavior", "t_ns": 1_000_000_000, "decision": "keep lane", "fsm_active": 3, "fsm_note": "x", "shadow": False},
                 {"topic": "/ets2/planning/stop", "t_ns": 1_100_000_000, "path_id": 4, "s": None, "reason": 0, "prefab_uid": 2**60, "number": 0},
                 {"topic": "/ets2/planning/turn_signal", "t_ns": 1_200_000_000, "data": 2}]
@@ -279,6 +301,7 @@ class Detectors(unittest.TestCase):
                 "brake": np.zeros(n), "wz": np.zeros(n)}
 
     def test_collision_without_brake_and_not_with_it(self):
+        """충돌 직전 제동 유무에 따라 이상 상황 구분"""
         v = np.concatenate([np.full(120, 3.3), np.linspace(3.3, 0, 20), np.zeros(120)])
         veh = self.vehicle(v)
         n = len(v)
@@ -291,6 +314,7 @@ class Detectors(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_reversing(self):
+        """후진 구간과 후진 속도 확인"""
         v = np.concatenate([np.zeros(60), np.full(120, -2.0), np.zeros(60)])
         veh = self.vehicle(v)
         pose = {"t": veh["t"], "x": np.cumsum(v) / 60, "y": np.zeros(len(v)), "yaw": np.zeros(len(v))}
@@ -299,6 +323,7 @@ class Detectors(unittest.TestCase):
         self.assertIn("7.2 km/h", found[0]["evidence"])
 
     def test_lcc_error_and_merge_reference(self):
+        """합류 중 기준 차로를 반영해 차로 유지 오차 평가"""
         n = 200
         t = T0 + np.arange(n) * 0.02
         off = np.zeros(n)
@@ -314,6 +339,7 @@ class Detectors(unittest.TestCase):
         self.assertAlmostEqual(found[0]["t0"], t[80], places=6)
 
     def test_late_stop(self):
+        """정지 목표까지 남은 거리가 부족한 제동 검출"""
         n = 50
         t = T0 + np.arange(n) * 0.1
         stop = {"t": t, "s": np.r_[np.full(10, np.nan), np.full(40, 120.0)], "reason": np.r_[np.zeros(10), np.ones(40)],
@@ -326,6 +352,7 @@ class Detectors(unittest.TestCase):
         self.assertIn("8.2 m", found[0]["evidence"])  # front bumper 120 - (105 + 6.8) = 8.2 m at 12 m/s
 
     def test_lane_change_withdrawn_and_cross_check(self):
+        """차로 변경 요청 철회와 실제 중단 기록 대조"""
         sys.path.insert(0, str(ROOT / "apps" / "audit"))
         import audit
         logs = dt.Logs(drive=al.parse_drive_log(lines(
@@ -363,6 +390,7 @@ class SiteEnds(unittest.TestCase):
     of the route; the evidence goes with it."""
 
     def test_verdicts(self):
+        """종료 원인에 따른 이상 심각도 분류"""
         site = {"kind": "company", "name": "eolo_lines marseille"}
         sev, title, cause, conf = dt.site_end_verdict("route_end", site, True, 2.3, [(T0, T0 + 20)], (T0 + 25, 13.0))
         self.assertEqual(sev, 5)
@@ -380,6 +408,7 @@ class SiteEnds(unittest.TestCase):
         self.assertEqual(dt.site_end_verdict("site_entry", None, False)[0], 5)
 
     def test_provider_classifies_the_route_end(self):
+        """경로 제공 기록에서 도착과 막다른 길 구분"""
         follow = al.parse_follow_log(lines(
             "11:08:20.000 route: C:\\x\\follow-lane.route.json game revision 1, 16 prefabs\n"
             "11:08:30.000 prefab 399 4bdf5dad1c80001: the route ends; the lane ends 2.3 m from the route's end (100.0, 0.0), "
@@ -407,6 +436,7 @@ class SiteEnds(unittest.TestCase):
 
     def test_decision_state_only_where_the_drive_state_is_known(self):
         # The planner decides from T0, the relay's DriveState is recorded from T0 + 2.1 (the fifth drive's start).
+        """차량 상태가 기록된 시점만 판단 상태 분석"""
         t = T0 + np.arange(0, 10, 0.1)
         behavior = {"t": t, "decision": np.array(["keep lane"] * len(t), dtype=object), "fsm_state": np.array(["Idle"] * len(t), dtype=object),
                     "fsm_note": np.array([""] * len(t), dtype=object)}
@@ -422,10 +452,12 @@ class SiteEnds(unittest.TestCase):
 
 class Reasons(unittest.TestCase):
     def test_pause_and_lane_end(self):
+        """일시정지와 차로 끝 도달 구분"""
         self.assertEqual(dg.infer(context(reason="game_paused"))[0][2], "pause")
         self.assertEqual(dg.infer(context(reason="lane_end", end_reason="loop"))[0][2], "lane_end")
 
     def test_lane_end_at_the_route_end_and_the_autopilots_ends(self):
+        """경로 종점과 자동 운전 종료의 선후 관계 분류"""
         top = dg.infer(context(reason="lane_end", end_reason="route_end", autopilot=True, detail="stopped at the lane end"))[0]
         self.assertEqual(top[2], "lane_end")
         top = dg.infer(context(reason="lane_end", end_reason="site_entry", autopilot=True,
@@ -439,6 +471,7 @@ class Reasons(unittest.TestCase):
         self.assertEqual(dg.infer(context(reason="pad_button_off", lcc_state=3))[0][2], "pad_off")
 
     def test_collision_comes_first(self):
+        """충돌 후 발생한 제어 해제보다 충돌 원인 우선"""
         col = dt.anomaly("collision", 1, T0 - 4, T0 - 3.8, "충돌 의심", "감속 15.8 m/s²")
         flip = dt.anomaly("route_flip", 2, T0 - 40, T0 - 39, "같은 prefab에서 경로 출구가 다른 출구로 바뀜(prefab 1)", "")
         late = dt.anomaly("route_off", 2, T0 + 5, T0 + 6, "after", "")
@@ -448,6 +481,7 @@ class Reasons(unittest.TestCase):
         self.assertNotIn("after", top[0])  # decided after the collision: not why it went there
 
     def test_diverged_with_route_and_without(self):
+        """경로 자료 유무에 따른 이탈 진단 신뢰도 구분"""
         div = {"kind": "turned", "max_m": 60.0, "first": T0 + 2, "heading_deg": 90.0}
         off = dt.anomaly("route_off", 2, T0 - 100, T0 - 2, "차로가 경로를 벗어나는 곳(prefab 9)", "")
         self.assertEqual(dg.infer(context(divergence=div, lane_turn=0.0, turn_after=92.0, route_off=[off]))[0][2], "diverged_route")
@@ -457,6 +491,7 @@ class Reasons(unittest.TestCase):
         self.assertEqual(top[1], "high")
 
     def test_set_speed_change_and_curve_takeover(self):
+        """설정 속도 변경과 곡선 진입 개입 구별"""
         top = dg.infer(context(reason="cruise_button_off", set_kmh=37.0, next_start=T0 + 5, next_set_kmh=91.0))[0]
         self.assertEqual(top[2], "set_speed")
         top = dg.infer(context(reason="driver_steering", onsets={"steering": {"start": T0 - 5, "lead_s": 5, "peak": -1.0}},
@@ -466,6 +501,7 @@ class Reasons(unittest.TestCase):
         self.assertEqual(top[1], "medium")
 
     def test_unknown(self):
+        """근거 부족 시 원인을 미상으로 유지"""
         self.assertEqual(dg.infer(context(onsets={"brake": {"start": T0, "lead_s": 0.0, "peak": 1.0}}))[0][2], "unknown")
 
 
@@ -505,6 +541,7 @@ def clock(hms):
 
 class YardDrive(unittest.TestCase):
     def test_disengaged_lines_with_parentheses_in_the_detail(self):
+        """괄호가 포함된 제어 해제 사유 복원"""
         d = al.parse_drive_log(yard_lines(
             "02:10:39.563 Driving armed; owner=speed-1, epoch=1, axes=7, autopilot at the limit +9 %, at most 90 km/h. The pad's LB+RT "
             "or the cruise control button disengages.\n"
@@ -519,6 +556,7 @@ class YardDrive(unittest.TestCase):
         self.assertTrue(all(math.isnan(v) for _, v in d["armed"]))
 
     def test_lcc_capture_range(self):
+        """차로 유지 제어의 초기 횡편차 허용 범위 확인"""
         cap = al.lcc_capture(al.parse_drive_log(yard_lines(NO_LANE_1))["disengaged"][0]["detail"])
         self.assertEqual((cap["offset_m"], cap["heading_rad"], cap["within_m"], cap["within_rad"]), (2.25, 0.144, 1.85, 0.1))
         self.assertEqual(cap["outside"], ["offset", "heading"])
@@ -529,6 +567,7 @@ class YardDrive(unittest.TestCase):
         self.assertEqual(cap["outside"], ["offset"])
 
     def test_lane_file_changes_and_no_steer_episode(self):
+        """차로 파일 변경과 조향 공백 시간 구분"""
         ev = al.parse_drive_log(yard_lines(SECOND_NO_LANE + "02:11:18.313 Lane file: Lane file belongs to another path; keeping path 1 "
                                            "revision 1 (941 m left, distance_limit)\n02:11:19.711 junction 456b66b0d36c382b: the lane was "
                                            "replaced during the wide turn; following the new lane as is\n"))["events"]
@@ -543,6 +582,7 @@ class YardDrive(unittest.TestCase):
                          (clock("02:15:02.145"), clock("02:15:03.146"), clock("02:15:08.222")))
 
     def test_jsonl_disengagements_missing_from_drive_log(self):
+        """주행 로그에서 빠진 해제 사건을 별도 기록에서 복원"""
         jsonl = [{"event": "disengaged", "reason": "autopilot_start_failed", "time": "2026-12-07T02:10:42.573",
                   "session_start": "2026-12-07T02:10:39.517", "armed_s": 2.9, "detail": "not on a lane (lane file is 54010.850079 m "
                   "from the truck, 0.000000 m ahead): drive onto the lane, then engage"},
@@ -564,11 +604,13 @@ class YardDrive(unittest.TestCase):
     def test_decelerations_the_brake_does_not_explain(self):
         # 02:15:04.0: 34.8 m/s^2 with the brake at 0.25; 02:15:05-07 the autopilot's stop held 2.5-2.7 m/s^2 at 0.25;
         # 02:18:31.4: 70.5 m/s^2 into the barrier with the brake at 0.02.
+        """제동 입력으로 설명되지 않는 감속 검출"""
         self.assertEqual(list(dt.unexplained_decel([34.8, 2.7, 70.5], [0.25, 0.25, 0.02])), [True, False, True])
 
     def test_closed_barrier_ahead_of_the_bumper(self):
         # 02:18:31.384: the truck's pose, the front bumper 4.66 m ahead of it, and the five barriers of that moment's
         # SemaphoreState (all prefab_uid 0, number 0); the first one opening (2) since 02:18:30.90, closed (1) before.
+        """앞범퍼 앞의 닫힌 차단기와 상태 변화 추적"""
         x, y, yaw, front = -1964.6790093170766, 8324.937457768965, -1.5704264137091128, 4.657975077629089
         bars = [(-1962.507, 8319.137, 2), (-1945.328, 8396.718, 1), (-1950.129, 8401.102, 1), (-1921.845, 8525.371, 1), (-1917.46, 8530.172, 1)]
         items = [{"kind": 2, "state": st, "x": bx, "y": by, "prefab_uid": 0, "number": 0} for bx, by, st in bars]
@@ -584,6 +626,7 @@ class YardDrive(unittest.TestCase):
         self.assertEqual(al.state_changes(times, [1, 1, 1, 1, 2, 2]), [(times[4], 1, 2)])
 
     def test_barrier_at_a_collision(self):
+        """충돌 시각에 가장 가까운 차단기 상태 연결"""
         ts = T_YARD + np.array([488.38, 488.90, 489.41])
         bx, by = [-1962.507, -1945.328], [8319.137, 8396.718]
         sema = {"t": ts, "off": np.array([0, 2, 4, 6]), "prefab_uid": np.zeros(6, dtype=np.uint64), "number": np.zeros(6),
@@ -597,6 +640,7 @@ class YardDrive(unittest.TestCase):
         self.assertEqual(b["changes"], [(float(ts[1]), 1, 2)])
 
     def test_findings_while_nobody_steers(self):
+        """조향 주체가 없는 동안의 이상 사건 표시"""
         ep = {"start": clock("02:15:02.145"), "end": clock("02:15:08.222"), "braking": clock("02:15:03.146"),
               "line": "Autopilot: nobody steers (offset 2.26 m, heading error -0.006 rad from the lane; LCC takes it within 1.85 m of its "
                       "centre and 0.1 rad) at 54 km/h: no throttle"}
@@ -615,6 +659,7 @@ class YardDrive(unittest.TestCase):
         self.assertIn(al.clock_text(ep["braking"]), stop["cause"])
 
     def test_reasons_of_the_autopilots_releases(self):
+        """자동 운전이 해제된 원인별 우선순위 확인"""
         top = dg.infer(context(reason="autopilot_start_failed", yard_no_job=True, lane_far_m=54010.850079,
                                detail="not on a lane (lane file is 54010.850079 m from the truck, 0.000000 m ahead)"))[0]
         self.assertEqual((top[1], top[2]), ("high", "start_failed"))
@@ -640,6 +685,7 @@ class YardDrive(unittest.TestCase):
     def test_curve_entered_too_fast(self):
         # The bag's AssistState and VehicleState before LCC let go at 02:15:02.144: on path 24 (the route's loop ramp)
         # at 16-17 m/s against an ACC target of 7-9 m/s, the deceleration target only -0.55 to -0.66 m/s^2.
+        """곡선 진입 속도가 과도한 상황 검출"""
         times = [clock(h) for h in ("02:14:59.0", "02:14:59.5", "02:15:00.1", "02:15:00.5", "02:15:01.1", "02:15:01.5", "02:15:02.1")]
         assist = {"t": np.array(times), "target_speed_mps": np.array([8.9, 8.4, 8.0, 7.5, 7.0, 7.2, 8.0]),
                   "accel_target_mps2": np.array([-0.55, -0.55, -0.59, -0.61, -0.62, -0.66, -0.27]),
@@ -756,6 +802,7 @@ def dclock(hms):
 
 class DestinationDrive(unittest.TestCase):
     def test_only_the_recordings_window_counts(self):
+        """녹화 구간 밖 로그를 사건 수에서 제외"""
         drive = al.parse_drive_log(dest_lines(DEST_SESSIONS))
         ss = dg.sessions(signals(), dt.Logs(drive=drive))
         kept, outside = dg.in_window(ss, *BAG_0308)
@@ -767,6 +814,7 @@ class DestinationDrive(unittest.TestCase):
         self.assertEqual(dt.in_bag([late, stop], *BAG_0308), ([stop], 1))
 
     def test_yard_sessions_leave_out_the_road_checks(self):
+        """야드 작업 중 일반 도로 전용 진단 제외"""
         drive = al.parse_drive_log(dest_lines(DEST_SESSIONS + YARD_PARK))
         ss = dg.sessions(signals(), dt.Logs(drive=drive))
         self.assertEqual([s["yard"] for s in ss], [False, False, False, True, True])
@@ -783,6 +831,7 @@ class DestinationDrive(unittest.TestCase):
         self.assertEqual([a["title"] for a in dropped], ["a", "b", "c", "d"])
 
     def test_yard_lines_and_status(self):
+        """야드 상태와 작업 종류 복원"""
         ev = al.parse_drive_log(dest_lines(YARD_PARK))["events"]
         y = al.yard_log(ev, dclock("03:37:33.816"), dclock("03:39:05.011"))
         self.assertEqual(y["task"], "park")
@@ -798,6 +847,7 @@ class DestinationDrive(unittest.TestCase):
         self.assertTrue(math.isnan(al.yard_status_row({"exec": None})["end_lat_m"]))
 
     def test_a_stop_at_a_junction_yield_is_explained(self):
+        """교차로 양보를 위한 정차의 원인 설명"""
         ev = al.parse_drive_log(dest_lines(JUNCTION))["events"]
         w = al.junction_wait(ev, dclock("03:10:00.4"), dclock("03:10:25.9"))
         self.assertEqual(w["prefabs"], ["456b66b0b4ec1422"])
@@ -816,6 +866,7 @@ class DestinationDrive(unittest.TestCase):
         self.assertEqual(other["kind"], "unexplained_stop")
 
     def test_emergency_on_the_wait_line(self):
+        """양보선에서 발생한 긴급 정지의 맥락 구분"""
         ev = al.parse_drive_log(dest_lines(JUNCTION))["events"]
         e = al.emergency_cause(ev, dclock("03:10:33.9"))
         self.assertEqual(e["what"], "stop_line")
@@ -824,6 +875,7 @@ class DestinationDrive(unittest.TestCase):
         self.assertIsNone(al.emergency_cause(ev, dclock("03:10:20.0")))
 
     def test_stop_for_a_barrier_of_unknown_state(self):
+        """상태를 알 수 없는 차단기 앞 정지 진단"""
         stops = al.parse_planner_log(dest_lines(BARRIER_STOP))["stops"]
         stops.sort(key=lambda x: x[0])
         d = stops[1][1]
@@ -846,6 +898,7 @@ class DestinationDrive(unittest.TestCase):
         self.assertEqual(dg.infer(context(stop_unknown=held, stand_s=1.0, stop_passed=[passed]))[0][2], "late_stop")
 
     def test_drive_on_a_path_the_provider_does_not_have(self):
+        """제공되지 않은 경로를 제어기가 추종하는 상황 검출"""
         follow = al.parse_follow_log(dest_lines(FOLLOW_0257))
         drive = al.parse_drive_log(dest_lines(DRIVE_0257))
         # The 02:57 bag: drive_speed on path 78 from its arming at 02:57:51.2 to the lane end at 03:00:04.0.
@@ -886,6 +939,7 @@ class RouteLaneChange(unittest.TestCase):
         # 03:11:49.134 (bag 20261207-030828-b303b1c8): the planner's "lane change right (route)" from 03:11:32.466, the
         # lane change from 03:11:41.1, the right lane misses the route's exit (prefab 456b66b0116c0976), the driver
         # braked and reversed from 03:11:53.9.
+        """경로를 위한 차로 변경 후 후진한 원인 분석"""
         t = dclock("03:11:49.134")
         rev = dt.anomaly("reverse", 3, dclock("03:11:53.9"), dclock("03:12:10.0"), "후진", "16.1 s, 최대 25.5 km/h, 78.5 m")
         miss = dt.anomaly("route_mismatch", 2, dclock("03:11:43.5"), dclock("03:11:52.0"), "차로가 경로 출구에 갈 수 없음(prefab 456b66b0116c0976)", "")
@@ -900,6 +954,7 @@ class RouteLaneChange(unittest.TestCase):
     def test_route_exit_lost_by_the_lane_change_not_the_provider(self):
         # follow.log: prefab 456b66b0116c0976 left by the route's exit 1 at 03:08:51.671, by exit 2 at 03:11:43.507 on path
         # 97 after the planner's route lane change to the right (decision 03:11:32.466, lane change 03:11:41.148).
+        """경로 갱신과 차로 변경 중 어느 쪽에서 출구를 놓쳤는지 구분"""
         follow = al.parse_follow_log(dest_lines(FOLLOW_FLIP))
         drive = al.parse_drive_log(dest_lines(
             "03:11:41.148 Lane change to the right over 55.5654 m (into a lane that leaves this one after the change: the path stays "
@@ -930,6 +985,7 @@ SHOWN_ONLY = ("Obstacle on the lane: 2.7 m ahead of the front bumper (s=9.6), bl
 
 class AuditLink(unittest.TestCase):
     def test_obstacle_lines(self):
+        """장애물 감지와 해제 로그 해석"""
         kind, d = al.parse_obstacle_line(SHOWN_ONLY)
         self.assertEqual(kind, "start")
         self.assertEqual((d["obstacle_m"], d["s"], d["line_m"], d["kmh"]), (2.7, 9.6, -0.3, 22.7))
@@ -941,6 +997,7 @@ class AuditLink(unittest.TestCase):
         self.assertIsNone(al.parse_obstacle_line("Decision: keep the lane"))
 
     def test_obstacle_episodes_from_the_log(self):
+        """반복 관측을 같은 장애물 사건으로 묶기"""
         log = al.parse_planner_log(lines(OBSTACLE_LOG))
         self.assertEqual(len(log["decisions"]), 1)
         eps = al.obstacle_episodes(log["obstacles"], T0 + 10_000)
@@ -954,6 +1011,7 @@ class AuditLink(unittest.TestCase):
 
     def test_damage_steps_skip_missing_samples(self):
         # wear_cabin at 21:37:17.1 and 21:41:44.9 of the 21:35 drive; NaN where a status had no wear.
+        """손상도 변화를 계산할 때 결측 구간 제외"""
         t = [0.0, 0.1, 0.2, 0.3, 0.4]
         v = [0.03121948, 0.03124236, math.nan, 0.03124236, 0.03185679]
         steps = al.damage_steps(t, v)
@@ -963,10 +1021,12 @@ class AuditLink(unittest.TestCase):
         self.assertEqual(al.damage_steps([0, 1], [math.nan, 0.09]), [])
 
     def test_group_times(self):
+        """서로 가까운 사건을 시각에 따라 묶기"""
         g = al.group_times([(3.0, "a"), (0.0, "b"), (1.4, "c"), (5.0, "d")], 1.5)
         self.assertEqual([[x[1] for x in grp] for grp in g], [["b", "c"], ["a"], ["d"]])
 
     def test_route_file_row(self):
+        """경로 파일의 버전과 속성 추출"""
         content = {"revision": 6, "start": [10.0, 20.0], "goal": [500.0, -40.0], "polyline": [[10, 20, 0], [110, 20, 1], [110, -40, 2]]}
         msg = {"exists": True, "version": 3, "content": json.dumps(content)}
         row, line = al.route_file_row(msg)
@@ -977,6 +1037,7 @@ class AuditLink(unittest.TestCase):
         self.assertIsNone(al.route_file_row({"exists": False, "content": ""}))
 
     def test_grid_cells_rotated_origin(self):
+        """회전된 격자 원점에서 장애물 셀의 세계 좌표 계산"""
         q = math.sin(math.pi / 4)
         info = type("I", (), {"width": 2, "resolution": 0.5, "origin": type("P", (), {
             "position": type("V", (), {"x": 10.0, "y": 20.0})(), "orientation": type("Q", (), {"x": 0.0, "y": 0.0, "z": q, "w": q})()})()})()
@@ -988,6 +1049,7 @@ class AuditLink(unittest.TestCase):
         self.assertEqual(len(xs), 1)
 
     def test_box_clearance_and_polyline_distance(self):
+        """차체 여유 거리와 경로까지 최단거리 비교"""
         boxes = [("tractor", al.box_corners(0.0, 0.0, 0.0, 4.0, 2.0)[0])]
         self.assertEqual(al.box_clearance(0.0, 0.0, boxes), (0.0, "tractor"))
         self.assertAlmostEqual(al.box_clearance(3.0, 0.0, boxes)[0], 1.0)
@@ -1007,6 +1069,7 @@ class AuditLink(unittest.TestCase):
         return signals(pose=pose, route=route, route_line=line)
 
     def test_route_revision_verdicts(self):
+        """경로 변경 전후의 추종 이상 판정"""
         import audit_link as lk
         on = lk.route_changes(self.route_signals(lambda s: 8.0))
         self.assertEqual([c["verdict"] for c in on], ["on_route"])
@@ -1033,6 +1096,7 @@ class AuditLink(unittest.TestCase):
         self.assertEqual((an[0]["route_verdict"], an[0]["severity"]), ("new_route", 5))
 
     def test_takeover_after_the_truck_passed_beside_the_obstacle(self):
+        """장애물을 옆으로 지나친 후의 운전 개입 구분"""
         import audit_link as lk
         # The truck along +x at 10 m/s from x=0 on a lane from x=-10; the stop's line at T0 says 30 m ahead of the front
         # bumper (4.658 m ahead of the pose): the place x=34.658 on the lane; one unexplained cell 2.0 m beside it. The
@@ -1058,6 +1122,7 @@ class AuditLink(unittest.TestCase):
         self.assertIsNone(lk.obstacle_at(found, T0 + 7.0))
 
     def test_hitch_angle_at_a_hit(self):
+        """충돌 시점 전후 최대 굴절각 집계"""
         import audit_link as lk
         t = T0 + np.arange(0, 4, 0.1)
         # Tractor 0.5 rad, trailer 98 deg less from 2 s: +98 (the 14:01:23.6 yard scrape of 2026-12-08 13:28).
@@ -1072,6 +1137,7 @@ class AuditLink(unittest.TestCase):
     def test_stop_line_emergency_is_no_lead_vehicle(self):
         # 21:43:49.9 of the 21:35 drive: "Speed set by emergency (stop_line)" at 21:43:40.6 for the obstacle's stop point,
         # lead_id 0; the driver braked 9.3 s later. No "lead" reason from it.
+        """정지선 제동을 앞차 긴급 제동으로 오인하지 않음"""
         logs = dt.Logs(drive=al.parse_drive_log(lines(
             "11:08:09.711 Stop point: s=71.36 on path 77 (obstacle on the lane)\n"
             "11:08:09.747 Speed set by emergency (stop_line) (was set)\n")))
@@ -1085,6 +1151,7 @@ class AuditLink(unittest.TestCase):
         self.assertEqual([r[2] for r in dg.infer(c)], ["late_stop"])
 
     def test_hard_stop_without_game_damage_is_braking(self):
+        """손상 증가가 없는 급정차를 제동으로 분류"""
         import audit_link as lk
         t = T0 + np.arange(0, 20, 0.1)
         wear = np.full(len(t), 0.0312)
@@ -1115,6 +1182,7 @@ class MapObjects(unittest.TestCase):
     box = al.box_corners(0.0, 0.0, 0.0, 4.0, 2.0)[0]   # x -2..2, y -1..1, front +x
 
     def test_footprint_gap(self):
+        """차체 외곽 사이의 최근접 거리 산출"""
         g, pb, pf = al.footprint_gap(self.box, square(3.0, 4.0, -0.5, 0.5))
         self.assertAlmostEqual(g, 1.0)
         self.assertAlmostEqual(pb[0], 2.0)
@@ -1127,6 +1195,7 @@ class MapObjects(unittest.TestCase):
         self.assertAlmostEqual(g, 1.0)
 
     def test_box_place(self):
+        """차량 좌표계에서 충돌 위치 구분"""
         self.assertEqual(al.box_place(self.box, (2.0, 1.0)), ("front_left", 0.0))
         self.assertEqual(al.box_place(self.box, (0.0, -1.0)), ("right", 2.0))
         self.assertEqual(al.box_place(self.box, (-2.0, 0.0)), ("rear", 4.0))
@@ -1153,6 +1222,7 @@ class MapObjects(unittest.TestCase):
         return lk, sig, h
 
     def test_nearest_object_named(self):
+        """손상 증가 시점에 가장 가까운 물체 식별"""
         lk, sig, h = self.hit()
         lk.map_object_causes([h], sig, self.objects())
         m = h["map_object"]
@@ -1162,6 +1232,7 @@ class MapObjects(unittest.TestCase):
 
     def test_ground_under_the_rig_left_out(self):
         # A raised area under the whole tractor overlaps it (gap 0) but holds its centre: the pole is still named.
+        """차체 밑 지면을 충돌 물체에서 제외"""
         lk, sig, h = self.hit()
         under = {"kind": "curb", "source": "prefab_model", "uid": "u", "name": "raised yard", "collision": True, "floor_z": 50.0,
                  "height_m": [0.1, 0.2], "outer": square(-5.0, 4.0, -3.0, 3.0), "holes": []}
@@ -1170,6 +1241,7 @@ class MapObjects(unittest.TestCase):
         self.assertEqual(h["map_object"]["kind"], "pole")
 
     def test_only_a_far_wall(self):
+        """차량과 떨어진 벽의 여유 거리 계산"""
         lk, sig, h = self.hit()
         lk.map_object_causes([h], sig, self.objects(pole=False))
         m = h["map_object"]
@@ -1179,6 +1251,7 @@ class MapObjects(unittest.TestCase):
     def test_other_damaged_body(self):
         # Tractor and trailer both damaged; a kerb 0.2 m right of the trailer (box y -1.275, x -12.624..1.075 with the
         # trailer straight behind) besides the pole 0.1 m from the tractor.
+        """다른 차체에서 발생한 손상의 접촉 대상 식별"""
         lk, sig, h = self.hit(damage={"parts": {"tractor": 1e-4, "trailer": 5e-4}})
         t = sig.t("pose")
         sig = signals(pose={k: sig.f("pose", k) for k in ("t", "x", "y", "z", "yaw")}, trailer={"t": t, "yaw": np.zeros(len(t))})
@@ -1193,6 +1266,7 @@ class MapObjects(unittest.TestCase):
         self.assertAlmostEqual(m["gap_m"], 0.2, places=6)
 
     def test_traffic_cause_kept(self):
+        """교통 차량 충돌 원인을 지도 물체로 덮어쓰지 않음"""
         lk, sig, h = self.hit(traffic_or_barrier=True)
         cause = h["cause"]
         lk.map_object_causes([h], sig, self.objects())
@@ -1200,6 +1274,7 @@ class MapObjects(unittest.TestCase):
         self.assertNotIn("map_object", h)
 
     def test_other_level_left_out(self):
+        """높이가 다른 도로의 물체 제외"""
         lk, sig, h = self.hit()
         objs = self.objects()
         for o in objs:
@@ -1210,6 +1285,7 @@ class MapObjects(unittest.TestCase):
 
 class Report(unittest.TestCase):
     def test_manual_inputs_are_timed_separately_from_disengagements(self):
+        """운전자 입력 시각과 자동 제어 해제 시각을 별도로 집계"""
         t = T0 + np.array([0, .1, .2, .3, .4, 1.2, 1.3, 1.4, 1.5])
         sig = dt.Signals({"drive/t": t, "drive/armed": np.ones(len(t), bool), "drive/axes": np.array([7, 7, 7, 7, 7, 7, 7, 2, 7]),
                           "drive/throttle_manual": np.array([0, 1, .5, 0, .8, .7, 0, 0, 1]),
@@ -1227,6 +1303,7 @@ class Report(unittest.TestCase):
         self.assertEqual(rp.stats(sig, dt.Logs(), sessions)["manual_overrides"]["brake"], [])
 
     def test_without_logs_road_assist_excludes_yard(self):
+        """로그 없이 주행 보조 구간을 찾을 때 야드 제외"""
         t = T0 + np.array([0, .1, .2, .3])
         sig = dt.Signals({"drive/t": t, "drive/armed": np.ones(len(t), bool), "drive/axes": np.full(len(t), 7),
                           "drive/throttle_manual": np.array([1, 1, 0, 1]),
@@ -1236,6 +1313,7 @@ class Report(unittest.TestCase):
         self.assertEqual(inputs["throttle"], [{"start_s": t[1], "end_s": t[2]}])
 
     def test_rank_and_csv(self):
+        """진단 결과 우선순위와 CSV 출력 행 대조"""
         a = dt.anomaly("topic_gap", 4, T0, T0 + 1, "t", "e", score=9)
         b = dt.anomaly("collision", 1, T0 + 5, T0 + 6, "c", "e", score=1)
         c = dt.anomaly("overspeed", 2, T0 + 2, T0 + 3, "o", "e", score=3)

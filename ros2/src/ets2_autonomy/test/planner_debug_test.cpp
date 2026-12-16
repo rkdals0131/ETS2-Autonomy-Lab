@@ -43,6 +43,7 @@ planning::World yield_world() {
 TrafficObject crosser(uint64_t id,double left,double speed) {return {id,115,-left,std::numbers::pi/2,speed,4.5,2};}
 } // namespace
 
+/// @brief 양보 판단 기록이 의사결정을 바꾸지 않고 고려한 차량을 남김
 TEST(PlannerDebug,YieldTraceGivesTheSameDecisionAndListsTheVehiclesTimed) {
     auto w=yield_world();
     // Car 7 overlaps (9.25-10.75 s against ours 10.6-13.3 s), car 8 passes long before, car 9 waits far out.
@@ -85,6 +86,7 @@ TEST(PlannerDebug,YieldTraceGivesTheSameDecisionAndListsTheVehiclesTimed) {
     EXPECT_TRUE(unknown.stop);EXPECT_FALSE(trace.traffic_known);EXPECT_EQ(trace.junctions[0].conflicts[0].flows[0].skip,"traffic unknown");
 }
 
+/// @brief 적용된 정지 사유와 다른 사유의 제외 이유를 구분
 TEST(PlannerDebug,StopsSayWhichIsInForceAndWhyTheOthersAreNot) {
     planning::Context c;
     c.w=yield_world();c.w.path_s=10;
@@ -130,6 +132,7 @@ TEST(PlannerDebug,StopsSayWhichIsInForceAndWhyTheOthersAreNot) {
     std::printf("planner debug record: %zu bytes\n",j.dump().size());
 }
 
+/// @brief 행동 트리에서 생성한 판단 기록을 다시 읽을 수 있는지 확인
 TEST(PlannerDebug,TreeTickFillsTheTraceAndTheRecordParses) {
     // The tree's JunctionYield node passes the trace when the context traces.
     planning::Context c;

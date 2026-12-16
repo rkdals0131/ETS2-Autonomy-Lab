@@ -48,6 +48,7 @@ struct Logged {double t,path_s,blocked;};
 // 15:08:00.137 "Path blocked at 65 m" with the planner's path_s 474.11 (15:08:00.2), continuously to
 // 15:08:05.135 "Path clear"; 15:08:05.334 "Path blocked at 41 m" with path_s 497.88 (15:08:05.4) to the
 // crash at path_s 533.44 (15:08:13.7). Between the logged path_s the truck goes at a steady speed.
+/// @brief 항만 충돌 기록의 장애물 위치보다 앞에 정지 목표 생성
 TEST(ObstacleStop,TheCrashAtThePortEntranceBecomesAStopBeforeIt) {
     Tracker r;
     const double first=474.11+65,second=497.88+41;      // 539.11 and 538.88: one thing standing there
@@ -80,6 +81,7 @@ TEST(ObstacleStop,TheCrashAtThePortEntranceBecomesAStopBeforeIt) {
     }
 }
 
+/// @brief 한 번의 빈 관측을 무시하고 2초간 장애물이 없을 때 해제
 TEST(ObstacleStop,HoldsThroughOneClearTickAndEndsAfterTwoSecondsClear) {
     Tracker r;
     for(int k=0;k<=10;++k) r.tick(k*.1,500,40);
@@ -93,6 +95,7 @@ TEST(ObstacleStop,HoldsThroughOneClearTickAndEndsAfterTwoSecondsClear) {
     EXPECT_EQ(d.ended,"the lane clear for 2.0 s");
 }
 
+/// @brief 관측이 끊기면 장애물 확인 시간을 다시 계산
 TEST(ObstacleStop,ATickWithoutTheObstacleRestartsTheConfirmation) {
     Tracker r;
     for(int k=0;k<=9;++k) EXPECT_FALSE(r.tick(k*.1,500,40).stop);   // 0.9 s
@@ -102,6 +105,7 @@ TEST(ObstacleStop,ATickWithoutTheObstacleRestartsTheConfirmation) {
 }
 
 // Without LiDAR (NaN) the stop holds for unknown_s, and a tick without LiDAR restarts the clear count.
+/// @brief 라이다 입력이 끊긴 뒤 3초간 정지 유지
 TEST(ObstacleStop,WithoutLiDARItHoldsThreeSeconds) {
     Tracker r;
     for(int k=0;k<=10;++k) r.tick(k*.1,500,40);
@@ -122,6 +126,7 @@ TEST(ObstacleStop,WithoutLiDARItHoldsThreeSeconds) {
 // The motorway at 24 m/s (15:00-15:02): "Path blocked" 70-100 m ahead for 0.1-1.4 s that the truck
 // drove through. Per tick, from the planner's decision words ("obstacle on the lane N m ahead", the
 // whole range within its distance to stop at that speed) and path_s from its debug record.
+/// @brief 고속도로 반사점을 정지 장애물로 처리하지 않음
 TEST(ObstacleStop,MotorwayReturnsAreNoStop) {
     const std::vector<std::vector<Logged>> runs={
         // 15:00:35.944 - 15:00:37.437: 1.3 s on every tick, keeping its distance (the place moves 16 m/s).
@@ -146,6 +151,7 @@ TEST(ObstacleStop,MotorwayReturnsAreNoStop) {
 }
 
 // 14:56:40.066 "Path blocked at 0 m" for 0.89 s at 4.4 m/s: nothing ahead of the front bumper.
+/// @brief 앞범퍼 뒤에 있는 물체를 전방 장애물에서 제외
 TEST(ObstacleStop,BlockedBehindTheFrontBumperIsNoObstacleAhead) {
     Tracker r;
     for(int k=0;k<=30;++k) EXPECT_FALSE(r.tick(k*.1,500+.44*k,0,4.4).stop) << k;
@@ -153,6 +159,7 @@ TEST(ObstacleStop,BlockedBehindTheFrontBumperIsNoObstacleAhead) {
 
 // 12-13 01:43:32. A confirmed point at s=72.9 and a nearer one at 56.4
 // used to keep the nearer line in force even after driving well beyond it.
+/// @brief 서로 다른 장애물의 정지 유지 시간을 구분
 TEST(ObstacleStop,SeparateObstaclesCannotKeepEachOthersLineInForce) {
     Tracker r;
     for(int k=0;k<=10;++k) r.tick(k*.1,44,72.9-44);
@@ -168,6 +175,7 @@ TEST(ObstacleStop,SeparateObstaclesCannotKeepEachOthersLineInForce) {
     EXPECT_FALSE(r.tick(3.4,56,clear).stop);
 }
 
+/// @brief 경로 갱신 후 기존 장애물 위치의 유효성 판단
 TEST(ObstacleStop,ALaneFileChangeKeepsItsPlaceOrDropsIt) {
     Tracker r;
     for(int k=0;k<=10;++k) r.tick(k*.1,500,40);
@@ -187,6 +195,7 @@ TEST(ObstacleStop,ALaneFileChangeKeepsItsPlaceOrDropsIt) {
 // What the planner publishes: the obstacle's line as reason 6 on the followed path, the nearer of it
 // and the other stops; with obstacle_stop off, shown only. The lane inside a company yard's area (a
 // low-speed zone).
+/// @brief 장애물 정지 목표와 행동 트리의 사유 일치
 TEST(ObstacleStop,StopPointAndTreeWords) {
     planning::Context c;
     BT::BehaviorTreeFactory factory;
@@ -253,6 +262,7 @@ perception::Result analyze_case(const Case& c) {
 // footprint while the driver steered 1.5 m off the lane), the pole 1.34 m beside the lane (B: 0.1 m from the
 // swept body), and the low plants on the lane the truck drove through (G: 0.3-1.1 m high). The old band
 // (+-1.6 m of the lane centre, up to 4.2 m) had all seven.
+/// @brief 기존 오정지 사례를 차체 통과 영역과 기둥 위치로 재평가
 TEST(ObstacleStop,TheFalseStopsAgainstTheSweptBodyAndTheColumns) {
     const std::vector<std::pair<std::string,double>> expected={
         {"A",63.66},{"B",18.66},{"C",INFINITY},{"D",INFINITY},{"E",INFINITY},{"F",INFINITY},{"G",16.66}};
@@ -270,6 +280,7 @@ TEST(ObstacleStop,TheFalseStopsAgainstTheSweptBodyAndTheColumns) {
 // end was 722 m on at 21:53:50, the nearest company yard 188 m from A and more from the others), and C (45.8
 // km/h) and F (40.8) were above 30 km/h. The stop acts at any speed and outside the zones, false stops
 // included: one still made is shown only when its line is out of reach.
+/// @brief 도달 가능한 정지선에서 실제 제어 요청이 나오는지 확인
 TEST(ObstacleStop,TheFalseStopsActWhereverTheLineIsReachable) {
     for(const std::string name:{"A","B","C","D","E","F","G"}) {
         const auto c=load_case(name);
@@ -351,6 +362,8 @@ struct Port {
 
 // The true case: the stop starts 1 s after the truck first sees the column (15:08:00.0 + 1 s), acts (the gate's
 // zone: the column 32 m before the gate's line; 19 km/h), and its line keeps the front bumper short of it.
+/// 항만 입구 기둥 앞에 목표 정지 위치 설정
+/// [통합 시험](../../../../docs/safety_basis.md#req-ets-port-obstacle)
 TEST(ObstacleStop,ThePortEntranceObjectStopsTheTruckBeforeIt) {
     const Port port;
     const auto ticks=port.run(0);
@@ -368,6 +381,8 @@ TEST(ObstacleStop,ThePortEntranceObjectStopsTheTruckBeforeIt) {
     // line) is short of the column's face by at least 2 + 3 - 0.85 m.
     for(size_t i=*started;i<ticks.size();++i) EXPECT_TRUE(ticks[i].stop && ticks[i].acts) << port.poses[i].t;
     const double bumper_stop=ticks.back().s-DrivingParameters{}.stop_margin_m;
+    RecordProperty("stop_request_delay_s",std::to_string(port.poses[*started].t-port.poses.front().t));
+    RecordProperty("planned_bumper_clearance_m",std::to_string(538.1-bumper_stop));
     EXPECT_LE(bumper_stop,538.1-4.1);
     // At the start (15:08:01.0: path_s 478.40 by the lane, the bumper at 483.06, 5.315 m/s) the line is 51.89 ..
     // 52.89 m ahead: 5.315^2 / (2 (51.89 - 2)) = 0.283 m/s^2 at most, by hand.
@@ -378,6 +393,8 @@ TEST(ObstacleStop,ThePortEntranceObjectStopsTheTruckBeforeIt) {
 // Across the front bumper (+-1.25 m) the column still stops the truck; beside the body it does not: the
 // trailer's edge 1.275 m, its off-tracking in this curve (heading 28 to 51 deg over about 60 m, R ~150 m:
 // 7.94^2 / (2 R) = 0.21 m), the margin 0.15 m and the column's half width 0.6 m make 2.24 m; 2.5 m off the lane.
+/// 트럭 앞과 차체 옆에 있는 기둥 구분
+/// [통합 시험](../../../../docs/safety_basis.md#req-ets-port-obstacle)
 TEST(ObstacleStop,ThePortEntranceObjectAcrossTheBumperAndBesideTheBody) {
     const Port port;
     for(const double lateral:{-1.1,1.1}) {
@@ -409,6 +426,7 @@ struct Yarded {
 
 // The driver's throttle ends the stop in the tick it is seen and keeps the obstacle released while the truck
 // drives up to it (no stop for it, the throttle let go or not), until the front bumper is still_m past it.
+/// @brief 운전자가 가속하면 해당 장애물을 지날 때까지 정지 해제
 TEST(ObstacleStop,TheDriversThrottleReleasesUntilTheObstacleIsPassed) {
     Yarded y;
     for(int k=0;k<=10;++k) y.tick(k*.1,500,3,false);
@@ -431,6 +449,7 @@ TEST(ObstacleStop,TheDriversThrottleReleasesUntilTheObstacleIsPassed) {
 
 // Released, the truck stops (below 0.1 m/s) and moves again (above 0.5 m/s): the obstacle is a stop again after
 // confirm_s. Throttle held while a stop would start: it starts released.
+/// @brief 정차 후 다시 출발할 때 운전자 해제 상태 초기화
 TEST(ObstacleStop,TheReleaseEndsWhenTheTruckStopsAndMovesAgain) {
     Yarded y;
     for(int k=0;k<=10;++k) y.tick(k*.1,500,3,false);
@@ -453,6 +472,7 @@ TEST(ObstacleStop,TheReleaseEndsWhenTheTruckStopsAndMovesAgain) {
 // drive_speed's side (stop_point.hpp's ObstacleThrottleRelease): the line goes in the frame the throttle passes
 // 0.2, stays gone while the planner's obstacle stop is that line or nearer (its next tick may still carry it),
 // and ends with any other stop in force or an obstacle farther on.
+/// @brief 장애물 정지 취소를 속도 제어기에 즉시 반영
 TEST(ObstacleStop,DriveSpeedDropsTheObstacleLineAtOnce) {
     ObstacleThrottleRelease r;
     EXPECT_FALSE(r.update(true,537,.1).drop);                 // a light touch: no

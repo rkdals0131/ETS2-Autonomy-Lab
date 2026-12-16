@@ -34,6 +34,7 @@ def straight_sample():
 
 class Measures(unittest.TestCase):
     def test_displacement(self):
+        """유효한 시점만 사용해 평균 및 최종 위치 오차 계산"""
         truth = np.stack([np.arange(1, 13, dtype=float), np.zeros(12)], -1)
         a = truth + [0.0, 3.0]                      # 3 m to the side everywhere
         b = truth.copy()
@@ -48,6 +49,7 @@ class Measures(unittest.TestCase):
         self.assertTrue(np.isnan(fde).all())
 
     def test_constant_velocity(self):
+        """정지 차량과 등속 차량의 미래 위치 구분"""
         pose = np.array([[5.0, 2.0, math.pi / 2], [0.0, 0.0, 0.0]])
         feat = np.zeros((2, AG.AGENT_F))
         feat[0, 12] = 0.4                           # 4 m/s
@@ -59,6 +61,7 @@ class Measures(unittest.TestCase):
         np.testing.assert_allclose(cv[1, 0], 0.0, atol=1e-12)
 
     def test_headings(self):
+        """저속 구간에서 진행 방향 유지"""
         path = np.array([[0.0, 0.0], [0.1, 0.0], [0.1, 1.0], [0.1, 1.1]])
         h = AG.headings(path, 0.3)
         # 0.1 m < 0.25 m: keeps 0.3; then from (0, 0) to (0.1, 1.0); then 0.1 m again: kept
@@ -73,6 +76,7 @@ class Raster(unittest.TestCase):
         return AG.rasterize_modes(np.asarray(traj, float), np.asarray(prob, float), np.asarray(poses, float), box, np.ones(n, bool))[0]
 
     def test_single_box_cells(self):
+        """차량 한 대의 직사각형이 차지하는 격자 범위"""
         g = self.one([[[[10.0, 0.0]]]], [[1.0]], [[10.0, 0.0, 0.0]])
         rows, cols = np.nonzero(g > 0.5)
         self.assertEqual(len(rows), 32)
@@ -80,6 +84,7 @@ class Raster(unittest.TestCase):
 
     def test_mode_probabilities_add_within_an_agent(self):
         # modes at x = 10 (0.7) and x = 11 (0.3, moved 1 m along +x so still heading +x): rows 96-103 and 98-105
+        """한 차량의 여러 경로가 겹칠 때 확률 합산"""
         g = self.one([[[[10.0, 0.0]], [[11.0, 0.0]]]], [[0.7, 0.3]], [[10.0, 0.0, 0.0]])
         np.testing.assert_allclose(g[96:98, 78:82], 0.7, atol=1e-6)
         np.testing.assert_allclose(g[98:104, 78:82], 1.0, atol=1e-6)
@@ -89,12 +94,14 @@ class Raster(unittest.TestCase):
         self.assertEqual(int((g > 0).sum()), 40)
 
     def test_agents_take_the_largest(self):
+        """서로 다른 차량은 최대 점유 확률 선택"""
         two_agents = self.one([[[[10.0, 0.0]]], [[[10.0, 0.0]]]], [[0.4], [0.4]], [[10.0, 0.0, 0.0], [10.0, 0.0, 0.0]])
         two_modes = self.one([[[[10.0, 0.0]], [[10.0, 0.0]]]], [[0.4, 0.4]], [[10.0, 0.0, 0.0]])
         np.testing.assert_allclose(two_agents[96:104, 78:82], 0.4, atol=1e-6)
         np.testing.assert_allclose(two_modes[96:104, 78:82], 0.8, atol=1e-6)
 
     def test_true_future_lands_on_the_target(self):
+        """실제 미래 위치를 그린 격자와 학습 목표 비교"""
         s = straight_sample()
         arr, _ = AG.tensorize(s)
         target, _ = G.rasterize_target(s)
@@ -107,6 +114,7 @@ class Raster(unittest.TestCase):
 
 class Tensors(unittest.TestCase):
     def test_slots_features_and_truth(self):
+        """관측 차량 순번과 미래 정답 연결"""
         arr, stats = AG.tensorize(straight_sample())
         self.assertEqual(stats["agents"], 2)                   # the kind-9 object is not an agent
         self.assertEqual(int(arr["a_mask"].sum()), 3)          # ego + 2
@@ -130,6 +138,7 @@ class Tensors(unittest.TestCase):
         self.assertEqual(tm.nonzero().flatten().tolist(), [1, 2])
 
     def test_map_chunks(self):
+        """지도 선분 분할과 차량 기준 좌표 변환"""
         s = {"lanes": [{"kind": "road", "on_route": True, "width_m": 3.5, "pts": [[2.0 * k, 0.0] for k in range(25)]}],
              "semaphores": [[30.0, 5.0, 1.0, 1, 2, 0.0]]}
         arr, stats = AG.tensorize(s)
@@ -147,6 +156,7 @@ class Tensors(unittest.TestCase):
 
 class Loss(unittest.TestCase):
     def test_winner_takes_all(self):
+        """가장 가까운 예측 경로의 회귀 손실 분리"""
         fut = torch.zeros(1, 1, 12, 2)
         fut[..., 0] = torch.arange(1, 13, dtype=torch.float32)
         traj = torch.stack([fut[0, 0], fut[0, 0] + torch.tensor([2.0, 0.0])])[None, None]   # exact, 2 m off
@@ -165,6 +175,7 @@ class Loss(unittest.TestCase):
         #   0 standing at (0, 0), valid 0.5-3.0 s only (garbage after), off by 0.5 m in x: smooth L1 0.125
         #   1 moving 10 m/s along x (60 m by 6 s), off by 2 m in x: 2 - 0.5 = 1.5
         #   2 creeping 0.25 m/s (1.5 m by 6 s, under 2 m: not moving), off by 1 m in y: 0.5
+        """이동 차량 가중치가 손실과 평가 지표에 미치는 영향 구분"""
         t = torch.tensor(T, dtype=torch.float32)
         fut = torch.zeros(1, 3, 12, 2)
         fut[0, 0, 6:] = 500.0
@@ -193,6 +204,7 @@ class Loss(unittest.TestCase):
         return traj, torch.tensor([[[2.0, 0.0]]]), fut, torch.ones(1, 1, 12, dtype=torch.bool), torch.ones(1, 1, dtype=torch.bool)
 
     def test_soft_mode_target(self):
+        """경로별 거리 차이에 따른 분류 목표 확률"""
         traj, logits, fut, fmask, tm = self.two_modes()
         ls0, ls1 = -math.log(1 + math.exp(-2.0)), -2.0 - math.log(1 + math.exp(-2.0))    # log-softmax of (2, 0)
         _, (_, cls, _) = loss_fn(traj, logits, fut, fmask, tm)
@@ -205,6 +217,7 @@ class Loss(unittest.TestCase):
 
     def test_soft_target_leaves_tied_modes_alone(self):
         # three modes 0.3 m off in different directions: equal ADE, so the winner is an arbitrary index
+        """오차가 같은 후보 사이에서 분류 편향 방지"""
         fut = torch.zeros(1, 1, 12, 2)
         traj = torch.stack([fut[0, 0] + torch.tensor(o) for o in ([0.3, 0.0], [-0.3, 0.0], [0.0, 0.3])])[None, None]
         fmask, tm = torch.ones(1, 1, 12, dtype=torch.bool), torch.ones(1, 1, dtype=torch.bool)
@@ -243,6 +256,7 @@ class Thresholds(unittest.TestCase):
         return np.stack(out, 1)
 
     def test_counts(self):
+        """점유 임계값별 교집합과 오검출 집계"""
         c = self.counts().sum(1)
         np.testing.assert_array_equal(c[:, 0], [[6, 6], [4, 6], [4, 4]])        # intersections (threshold, step)
         np.testing.assert_array_equal(c[:, 1], [[6, 12], [6, 10], [6, 6]])      # unions
@@ -250,6 +264,7 @@ class Thresholds(unittest.TestCase):
         np.testing.assert_array_equal(c[:, 6], [[2, 5], [2, 3], [2, 2]])
 
     def test_rules(self):
+        """평가 지표에 따라 임계값 선택"""
         c = self.counts()
         # mean IoU over the steps: 0.1: (1 + 0.5) / 2 = 0.75, 0.25: (0.667 + 0.6) / 2 = 0.633, 0.5: 0.667
         self.assertEqual(pick_thresholds(c, "mean_iou", [0, 1]), [0, 0])
@@ -259,6 +274,7 @@ class Thresholds(unittest.TestCase):
         np.testing.assert_array_equal(picked[[0, 1, 5, 6]], [[6, 4], [6, 6], [2, 0], [2, 2]])
 
     def test_ties_take_the_lowest_threshold(self):
+        """점수가 같을 때 더 낮은 임계값 선택"""
         c = np.zeros((3, 1, 7, 1), int)
         c[:, 0, 5, 0], c[:, 0, 6, 0] = [1, 2, 2], [2, 4, 4]                          # new IoU 0.5 at every threshold
         self.assertEqual(pick_thresholds(c, "new_iou", [0]), [0])
@@ -291,6 +307,7 @@ def arc_batch(omegas, v=10.0):
 
 class Network(unittest.TestCase):
     def test_zero_residual_is_constant_velocity_in_the_ego_frame(self):
+        """잔차가 없으면 모든 후보가 자차 기준 등속 궤적을 재현"""
         torch.manual_seed(0)
         net = AgentForecaster(d=32, layers=1, heads=4, modes=3, neighbours=4)
         torch.nn.init.zeros_(net.traj_out[-1].weight)
@@ -304,6 +321,7 @@ class Network(unittest.TestCase):
             torch.testing.assert_close(traj[0, 1, k], expect, atol=1e-5, rtol=0)
 
     def test_dropout_acts_only_in_training(self):
+        """드롭아웃을 학습 중에만 적용"""
         torch.manual_seed(0)
         plain = AgentForecaster(d=32, layers=1, heads=4, modes=3, neighbours=4)
         drop = AgentForecaster(d=32, layers=1, heads=4, modes=3, neighbours=4, dropout=0.5)
@@ -319,6 +337,7 @@ class Network(unittest.TestCase):
 
     def test_learns_turning_vehicles(self):
         # constant velocity is off by tens of metres at 6 s on these arcs (w = 0.2: |(60, 0) - (46.6, 31.9)| = 34.6 m)
+        """회전 궤적 학습 후 위치 오차 감소"""
         torch.manual_seed(0)
         torch.set_num_threads(4)
         omegas = [-0.2, -0.1, 0.1, 0.2]
@@ -357,6 +376,7 @@ def tied_map_scene(seed=0, agents=8, tokens=AG.M_MAX):
 
 class Neighbours(unittest.TestCase):
     def test_equal_distances_take_the_lower_index(self):
+        """같은 거리의 이웃을 결정론적으로 선택"""
         d2 = torch.tensor([[4.0, 1.0, 9.0, 1.0, 1.0, math.inf]])
         dist, nbr = nearest(d2, 2)
         self.assertEqual(nbr.tolist(), [[1, 3]])
@@ -364,6 +384,7 @@ class Neighbours(unittest.TestCase):
         self.assertEqual(nearest(d2, 5)[1].tolist(), [[1, 3, 4, 0, 2]])
 
     def test_onnx_matches_torch_with_tied_map_tokens(self):
+        """거리가 같은 지도 입력에서 ONNX와 PyTorch 출력 비교"""
         import tempfile
         import onnxruntime as ort
         from bev import agents_onnx

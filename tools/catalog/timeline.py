@@ -55,11 +55,10 @@ def reports(index):
 
 def archived(exclude):
     from experiments import controller, outcome, route_name, show_finish
-    root = catalog.ROOT/'apps/learn/runs'
-    candidates = [(p, p.with_suffix('')) for p in root.glob('*/*.json') if p.with_suffix('').is_dir()]
-    base = catalog.watch(catalog.SIM_OUT)
+    candidates = []
+    base = catalog.watch(catalog.SIM_OUT/'development')
     for d in base.iterdir() if base.is_dir() else ():
-        if not d.is_dir() or d.name.casefold() in ('portfolio','포트폴리오','verification','interactive','observations'):
+        if not d.is_dir() or not catalog.development(d.resolve()) or d.name.casefold() in ('portfolio','포트폴리오','verification','interactive','observations'):
             continue
         if d.name.startswith('batch-') or d in exclude:
             continue
@@ -83,9 +82,9 @@ def archived(exclude):
     for plan, folder in candidates:
         if folder in exclude or 'portfolio' in folder.parts or '포트폴리오' in folder.parts:
             continue
-        data = json.loads(catalog.watch(plan).read_text(encoding='utf8')) if plan.is_file() else {}
-        if not isinstance(data,dict) or not isinstance(data.get('runs'),list):
+        if not plan.is_file():
             continue
+        data = catalog.read_plan(catalog.watch(plan))
         times = catalog.watch(folder/'run_times.jsonl')
         timing = {t['name']:t for _,t in records(times)} if times.exists() else {}
         summary = catalog.watch(folder/'summary.json')
@@ -142,7 +141,12 @@ def simulations(index):
     from experiments import controller, outcome, route_name, scenario_name
     from dataclasses import replace
     completed = set()
-    for path in catalog.OUT.glob('city_*.jsonl'):
+    plans = {}
+    for row in index.groups['주변 차량에 따른 반응']:
+        for recipe, _, _, _ in row.item['_traffic'][1]:
+            if row.conditions['실행 ID'] == recipe['name']:
+                plans.setdefault(recipe['name'], []).append((row, recipe))
+    for path in catalog.OUT.glob('city_dev_*.jsonl'):
         for i, case in records(path):
             run, metrics = case['run'], case['metrics']
             policy = run.get('policy','규칙 기반 제어')
@@ -160,6 +164,8 @@ def simulations(index):
             row.conditions.update({'실행 ID':run['name'],'시드':run.get('seed'),'제어 방식':controller(policy),
                                    '실행 인자':' '.join(run['args']),'제어 설정':run.get('mppi_args','')})
             row.properties['시드'] = run.get('seed')
+            if metrics.get('end_reason'):
+                row.properties['시뮬레이터 종료 사유'] = outcome(metrics['end_reason'])
             if case['exit']:
                 row.properties['종료 코드'] = case['exit']
             if run.get('model'):
@@ -172,6 +178,15 @@ def simulations(index):
                                      ('acc_emergencies','ACC 비상 모드 진입','회')]:
                 if key in metrics:
                     row.measurements.append((label,round(metrics[key],3),unit))
+            for target, recipe in plans.get(run['name'], ()):
+                if not all(run.get(k) == recipe.get(k) for k in ('args','model','policy','seed','mppi_args','strip')):
+                    continue
+                row.files['실행 계획'] = target.files['실행 계획']
+                if target.status == '계획만 있음' or target.started and target.started < row.started:
+                    target.started, target.status = row.started, row.status
+                    target.measurements = row.measurements.copy()
+                    target.files['실행 기록'] = path
+                    target.properties['실행 시각'] = row.started
             if case['folder']:
                 folder = Path(case['folder'])
                 completed.add((folder,case['start']))

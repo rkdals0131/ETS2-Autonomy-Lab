@@ -44,6 +44,7 @@ struct After {
 const auto t0=Clock::time_point{}+1h;
 } // namespace
 
+/// @brief 활성화 전 운전자가 켠 신호를 준비 완료 후 한 번만 처리
 TEST(LaneChangeRequest,DriverSignalOnBeforeEngagingStartsOnceReady) {
     After a;Frame f;f.signal=-1;
     // On before engaging (not allowed: standby, or LCC off): no request yet.
@@ -66,6 +67,7 @@ TEST(LaneChangeRequest,DriverSignalOnBeforeEngagingStartsOnceReady) {
     EXPECT_EQ(a.change.request,0);EXPECT_EQ(a.reads,1);
 }
 
+/// @brief 간격 대기 중 방향지시를 끄면 변경 요청 철회
 TEST(LaneChangeRequest,SignalWithdrawnWhileWaiting) {
     After a;Frame f;f.signal=1;f.target={true,3.5,3.5};f.gap={LaneGap::Behind,12.4,77};
     a.frame(f,t0,true,true,true,40);
@@ -81,6 +83,7 @@ TEST(LaneChangeRequest,SignalWithdrawnWhileWaiting) {
     EXPECT_TRUE(b.lines.empty());
 }
 
+/// @brief 목표 차로가 없거나 아직 나란하지 않을 때 대기
 TEST(LaneChangeRequest,NoLaneOrNotBesideTheTruck) {
     After a;Frame f;f.signal=-1;f.target={false,0,0};
     a.frame(f,t0,true,true,true,40);
@@ -94,6 +97,7 @@ TEST(LaneChangeRequest,NoLaneOrNotBesideTheTruck) {
     }
 }
 
+/// @brief 자동 방향지시에만 3초 준비 시간 적용
 TEST(LaneChangeRequest,OwnSignalShowsFor3sTheDriversDoesNot) {
     After a;Frame f;f.signal=1;f.target={true,3.5,3.5};f.own=true;
     a.frame(f,t0,true,true,true,40);
@@ -113,6 +117,7 @@ TEST(LaneChangeRequest,OwnSignalShowsFor3sTheDriversDoesNot) {
     EXPECT_EQ(c.change.changing,1);
 }
 
+/// @brief 운전자 신호를 껐다 켜야 다음 차로 변경 가능
 TEST(LaneChangeRequest,SecondChangeNeedsTheLeverOffAndOnAgain) {
     After a;Frame f;f.signal=-1;
     a.frame(f,t0,true,true,true,40);a.finish(false,true);           // changed (merge done at once)
@@ -131,6 +136,7 @@ TEST(LaneChangeRequest,SecondChangeNeedsTheLeverOffAndOnAgain) {
     EXPECT_EQ(h.change.request,0);EXPECT_EQ(h.reads,0);
 }
 
+/// @brief 차로 유지 조향 해제 시 진행 중인 변경도 종료
 TEST(LaneChangeRequest,ChangeEndsWhenLccStopsSteering) {
     After a;Frame f;f.signal=-1;
     a.frame(f,t0,true,true,true,40);
@@ -155,6 +161,7 @@ TEST(LaneChangeRequest,ChangeEndsWhenLccStopsSteering) {
 
 // The end of a change as gt_drive_node.cpp runs it each frame: LCC's state (lcc_state.hpp), the
 // merge reset when LCC stops steering, the merge's done check, then finish().
+/// @brief 차로 유지 상태와 합류 진행도에 따라 완료와 중단 구분
 TEST(LaneChangeRequest,DoneOrInterruptedWithLccAndTheMerge) {
     struct Node {
         LaneChangeRequest change;LccState lcc;std::optional<LaneMerge> merge;
@@ -205,6 +212,7 @@ TEST(LaneChangeRequest,DoneOrInterruptedWithLccAndTheMerge) {
 // of the frame before (off), so the assistance's own signal read as the driver's and the change
 // started at once. gt_drive_node.cpp now observes the lever before the request: the frames below
 // run in the node's order (observe, request, then the press for the planner's wish).
+/// @brief 레버가 바뀐 첫 프레임부터 제어기의 지시등을 식별
 TEST(LaneChangeRequest,OwnSignalIsOwnFromTheFrameTheLeverChanges) {
     struct Result {Clock::time_point on{},started{};std::string waited;int by_at_start=0;};
     const auto run=[](bool observe_first) {
@@ -239,6 +247,7 @@ TEST(LaneChangeRequest,OwnSignalIsOwnFromTheFrameTheLeverChanges) {
 // (the lever stays on) is a new request with its own 3 s; the driver's lever starts at once, as
 // before. Frames in the node's order (gt_drive_node.cpp): the lever observed with the planner's
 // request, the request, then the press; a press shows on the lever in the next frame.
+/// @brief 회전 지시등을 차로 변경 입력으로 처리하지 않음
 TEST(LaneChangeRequest,JunctionTurnSignalStartsNoLaneChange) {
     struct Node {
         TurnSignalControl signals;LaneChangeRequest change;int lever=0,press=0;
@@ -295,6 +304,7 @@ LanePath lane_on(const std::function<double(double)>& y,double x0=-100,double x1
 // Problem C (2026-12-01 02:31:21): the driver signalled right into an exit lane already splitting
 // off at 7.2 degrees, 3.17 m beside (lane 4.5 m); the merge planned 207 m while the lane went
 // away. Before a start the target is sampled against the followed lane over the merge's stretch.
+/// @brief 합류 구간 전체에서 목표 차로가 나란히 이어져야 변경
 TEST(LaneChangeRequest,TargetLaneMustStayBesideOverTheMerge) {
     const auto followed=lane_on([](double){return 0.0;});
     // The recording's merge: 3.17 m off the target, heading 7.2 degrees against it, 23.7 m/s,
@@ -340,6 +350,7 @@ TEST(LaneChangeRequest,TargetLaneMustStayBesideOverTheMerge) {
 // when the merge's path is already on it, is a target (LeavesAfterMerge: the route's change into it
 // starts); lane_beside (the planner's overtake and keep right) still says Leaves. One that splits off
 // early, with the path between the two lanes, stays Leaves.
+/// @brief 진입한 뒤 갈라지는 출구 차로의 변경 허용
 TEST(LaneChangeRequest,ExitLaneThatSplitsOffAfterThePathIsOnIt) {
     const auto followed=lane_on([](double){return 0.0;});
     const auto merge=LaneMerge::start(100,4.5,0,23.7,.9,4);   // from x = 0 (s 100)
@@ -359,6 +370,7 @@ TEST(LaneChangeRequest,ExitLaneThatSplitsOffAfterThePathIsOnIt) {
 // plan_lane_change (S48): an exit lane that splits off within the planned change at 15 m/s; a shorter
 // merge (higher lateral acceleration, up to 1.8 m/s^2) stays on the lanes; one that splits off at once
 // fits none and stays Leaves with the first merge.
+/// @brief 출구까지 남은 길이에 따라 차로 변경 거리 단축
 TEST(LaneChangeRequest,ShorterChangeIntoAnExitLaneThatSplitsOffSoon) {
     const auto followed=lane_on([](double){return 0.0;});
     const auto first=LaneMerge::start(100,4.5,0,15,.9,4);
@@ -383,6 +395,7 @@ TEST(LaneChangeRequest,ShorterChangeIntoAnExitLaneThatSplitsOffSoon) {
 // S49 (the sim's koln exit): the assistance's own request that waits for a vehicle beside or ahead
 // while the target lane has little room left slows the truck to go behind it; one behind, a long
 // room or the driver's signal do not. The target lane going after that says so.
+/// @brief 간격이 부족하면 앞차 뒤로 진입 공간 확보
 TEST(LaneChangeRequest,LittleRoomMakesAGapBehindTheVehicle) {
     After a;Frame f;f.signal=1;f.own=true;f.target={true,4.5,4.5,LaneAlong::Beside,8};
     f.gap={LaneGap::Beside,0,7,18};
@@ -403,6 +416,7 @@ TEST(LaneChangeRequest,LittleRoomMakesAGapBehindTheVehicle) {
 
 // lane_room: how far an exit lane stays one lane over; a parallel lane filled to the provider's
 // distance goes on, one that really ends stops there.
+/// @brief 목표 차로가 갈라지거나 끝날 때까지의 가용 거리 산출
 TEST(LaneChangeRequest,LaneRoomUntilTheTargetLeavesOrEnds) {
     const auto followed=lane_on([](double){return 0.0;},-100,900);
     const double split=7*std::numbers::pi/180;
@@ -423,6 +437,7 @@ TEST(LaneChangeRequest,LaneRoomUntilTheTargetLeavesOrEnds) {
 // on, the acceleration lane bending in): Merges, the request waits, and the truck merges where the
 // lane ends. With the provider's lane_end (merge left) on the followed lane it is the followed lane
 // that bends in, and the change can start.
+/// @brief 가속 차로가 본선으로 휘기 전에 변경 완료
 TEST(LaneChangeRequest,OutOfAnAccelerationLaneBeforeItBendsIn) {
     LanePath followed(on_ramp::main,on_ramp::width),target(on_ramp::left,on_ramp::width);
     followed.start_s=on_ramp::main_start_s;
@@ -446,6 +461,7 @@ TEST(LaneChangeRequest,OutOfAnAccelerationLaneBeforeItBendsIn) {
 
 // The provider's lane_end events (bridge/map_lane_provider/README.md: "merge" "left", "right", or null
 // for a lane that ends without one), as LanePath reads them, sorted by s.
+/// @brief 지도 파일의 차로 종료와 합류 이벤트 해석
 TEST(LaneChangeRequest,LaneEndEventsFromTheLaneFile) {
     const auto file=std::filesystem::temp_directory_path()/"ets2_lane_end_events.json";
     {std::ofstream out(file,std::ios::trunc);out<<R"({"frame_id":"world","lane_width_m":4.5,"path_id":74,"revision":60,"start_s":10,

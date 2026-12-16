@@ -45,6 +45,7 @@ PointsCase points_case() {
 }
 }
 
+/// @brief 기록된 광선 방향 배열을 단위벡터와 대조
 TEST(LidarInput,RecordedBeamTable) {
     const auto table=perception::beam_table(recorded<sensor_msgs::msg::PointCloud2>("lidar-L_F-beams.cdr"));
     ASSERT_TRUE(table);
@@ -53,6 +54,7 @@ TEST(LidarInput,RecordedBeamTable) {
     for(const auto& d:table->directions) ASSERT_NEAR(std::hypot(d[0],d[1],d[2]),1,1e-6);
 }
 
+/// @brief 압축 거리 영상을 Python 해석 결과와 대조
 TEST(LidarInput,RecordedCompressedRangeAsThePythonReaderDecodesIt) {
     const auto message=recorded<sensor_msgs::msg::CompressedImage>("lidar-L_F-range-compressed.cdr");
     const auto expected=json_of("lidar-L_F-range-compressed.json");
@@ -73,6 +75,7 @@ TEST(LidarInput,RecordedCompressedRangeAsThePythonReaderDecodesIt) {
     ASSERT_TRUE(again);EXPECT_EQ(again->cm,image->cm);
 }
 
+/// @brief 거리와 광선 방향에서 기록 점군 복원
 TEST(LidarInput,RangeAndBeamsGiveTheRecordedPoints) {
     const auto [beams,image,expected]=points_case();
     std::vector<perception::SensorPoint> points;
@@ -93,6 +96,7 @@ TEST(LidarInput,RangeAndBeamsGiveTheRecordedPoints) {
     }
 }
 
+/// @brief 서로 맞지 않는 광선과 거리 배열 거부
 TEST(LidarInput,ShapesMustAgree) {
     auto [beams,image,expected]=points_case();
     std::vector<perception::SensorPoint> points;
@@ -107,6 +111,7 @@ TEST(LidarInput,ShapesMustAgree) {
     EXPECT_FALSE(perception::range_image(wrong));
 }
 
+/// @brief 반사점이 없는 값과 행 패딩을 점군에서 제외
 TEST(LidarInput,CloudPointsSkipNoReturnAndRowPadding) {
     // 2 x 2 cloud, x y z float32 at 0 4 8 of a 16-byte point, rows padded to 40 bytes; one NaN.
     sensor_msgs::msg::PointCloud2 cloud;

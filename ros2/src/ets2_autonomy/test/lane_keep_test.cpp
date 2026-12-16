@@ -80,13 +80,17 @@ void check_case(const char* name,const char* let_go,const nlohmann::json& data=f
 }
 } // namespace
 
+/// @brief 차로 변경 후 루프 진입로에서 기록된 조향 상태 재현
 TEST(LaneKept,LoopRampAfterTheLaneChange) {check_case("loop_ramp","02:15:02.144");}
+/// @brief 보행 속도의 넓은 회전에서 차로 유지 재현
 TEST(LaneKept,WideTurnAtWalkingPace) {check_case("wide_turn","02:11:19.075");}
+/// @brief 넓게 회전한 뒤 교차로 내부에서 차로를 다시 확보하는 과정 재현
 TEST(LaneKept,WideTurnIntoTheJunctionAndTheLaneTakenThere) {
     check_case("wide_turn","03:34:57.539",junction_fixture());
     check_case("taken_lane","03:35:00.313",junction_fixture());
 }
 
+/// @brief 차로 안에서 기준을 되찾되 운전자 개입 직후 강제 복귀 금지
 TEST(LaneKept,TakesBackALostLaneWithinItAndNotAfterTheDriver) {
     // A 4.5 m lane: held within 2.25 + 1.275 m, taken back within 2.25 m, both within pi/4 rad; taken
     // back when the merge from there stays within the lane.
@@ -114,6 +118,7 @@ TEST(LaneKept,TakesBackALostLaneWithinItAndNotAfterTheDriver) {
     EXPECT_EQ((lcc.update(true,true,true,false,lane_fit(1.8,0,0,4.5,15),false,true),lcc.state),Lcc::Active);
 }
 
+/// @brief 조향 주체가 없을 때 현재 바퀴 각도 유지
 TEST(LaneKept,NobodySteeringHoldsTheWheel) {
     autopilot::SteerWatch watch;std::vector<std::string> lines;
     EXPECT_FALSE(watch.update(0,true,15,"",lines).hold_wheel);
@@ -132,6 +137,7 @@ TEST(LaneKept,NobodySteeringHoldsTheWheel) {
 // revisions 1 to 3 from 02:57:57 on, which drive_speed dropped as older revisions. It drove the old
 // file to its end: "Speed set by lane end in 133 m (path 78 revision 17, distance_limit)" at
 // 02:59:43.5, stopped there at 03:00:04.
+/// @brief 지도 제공기 재시작 후 새 차로 파일로 교체
 TEST(LaneFile,ARestartedProvidersFileReplacesTheOldOne) {
     const auto data=[] {std::ifstream in(ETS2_TEST_DATA "/drive-20261207-provider-restart.json");return nlohmann::json::parse(in);}();
     const auto dir=std::filesystem::temp_directory_path()/"ets2_provider_restart_test";

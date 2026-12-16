@@ -40,6 +40,7 @@ Frame full_frame() {
 }
 } // namespace
 
+/// @brief PID 제어에서는 가장 낮은 속도 상한을 제한 사유로 선택
 TEST(DriveDebug,WinnerWithThePidIsTheLowestCap) {
     SpeedCaps caps;
     caps.set(Set,25);caps.set(RoadLimit,22);caps.set(Curve,18);caps.set(Lead,15);
@@ -53,6 +54,7 @@ TEST(DriveDebug,WinnerWithThePidIsTheLowestCap) {
     EXPECT_EQ(none.lowest(),-1);EXPECT_EQ(winner(none,true,false,0,LeadKind::None),"");
 }
 
+/// @brief MPC 동작 모드와 선행차 종류에 따른 제한 사유 선택
 TEST(DriveDebug,WinnerWithTheMpcFollowsItsMode) {
     SpeedCaps caps;
     caps.set(Set,25);caps.set(RoadLimit,22);caps.set(Curve,18);caps.set(LimitPreview,20);
@@ -71,6 +73,7 @@ TEST(DriveDebug,WinnerWithTheMpcFollowsItsMode) {
     EXPECT_EQ(lead_kind(uint64_t(42)),LeadKind::Vehicle);
 }
 
+/// @brief 현재 적용 중인 제어 사유와 수치만 기록
 TEST(DriveDebug,JsonCarriesTheReasonsRoundedAndOnlyWhatApplies) {
     auto f=full_frame();
     f.winner=winner(f.caps,f.acc,f.mpc,f.acc_mode,f.lead);
@@ -117,6 +120,7 @@ TEST(DriveDebug,JsonCarriesTheReasonsRoundedAndOnlyWhatApplies) {
     EXPECT_EQ(t["prediction"]["plan"],"wait");
 }
 
+/// @brief 대기와 종료 상태 기록 구분
 TEST(DriveDebug,StandbyAndEndRecords) {
     const auto standby=standby_json(0,"lane_end","stopped at the lane end",12.34);
     EXPECT_EQ(standby["armed"],false);EXPECT_EQ(standby["cruise_mps"],0);
@@ -126,6 +130,7 @@ TEST(DriveDebug,StandbyAndEndRecords) {
     EXPECT_EQ(end["event"],"disengaged");EXPECT_EQ(end["reason"],"driver_brake");EXPECT_FALSE(end.contains("detail"));
 }
 
+/// @brief 제한 사유 유지와 긴급 제동을 동시에 기록
 TEST(DriveDebug,HeldChangeSaysAWinnerThatHoldsAndAnEmergencyAtOnce) {
     HeldChange said;
     EXPECT_FALSE(said.update(0,"set"));EXPECT_FALSE(said.update(.5,"set"));
@@ -138,6 +143,7 @@ TEST(DriveDebug,HeldChangeSaysAWinnerThatHoldsAndAnEmergencyAtOnce) {
     said.reset();EXPECT_TRUE(said.said.empty());
 }
 
+/// @brief 속도 제한의 원인을 운전자에게 전달할 문구로 변환
 TEST(DriveDebug,WinnerWords) {
     auto f=full_frame();
     f.winner="curve";EXPECT_EQ(winner_text(f),"curve 70 km/h");
@@ -149,6 +155,7 @@ TEST(DriveDebug,WinnerWords) {
     f.winner="";EXPECT_EQ(winner_text(f),"none");
 }
 
+/// @brief 가상 정지 목표와 실제 최근접 차량을 별도 추적
 TEST(DriveDebug,LeadSelectionKeepsTheNearestVehicleBesideAVirtualLead) {
     auto lane=straight_lane(0);
     lane.track(-.5,0);
@@ -165,6 +172,7 @@ TEST(DriveDebug,LeadSelectionKeepsTheNearestVehicleBesideAVirtualLead) {
     EXPECT_FALSE(select_lead({},view,mpc,{25}).vehicle_id);
 }
 
+/// @brief 기준 속도가 무한대여도 기존 PID 추종 목표와 일치
 TEST(DriveDebug,PidLeadCapFromAnInfiniteTargetGivesTheSameTarget) {
     // drive_speed now asks select_lead from an infinite target and takes the lower of it and the target so
     // far (the lead cap for the record): the same target and lead as asking from the target so far.
@@ -186,6 +194,7 @@ TEST(DriveDebug,PidLeadCapFromAnInfiniteTargetGivesTheSameTarget) {
     }
 }
 
+/// @brief 제어 해제 시점의 실제 판단 사유 보존
 TEST(DriveDebug,DisengageLogKeepsTheReasons) {
     DisengageLog log("");
     log.start(25);
@@ -211,6 +220,7 @@ TEST(DriveDebug,DisengageLogKeepsTheReasons) {
     EXPECT_TRUE(bare.event("x","")["history"][0]["lane_path_id"].is_null());EXPECT_TRUE(bare.event("x","")["history"][0]["limit"].is_null());
 }
 
+/// @brief 판단 기록 생성과 쓰기의 시간 예산 확인
 TEST(DriveDebug,BuildingAndWritingARecordIsCheap) {
     // The 50 Hz loop builds and writes one record every 50 ms: its cost per record.
     auto f=full_frame();

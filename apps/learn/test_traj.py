@@ -34,6 +34,7 @@ def lines(path):
 
 class DecisionTest(unittest.TestCase):
     def test_spo_compares_the_entire_choice_with_keep(self):
+        """차로 유지 대비 전체 행동 후보의 손실 비교"""
         from traj.options import spo_loss
         # Two objectives. Action one wins the first, KEEP wins the second.
         gains = torch.tensor([[[3., -1.], [1., -4.]]])
@@ -41,6 +42,7 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(spo_loss(torch.zeros_like(gains), gains).item(), (3. + 4.)/2)
 
     def test_recorded_following_state_uses_bumpers_of_aligned_vehicles(self):
+        """진행 방향이 일치하는 차량의 범퍼 기준 간격 계산"""
         from traj.options import observed_lead
         raw = {"route": [[-10., 0.], [100., 0.]],
                "ego": {"v": 12., "set_speed": 16., "speed_limit": 15., "size": {"front_m": 5.}},
@@ -54,6 +56,7 @@ class DecisionTest(unittest.TestCase):
         self.assertTrue(state["lead_trailer"])
 
     def test_two_hot_preserves_the_expected_change_in_physical_units(self):
+        """두 구간에 나눈 확률로 원래 물리량의 기댓값 복원"""
         import torch
         from traj.options import two_hot
         impacts = torch.tensor([[-20., 10., 0., .04], [.66, 0., -1., 1.6], [.123, -7., -.001, 45.]])
@@ -62,6 +65,7 @@ class DecisionTest(unittest.TestCase):
         torch.testing.assert_close((distribution * support).sum(-1), impacts)
 
     def test_same_ego_path_preserves_factual_traffic(self):
+        """자차 경로를 바꾸지 않으면 실제 교통 궤적 유지"""
         from traj import counterfactual, response, scorer
         grid = S.Grid(step=.5, horizon=4.)
         future = [[t, t*10, 0., 0., 10.] for t in grid.times]
@@ -79,6 +83,7 @@ class DecisionTest(unittest.TestCase):
         np.testing.assert_allclose(braking, 0., atol=1e-6)
 
     def test_following_response_to_a_closer_or_slower_leader(self):
+        """앞차가 가까워지거나 느려질 때 뒤차 반응 비교"""
         from traj import response
         args = [np.full(4, x) for x in (15., 0., 0., 4.)]
         x = response.features(*args, np.array([np.inf, 30., 10., 10.]), np.array([0., 10., 10., 5.]))
@@ -88,6 +93,7 @@ class DecisionTest(unittest.TestCase):
 
 class ReadTest(unittest.TestCase):
     def test_v1_line_masks_what_v1_lacks(self):
+        """초기 기록 형식에 없는 입력을 학습에서 제외"""
         d = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[1]
         g = S.Grid()
         s = S.tensorize(d, g)
@@ -114,6 +120,7 @@ class ReadTest(unittest.TestCase):
         self.assertTrue(s["situation"][S.SITUATIONS.index("following")])
 
     def test_v2_fixture_fields(self):
+        """확장 기록 형식의 차량과 도로 상태 해석"""
         a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
         meta = S.read_meta(FIX / "v2" / "junction-a")
         self.assertTrue(meta["found"])
@@ -173,6 +180,7 @@ class ReadTest(unittest.TestCase):
 
     def test_resampling(self):
         # 0.1 s output from 0.5 s points: linear between them (and from the state now).
+        """다른 시간 간격의 과거 관측과 미래 경로 보간"""
         fut = [[0.5, 1.0, 0.0, 0.0, 2.0], [1.0, 2.0, 0.0, 0.0, 2.0]]
         out, mask = S.resample_future(fut, 2.0, 0.1 * np.arange(1, 16))
         np.testing.assert_allclose(out[:10, 0], 0.2 * np.arange(1, 11), atol=1e-6)
@@ -186,6 +194,7 @@ class ReadTest(unittest.TestCase):
         self.assertAlmostEqual(float(past[0, 1]), 1.0 - 0.5 / 0.6, places=6)
 
     def test_route_projection(self):
+        """경로에 투영한 위치의 진행거리와 방향 산출"""
         route = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
         s, lat, head = S.route_project(np.array([[5.0, 1.0], [11.0, 5.0], [10.0, 15.0], [-3.0, 0.0]]), route)
         np.testing.assert_allclose(s, [5.0, 15.0, 25.0, -3.0])
@@ -221,6 +230,7 @@ class RouteRelativeTest(unittest.TestCase):
         # Hand-solved on the chords of a 20 m arc (vertices 0.1 rad apart, chord 2 R sin 0.05 = 1.99917 m):
         # A 1.2 m left of chord 5's midpoint, heading 0.3 rad off the chord; B 3 m right of chord 10's,
         # along it; C on chord -2's midpoint, behind the ego.
+        """곡선 중심선 위와 옆 물체의 경로 좌표 구분"""
         ax, ay, ah, a_s = on_chord(5, 1.2)
         bx, by, bh, b_s = on_chord(10, -3.0)
         cx, cy, ch, c_s = on_chord(-2, 0.0)
@@ -244,6 +254,7 @@ class RouteRelativeTest(unittest.TestCase):
     def test_past_points_and_a_lateral_clip(self):
         # Object 7 now 30 m right of chord 3's midpoint (-30 / 4 clipped to -5, off the route); its past
         # on the past grid itself: at -0.5 s on chord 1's midpoint, at -1.0 s 0.5 m left of chord -1's.
+        """과거 관측점의 횡편차 범위 제한"""
         nx, ny, nh, _ = on_chord(3, -30.0)
         p1x, p1y, p1h, p1_s = on_chord(1, 0.0)
         p2x, p2y, p2h, p2_s = on_chord(-1, 0.5)
@@ -260,6 +271,7 @@ class RouteRelativeTest(unittest.TestCase):
         # junction-a: the route runs along x (y = 0) up to 30 m. Object 11 at (25, 3.4) heading 0: 25 m
         # ahead, 3.4 m left (off the route); its past at -0.5 s at x 21.8. Object 13 at (-15, 0.1): 15 m
         # behind, on the route.
+        """직선에서 주변 차량의 경로 기준 위치 확인"""
         a, _ = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
         s = S.tensorize(a, ROUTE_G, S.read_meta(FIX / "v2" / "junction-a"))
         x = s["obj_pts"][:, 0, 0] * S.POS
@@ -269,6 +281,7 @@ class RouteRelativeTest(unittest.TestCase):
         np.testing.assert_allclose(s["obj_pts"][o13, 0, S.OBJ_PT:], [-0.3, 0.025, 1, 0, 1, 1], atol=1e-6)
 
     def test_no_route_masks_the_route_columns(self):
+        """경로가 없을 때 경로 의존 입력 제외"""
         for route in ([], [[3.0, 0.0]], [[3.0, 0.0], [3.0, 0.0]]):
             d = arc_scene([(10.0, 0.0, 0.0, 5.0, 4.5, 1.9, 0.0, 0, 1)])
             d["route"] = route
@@ -280,6 +293,7 @@ class RouteRelativeTest(unittest.TestCase):
     def test_policy_makes_the_cache_arrays(self):
         # The closed loop's scene (no future, a pose) and the samples through the cache and through
         # traj_policy.Net, which loads the grid with the model: the same arrays.
+        """학습 캐시와 실제 정책의 입력 배열 일치"""
         import sys
         sys.path.insert(0, str(HERE.parent / "sim" / "python"))
         import traj_policy
@@ -320,6 +334,7 @@ class RouteRelativeTest(unittest.TestCase):
 
 class CacheTest(unittest.TestCase):
     def test_duplicates_groups_and_split(self):
+        """중복 기록 제거와 동일 주행의 학습 및 평가 분리"""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp = pathlib.Path(tmp)
             src = tmp / "src"
@@ -360,11 +375,13 @@ def batch_of(samples):
 
 class NetTest(unittest.TestCase):
     def test_sizes_within_ten_percent(self):
+        """모델별 매개변수 수가 설계 규모 범위 안인지 확인"""
         for size in N.SIZES:
             n = N.parameter_count(N.build(size))
             self.assertLess(abs(n - N.SIZE_TARGETS[size]) / N.SIZE_TARGETS[size], 0.10, (size, n))
 
     def test_forward_shapes_and_padding_is_ignored(self):
+        """빈 입력 슬롯이 궤적 예측에 영향을 주지 않음"""
         torch.manual_seed(0)
         g = S.Grid()
         a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
@@ -396,6 +413,7 @@ class NetTest(unittest.TestCase):
             torch.testing.assert_close(logits, l2, atol=1e-5, rtol=1e-5)
 
     def test_winner_takes_all(self):
+        """가장 가까운 궤적 후보에 회귀 기울기 전달"""
         target = torch.zeros(2, 3, 4)
         target[..., 0] = torch.tensor([1.0, 2.0, 3.0])
         tmask = torch.ones(2, 3)
@@ -418,6 +436,7 @@ class NetTest(unittest.TestCase):
 
     def test_sample_weights(self):
         # One mode; sample 0 is 0.1 m off sideways (smooth L1: 0.5 * 0.1^2), sample 1 is 2 m off (2 - 0.5).
+        """주행 표본과 시점별 가중치가 손실에 반영되는지 확인"""
         target = torch.zeros(2, 3, 4)
         traj = torch.zeros(2, 1, 3, 4)
         traj[0, 0, :, 1], traj[1, 0, :, 1] = 0.1, 2.0
@@ -448,6 +467,7 @@ class NetTest(unittest.TestCase):
 
 class BaselineMetricTest(unittest.TestCase):
     def test_baselines(self):
+        """등속과 경로 추종 기준 모델의 궤적 비교"""
         times = np.array([1.0, 2.0])
         cv = N.cv_straight(np.array([5.0]), times)
         np.testing.assert_allclose(cv[0, :, 0], [5, 10])
@@ -461,6 +481,7 @@ class BaselineMetricTest(unittest.TestCase):
         self.assertEqual(rc[0, 1, 3], 5.0)
 
     def test_errors_and_stop_compliance(self):
+        """위치 오차와 정지 사유별 준수율 집계"""
         times = 0.5 * np.arange(1, 17)
         target = np.zeros((2, 16, 4))
         target[..., 0] = np.minimum(5 * times, 20.0)            # stops 20 m ahead
@@ -503,6 +524,7 @@ class BaselineMetricTest(unittest.TestCase):
 
 class EndToEndTest(unittest.TestCase):
     def test_one_step_eval_report_and_onnx_on_the_fixtures(self):
+        """짧은 학습부터 평가와 재개 및 ONNX 내보내기까지 실행"""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp = pathlib.Path(tmp)
             S.build_cache([FIX], tmp / "cache", log=lambda *_: None)
@@ -533,6 +555,8 @@ class EndToEndTest(unittest.TestCase):
                 self.assertTrue((run / "report" / fig).exists(), fig)
 
     def test_route_columns_cache_and_an_older_model_on_it(self):
+        """경로 정보가 추가된 캐시에서 기존 모델과 근거리 가중치 학습을 확인한다."""
+        from unittest.mock import patch
         # A model trained on the cache without the route columns, evaluated on the run of a cache with
         # them: it reads the first six columns, which are the same, so its predictions are the same.
         # A model trained on the new cache with the near-point weights reads all twelve.
@@ -554,14 +578,16 @@ class EndToEndTest(unittest.TestCase):
             self.assertIn("ade_exec", ev["run-new"]["all"])
             self.assertTrue(T.export_entry(tmp / "run-new", entry["name"], calls=5, log=quiet)["parity"]["ok"])
             near = {**entry, "name": "near"}
-            s = T.train_entry(tmp / "run-new", near, T.train_cfg(plan, {"w_near": 4.0}), device="cpu", log=quiet)
+            with patch.object(T, "fit", wraps=T.fit) as fit:
+                s = T.train_entry(tmp / "run-new", near, T.train_cfg(plan, {"w_near": 4.0}), device="cpu", log=quiet)
+            np.testing.assert_allclose(fit.call_args.kwargs["point_weight"], [4, 4] + [1] * 14)
             self.assertEqual(s["arch"]["obj_pt"], S.OBJ_PT + S.OBJ_ROUTE_F)
             net, data = T.load_model(tmp / "run-new" / "entries" / "near" / "model.pt")
             self.assertTrue(data["grid"]["obj_route"])
             self.assertEqual(net.obj_sub.l1[0].in_features, S.OBJ_PT + S.OBJ_ROUTE_F + S.OBJ_ATTR)
-            self.assertIn("point weights [4.0, 4.0, 1.0", (tmp / "run-new" / "entries" / "near" / "train.log").read_text(encoding="utf-8"))
 
     def test_point_one_second_grid(self):
+        """0.1초 간격의 목표 궤적과 예측 길이 일치"""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             info = S.build_cache([FIX], pathlib.Path(tmp) / "c", S.Grid(step=0.1), log=lambda *_: None)
             arrays, _ = S.load_cache(pathlib.Path(tmp) / "c", mmap=False)
@@ -575,6 +601,7 @@ class EndToEndTest(unittest.TestCase):
 
     @unittest.skipUnless(torch.cuda.is_available(), "no CUDA")
     def test_gpu_step_matches_the_cpu(self):
+        """같은 학습 단계의 CPU와 GPU 결과 비교"""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp = pathlib.Path(tmp)
             S.build_cache([FIX], tmp / "cache", log=lambda *_: None)
@@ -629,6 +656,7 @@ class FlowTest(unittest.TestCase):
         return net.eval()
 
     def test_two_branches_flow_keeps_both_single_takes_the_mean(self):
+        """갈림길의 두 경로를 별도로 복원하는지 단일 출력과 비교"""
         torch.manual_seed(3)
         target = two_branch_targets()
         small = S.Grid(route_chunks=2, lane_chunks=1, objects=2, lights=1, junctions=1, conflicts=1)
@@ -705,6 +733,7 @@ class ScorerTest(unittest.TestCase):
         self.logits = np.array([2.0, 0.0, 1.0])
 
     def test_same_bend_with_more_route_samples_keeps_progress_and_cost(self):
+        """곡선 표본 밀도가 달라도 진행거리와 경로 비용 유지"""
         distance = 20 * TIMES
         after = np.maximum(distance - 120, 0.)
         path = np.column_stack((distance - .2 * after, .6 * after,
@@ -719,6 +748,7 @@ class ScorerTest(unittest.TestCase):
     def test_light_stop_without_its_light_token(self):
         # A light stop 30 m ahead of the front bumper with no light token (no state, no time left):
         # every pass counts. A passes it by 50 m, C by 5 m, B stays 5 m short.
+        """신호 정보가 빠져도 정지 지시 반영"""
         arrays = straight_scene(stop={"reason": 1, "distance_m": 30.0})
         r = self.SC.pick(self.cands, self.logits, TIMES, arrays)
         np.testing.assert_allclose(r["details"]["overshoot_m"], [50.0, -5.0, 5.0], atol=1e-6)
@@ -728,6 +758,7 @@ class ScorerTest(unittest.TestCase):
     def test_lidar_obstacle_stop_is_kept_by_scorer(self):
         # The legacy input has no obstacle bit. The stop still applies to scoring.
         # A and C cross the obstacle at 30 m, B stops 5 m short.
+        """라이다 장애물 정지 지시를 궤적 선택에 반영"""
         arrays = straight_scene(stop={"reason": 6, "distance_m": 30.0})
         self.assertEqual(arrays["stop"][0], 0)
         self.assertAlmostEqual(float(arrays["stop"][6] * S.DIST), 30.0, places=4)
@@ -736,6 +767,7 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual(r["index"], 1)
 
     def test_bumper_reaches_signal_without_a_metre_of_overshoot(self):
+        """앞범퍼가 정지선에 도달하는 시점 검출"""
         stop = {"reason": 1, "distance_m": 30.0}
         paths = np.stack([profile(lambda t: min(10*t, end), lambda t: 0.) for end in (29.99, 30., 30.5)])
         for lights in ([], [(30., 2, -1.)]):
@@ -749,6 +781,7 @@ class ScorerTest(unittest.TestCase):
         # W waits: 5 m/s^2 to stand at 10 m at 2 s, stands to 5 s, then 2 m/s^2: x = 10 + (t - 5)^2,
         # past the line by 1 m (15 m) at 5 + sqrt(5) = 7.24 s, long after the red (and the
         # red-amber) ends; at 8 s 19 m, 5 m past the line. R keeps 10 m/s: 15 m at 1.5 s, in the red.
+        """같은 정지선에서 통과 시각에 따른 위반 여부 판정"""
         wait = profile(lambda t: 10 * t - 2.5 * t * t if t < 2 else 10.0 if t < 5 else 10 + (t - 5) ** 2,
                        lambda t: 10 - 5 * t if t < 2 else 0.0 if t < 5 else 2 * (t - 5))
         run = profile(lambda t: 10 * t, lambda t: 10.0)
@@ -768,6 +801,7 @@ class ScorerTest(unittest.TestCase):
         # and the 2 m margin 20.5 m: 100 / 41 = 2.44 m/s^2 <= 2.5 stops, so the pass in the amber breaks it.
         # 0.5 s left: amber 0.5-3.5 s; at 0.5 s 25 - 6 - 2 = 17 m: 100 / 34 = 2.94 m/s^2, too close to
         # stop: no break (without the reaction 100 / 46 = 2.17 broke it).
+        """녹색에서 황색과 적색으로 바뀌는 시점의 통과 판정"""
         run = profile(lambda t: 10 * t, lambda t: 10.0)[None]
         for left, broken in ((0.15, 1), (0.5, 0), (0.0, 1), (5.0, 0)):
             d = self.SC.check(run[0], TIMES, straight_scene(lights=[(30.0, 8, left)]))
@@ -782,6 +816,7 @@ class ScorerTest(unittest.TestCase):
         # 30 m past the fork: straight (50, 0), or 1.5 rad round the turn: (20 + 20 sin 1.5,
         # 20 - 20 cos 1.5) = (39.950, 18.585), heading 1.5 rad. Constant velocity would put it at (50, 0)
         # only.
+        """차량별 예상 경로가 각자의 차로를 따르는지 확인"""
         lead = [[float(x), 0.0] for x in range(0, 21, 2)]
         straight = [[float(x), 0.0] for x in range(20, 81, 2)]
         turn = arc(20.0, 20.0, 20.0, np.arange(0, 41, 2.0)).tolist()
@@ -805,6 +840,7 @@ class ScorerTest(unittest.TestCase):
         # front 1.2 m ahead of the kingpin): the body spans x from 0.722 to -12.878 m. A car centred at
         # -10 m (-12.3 to -7.7 m) is inside it; one at -16 m (-18.3 to -13.7 m) is not. Without the
         # trailer the tractor ends 1.0 m behind base_link.
+        """트레일러 포함 여부에 따른 충돌 판정 비교"""
         stand = np.zeros((1, 16, 4))
         rig = (0.478, 7.851, 13.6)
         for x, hit_with, hit_without in ((-10.0, True, False), (-16.0, False, False)):
@@ -817,6 +853,7 @@ class ScorerTest(unittest.TestCase):
     def test_double_trailer_sweeps_to_the_side(self):
         # The second kingpin is 9 m behind the tractor. With the tail articulated 90 degrees
         # its rear reaches y=12; straight it reaches x=-21 instead. The lead alone reaches neither.
+        """이중 트레일러 후미가 옆으로 쓸리는 범위의 충돌 검출"""
         rig = dict(front_m=-1., rear_m=9., half_width_m=1.25,
                    chassis=dict(front_m=1.5, rear_m=9.25, half_width_m=.7),
                    second=dict(c_m=1.5, l2_m=8., hitch=0., front_m=1.5, rear_m=12., half_width_m=1.25))
@@ -834,6 +871,7 @@ class ScorerTest(unittest.TestCase):
         # trailer's axle A, 7.851 m behind K, on the circle where OA is square to AK: the hitch angle
         # is the angle between the tractor and AK, the same at every time. 80 m (10 trailer lengths)
         # is long enough to settle.
+        """원 선회에서 트레일러 굴절각 수렴"""
         r, c, l2, v = 30.0, 0.478, 7.851, 10.0
         p = arc(0.0, r, r, v * TIMES)
         cand = np.zeros((1, 16, 4))
@@ -850,6 +888,7 @@ class ScorerTest(unittest.TestCase):
 
     def test_geometry_is_the_simulators_and_the_planners(self):
         # The rig and the amber rule the scorer judges with are those of apps/sim and of the planner.
+        """차량 치수와 황색 신호 판단 설정을 시뮬레이터 및 계획기와 대조"""
         root = HERE.parents[1]
         geo = dict(re.findall(r"(\w+)=([-0-9.]+)", re.search(r"struct EgoGeometry \{(.*?)\};", (root / "apps/sim/src/sim.hpp").read_text(encoding="utf-8"), re.S).group(1)))
         self.assertEqual((float(geo["front"]), float(geo["rear_overhang"]), float(geo["width"])),
@@ -874,6 +913,7 @@ class ScorerTest(unittest.TestCase):
         # (5.2 m ahead of base_link) reaches it when base_link passes 32.5 m. A: 10 t > 32.5 first at
         # 3.5 s. C: 10 t - t^2 / 1.4 > 32.5 first at 5.5 s (32.14 m at 5 s). B stands at 25 m, and
         # 32.5 - x(t) >= 2 + v(t) at every point (27.75 >= 11 at 0.5 s, 7.5 >= 2 standing).
+        """정지한 앞차와 충돌하지 않는 후보 선택"""
         arrays = straight_scene(objects=[(40.0, 0.0, 0.0, 0.0, 4.6, 1.9, 0.0, 0, 7)])
         r = self.SC.pick(self.cands, self.logits, TIMES, arrays)
         np.testing.assert_allclose(r["details"]["collide_t"][[0, 2]], [3.5, 5.5])
@@ -884,6 +924,7 @@ class ScorerTest(unittest.TestCase):
     def test_nothing_to_say_keeps_the_top_mode(self):
         # The lead drives off at 10 m/s (the gap stays 32.5 m, need 12 m); a standing car in the next
         # lane (3.7 m left: 3.7 > 1.25 + 0.95) is not in the way: A, the top mode, is kept.
+        """추가 판단 근거가 없을 때 최상위 후보 유지"""
         arrays = straight_scene(objects=[(40.0, 0.0, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7), (20.0, 3.7, 0.0, 0.0, 4.6, 1.9, 0.0, 0, 8)])
         r = self.SC.pick(self.cands, self.logits, TIMES, arrays)
         self.assertTrue(np.isnan(r["details"]["collide_t"]).all())
@@ -902,6 +943,7 @@ class FlowExportTest(unittest.TestCase):
         return net.eval(), g
 
     def test_onnx_matches_torch(self):
+        """Flow 궤적과 점수의 ONNX 변환 전후 일치"""
         import onnx
         import onnxruntime as ort
         net, g = self.flow_net()
@@ -927,6 +969,7 @@ class FlowExportTest(unittest.TestCase):
 
     def test_cpu_batch_one_decision_latency(self):
         # The closed loop's decision: tensorize the scene, the network (one thread), the scorer.
+        """Flow 단일 입력의 CPU 판단 지연 확인"""
         from traj import scorer as SC
         net, g = self.flow_net()
         d = lines(FIX / "v2" / "junction-a" / "samples.jsonl")[0]
@@ -954,6 +997,7 @@ class Flow2Test(unittest.TestCase):
     fit = FlowTest.fit
 
     def test_two_branches(self):
+        """Flow2가 두 갈래 궤적을 모두 재현하는지 확인"""
         torch.manual_seed(3)
         target = two_branch_targets()
         small = S.Grid(route_chunks=2, lane_chunks=1, objects=2, lights=1, junctions=1, conflicts=1)
@@ -975,6 +1019,7 @@ class Flow2Test(unittest.TestCase):
         # From 10 m/s, a car standing 30 m or 60 m ahead; the future brakes evenly to stand 10 m short
         # of the car's centre: 20 m (2.5 m/s^2, standing from 4 s) or 50 m (1 m/s^2: 80 - 32 = 48 m at 8 s).
         # One anchor: the mean of the two, ending at 34 m, so only the scene can move the candidate.
+        """정차한 앞차에 맞춰 궤적 후보의 종점 조절"""
         torch.manual_seed(4)
         near = straight_scene(objects=[(30.0, 0.0, 0.0, 0.0, 4.6, 1.9, 0.0, 0, 7)])
         far = straight_scene(objects=[(60.0, 0.0, 0.0, 0.0, 4.6, 1.9, 0.0, 0, 7)])
@@ -1004,6 +1049,7 @@ class Flow2ExportTest(unittest.TestCase):
         return net.eval(), g
 
     def test_onnx_matches_torch(self):
+        """Flow2 배치 크기별 ONNX와 PyTorch 출력 일치"""
         import onnx
         import onnxruntime as ort
         net, g = self.flow2_net()
@@ -1030,6 +1076,7 @@ class Flow2ExportTest(unittest.TestCase):
 
     def test_cpu_batch_one_decision_latency(self):
         # The closed loop's decision at the size to be trained: tensorize, the network (one thread), the scorer.
+        """Flow2 단일 입력의 CPU 판단 지연 확인"""
         from traj import scorer as SC
         net, g = self.flow2_net("300k")
         d = lines(FIX / "v2" / "junction-a" / "samples.jsonl")[0]

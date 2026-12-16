@@ -26,6 +26,7 @@
 
 using autopilot::Gear;
 
+/// @brief 제한속도 보정 후에도 차량 최고 속도 상한 적용
 TEST(AutopilotTarget,TheLimitWithTheOffsetUnderTheTopSpeed) {
     const autopilot::TargetSettings ten;   // +10 %, top 90 km/h, 40 km/h without a limit
     // The game's limit first: 50 km/h -> 55 km/h.
@@ -56,6 +57,7 @@ TEST(AutopilotTarget,TheLimitWithTheOffsetUnderTheTopSpeed) {
     EXPECT_NEAR(limit_target(50/3.6,preview),autopilot::limit_rule(50/3.6,kmh),1e-12);
 }
 
+/// @brief 현재 트럭 위치에 적용되는 지도 제한속도 선택
 TEST(AutopilotTarget,TheMapsLimitAtTheTruck) {
     const std::vector<SpeedLimitEvent> events{{100,13.89},{300,22.22}};
     EXPECT_DOUBLE_EQ(map_limit_at(events,16.67,50),16.67);       // before the first event: the file's start
@@ -80,6 +82,7 @@ TEST(AutopilotTarget,TheMapsLimitAtTheTruck) {
     std::filesystem::remove(file);
 }
 
+/// @brief 게임의 목적지 좌표와 경로 종료 정보 해석
 TEST(AutopilotRoute,TheGamesDestination) {
     EXPECT_EQ(std::filesystem::path(autopilot::route_file("C:/x/gt-path/follow-lane.json")),std::filesystem::path("C:/x/gt-path/follow-lane.route.json"));
     EXPECT_EQ(autopilot::route_file(""),"");
@@ -90,6 +93,7 @@ TEST(AutopilotRoute,TheGamesDestination) {
     EXPECT_FALSE(autopilot::route_present(std::string("C:/no/such/file.route.json")).has_value());
 }
 
+/// @brief 엔진과 표시 기어 상태로 진행 방향 판정
 TEST(AutopilotGear,TheDirectionFromTheEngineAndDisplayedGear) {
     EXPECT_EQ(autopilot::gear_direction(false,4,4),Gear::Unknown);
     EXPECT_EQ(autopilot::gear_direction(true,4,4),Gear::Forward);
@@ -136,6 +140,7 @@ double run_start(autopilot::StartSequence& start,SimGame& game,double seconds=15
 }
 }
 
+/// @brief 시동이 꺼진 후진 기어 주차 상태에서 출발 준비
 TEST(AutopilotStart,FromAParkedTruckInReverseWithTheEngineOff) {
     autopilot::StartSequence start;SimGame game;game.rpm=0;game.parking=true;game.shown=-1;
     const double t=run_start(start,game);
@@ -148,6 +153,7 @@ TEST(AutopilotStart,FromAParkedTruckInReverseWithTheEngineOff) {
     std::printf("[ start    ] engine, parking brake, R -> N -> D done at %.2f s\n",t);
 }
 
+/// @brief 이미 준비됐거나 주행 중인 트럭에 중복 출발 명령 방지
 TEST(AutopilotStart,NothingToDoReadyOrDriving) {
     // Ready: the engine runs, no parking brake, drive: done at the first press time, no press.
     autopilot::StartSequence ready;SimGame game;game.rpm=550;game.parking=false;game.shown=3;
@@ -160,6 +166,7 @@ TEST(AutopilotStart,NothingToDoReadyOrDriving) {
     EXPECT_TRUE(driving.done());EXPECT_FALSE(driving.standing());
 }
 
+/// @brief 출발 요청 거부와 준비 실패의 원인 구분
 TEST(AutopilotStart,RefusedOrFailed) {
     // Rolling backwards, or already at the destination: no start, nothing pressed.
     {autopilot::StartSequence s;SimGame g;run_start(s,g,2,-1);EXPECT_TRUE(s.failed());EXPECT_NE(s.failure().find("backwards"),std::string::npos);EXPECT_EQ(s.parking_brake_presses,0u);}
@@ -205,6 +212,7 @@ TEST(AutopilotStart,RefusedOrFailed) {
 // P1-16: standing, nothing is pressed before LCC steers; without LCC within 3 s no start ("not on a lane",
 // the fifth drive's parking space 7.6 m from the lane), the parking brake untouched. LCC taking the lane
 // within the 3 s: the sequence goes on from then.
+/// @brief 정차 중 조향 제어가 준비되기 전에 버튼 입력 억제
 TEST(AutopilotStart,StandingNothingPressedBeforeLccSteers) {
     const auto run=[](autopilot::StartSequence& s,SimGame& g,double lane_from,double seconds) {
         std::vector<std::string> lines;
@@ -241,6 +249,7 @@ TEST(AutopilotStart,StandingNothingPressedBeforeLccSteers) {
 
 // P1-16: nobody steering while driving: the throttle off at once, the ACC off and the brake ramped on after
 // 1 s, held at 0.3 once standing; steering again while braking: the ACC on again (resumed once).
+/// @brief 조향 공백이 이어지면 가속 해제 후 제동해 정지
 TEST(AutopilotSteerWatch,NoThrottleThenTheBrakeThenStopped) {
     autopilot::SteerWatch w;std::vector<std::string> lines;
     auto o=w.update(0,true,15,"",lines);
@@ -266,6 +275,7 @@ TEST(AutopilotSteerWatch,NoThrottleThenTheBrakeThenStopped) {
     EXPECT_STREQ(autopilot::SteerWatch::state_name(w.state()),"stopped");
 }
 
+/// @brief 목적지와 차로 종료 등 자동 운전 종료 조건 구분
 TEST(AutopilotArrival,WhereAndHowTheSessionEnds) {
     auto a=autopilot::arrival_at(true,"route_end");
     EXPECT_EQ(a.reason,"destination_arrived");EXPECT_EQ(a.where,"the planner's destination stop");
@@ -280,6 +290,7 @@ TEST(AutopilotArrival,WhereAndHowTheSessionEnds) {
     EXPECT_FALSE(lane_end_is_entry("road_end"));EXPECT_FALSE(lane_end_is_entry("distance_limit"));EXPECT_FALSE(lane_end_is_entry(""));
 }
 
+/// @brief 목적지에서 주차 조작을 마친 뒤 제어권 반환
 TEST(AutopilotArrival,ParksThenHandsOver) {
     autopilot::Arrival arrival;bool parking=false;double pressed_at=NAN;
     std::vector<std::string> lines;
@@ -311,6 +322,7 @@ TEST(AutopilotArrival,ParksThenHandsOver) {
     EXPECT_TRUE(never.done());EXPECT_FALSE(never.parked());EXPECT_EQ(never.parking_brake_presses,2u);
 }
 
+/// @brief 게임패드 버튼 조합 해석
 TEST(PadTrigger,CombinationNames) {
     const auto lbrt=parse_pad_combo("LB+RT");
     ASSERT_TRUE(lbrt);EXPECT_EQ(lbrt->buttons,0x0100);EXPECT_TRUE(lbrt->right_trigger);EXPECT_FALSE(lbrt->left_trigger);EXPECT_EQ(lbrt->name,"LB+RT");
@@ -322,6 +334,7 @@ TEST(PadTrigger,CombinationNames) {
     EXPECT_FALSE(parse_pad_combo(""));EXPECT_FALSE(parse_pad_combo("LB+XX"));EXPECT_FALSE(parse_pad_combo("LB++RT"));
 }
 
+/// @brief 트리거 입력이 흔들려도 한 번 누를 때 한 번만 작동
 TEST(PadTrigger,OnePressPerHoldWithTriggerHysteresis) {
     PadPress press(*parse_pad_combo("LB+RT"));
     const auto pad=[](uint16_t buttons,uint8_t rt,bool connected=true) {PadState s;s.connected=connected;s.buttons=buttons;s.right_trigger=rt;s.slot=0;return s;};
@@ -353,6 +366,7 @@ TEST(PadTrigger,OnePressPerHoldWithTriggerHysteresis) {
 // The pad's LB+RT engages the autopilot and, while moving, the game sets its cruise control too, a moment
 // later: within 1 s of the arm that cruise is the engaging press's own. It is cancelled by the brake
 // pulse and the session goes on; a later press is the off switch as in cruise mode.
+/// @brief 활성화에 사용한 입력과 제어기의 크루즈 명령 구분
 TEST(AutopilotCruiseButton,TheEngagingPressOwnCruise) {
     using namespace std::chrono_literals;
     using Clock=std::chrono::steady_clock;
@@ -371,6 +385,7 @@ TEST(AutopilotCruiseButton,TheEngagingPressOwnCruise) {
     EXPECT_EQ(c.update(0,true,0,t0+260ms),CruiseButton::Event::Off);
 }
 
+/// @brief 운전자의 명시적인 출발 요청 처리
 TEST(AutopilotHoldRelease,TheDriversExplicitStart) {
     using acc_leads::HoldRelease;
     double t=0;
@@ -415,6 +430,7 @@ TEST(AutopilotHoldRelease,TheDriversExplicitStart) {
     }
 }
 
+/// @brief 자동 운전 상태와 제어 사유를 주행 기록에 보존
 TEST(AutopilotDebug,TheRecordsFields) {
     drive_debug::Frame f;
     EXPECT_FALSE(drive_debug::to_json(f).contains("autopilot"));
@@ -569,6 +585,7 @@ std::pair<double,double> no_car(double) {return {NAN,0};}
 
 // Engaged at a standstill with the parking brake on in reverse, a 50 km/h road: the start releases the
 // brake, selects drive, the ACC starts and the truck accelerates to 55 km/h (+10 %) and stays there.
+/// @brief 정지 상태에서 출발해 보정된 목표 속도에 도달
 TEST(AutopilotClosedLoop,FromAStandstillToTheLimitWithTheOffset) {
     const auto r=run_pilot(90,50,no_stop,no_car,parked_in_reverse());
     ASSERT_TRUE(std::isfinite(r.started_at));EXPECT_LT(r.started_at,2.5);
@@ -615,6 +632,7 @@ TEST(AutopilotClosedLoop,StandsAtARedLightUntilGreen) {
 
 // The destination 400 m ahead (the planner's stop, reason 3): the truck stops 2 m before its line, sets the
 // parking brake and hands over.
+/// @brief 목적지에서 감속 후 정차하고 주차 처리
 TEST(AutopilotClosedLoop,StopsAndParksAtTheDestination) {
     const auto destination=[](double) {return std::pair<double,uint8_t>{400,3};};
     SimGame game=parked_in_reverse();
@@ -629,6 +647,7 @@ TEST(AutopilotClosedLoop,StopsAndParksAtTheDestination) {
 // brake, drive); LCC never steers. The driver's accelerator at 2 s and 6.5 s (a resume input) moves nothing:
 // the start fails at 3 s without a press. In the fifth drive the ACC ran in HOLD once the sequence was done
 // and the accelerator launched it to 14 km/h unsteered.
+/// @brief 차로 밖에 정지한 트럭의 자동 출발 방지
 TEST(AutopilotClosedLoop,OffTheLaneStandingNothingMovesTheTruck) {
     PilotScene scene;scene.seconds=20;
     scene.lcc=[](double,double) {return false;};
@@ -655,6 +674,7 @@ TEST(AutopilotClosedLoop,OffTheLaneStandingNothingMovesTheTruck) {
 // P1-16 B: the destination's line at 250 m with a vehicle standing 10 m before it until 60 s: the truck stops
 // behind the vehicle (no arrival there), and once it leaves drives on to the line, stops 2 m before it, parks
 // and hands over (destination_arrived).
+/// @brief 목적지 앞에 정차 차량이 있을 때 접근과 정지 처리
 TEST(AutopilotClosedLoop,DestinationBehindAStandingVehicle) {
     PilotScene scene;scene.seconds=150;
     scene.line=[](double) {return std::pair<double,uint8_t>{250,3};};
@@ -675,6 +695,7 @@ TEST(AutopilotClosedLoop,DestinationBehindAStandingVehicle) {
 // with the front bumper 2 m before it, parks and hands over (destination_arrived). At a facility's entry
 // (site_entry) the same place, but the session ends as lane_end (the route goes on); at a road's end
 // (road_end) the rear point 1 m short as before, parked, lane_end.
+/// @brief 경로 종점과 그 외 차로 종료에서 서로 다른 주행 종료 처리
 TEST(AutopilotClosedLoop,LaneEndsAtTheRoutesEndAndOtherEnds) {
     const auto at=[](const char* reason) {
         PilotScene scene;scene.seconds=120;scene.lane_end_s=300;scene.end_reason=reason;
@@ -696,6 +717,7 @@ TEST(AutopilotClosedLoop,LaneEndsAtTheRoutesEndAndOtherEnds) {
 // P1-16 A: nobody steering while driving (LCC loses the lane at 40 s at 55 km/h): no throttle at once, the
 // brake after 1 s, a stop within about 80 m, the parking brake and the end (autopilot_no_lane). LCC back at
 // 43 s (while braking): the ACC drives on to 55 km/h.
+/// @brief 조향할 주체가 없으면 정지 후 주차 처리
 TEST(AutopilotClosedLoop,NobodySteeringStopsAndParks) {
     PilotScene scene;scene.seconds=120;
     scene.lcc=[](double t,double) {return t<40;};
