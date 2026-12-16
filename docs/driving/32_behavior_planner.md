@@ -1,4 +1,4 @@
-# 비교 기준의 도로 주행
+# 도로 주행 판단과 제어
 
 [전체 구성](../README.md) · [MPPI](../../apps/learn/mppi/README.md) · [관절 차량](../vehicle/31_plant_parameters.md)
 
@@ -13,10 +13,6 @@
 
 ## 계획과 적용의 경계
 
-`mppi=off`는 규칙 운전, `shadow`는 관찰, `drive`는 직접 제어다. `drive`에서 MPPI의 조향은 조향 응답 모형을 거치고 가속 요청은 페달·보조 제동으로 배분된다. 비상이나 응답 지연에 따른 대체 제어, 운전자 개입은 실제 적용 로그로 확인한다. `policy=command`는 기존 전술 ONNX가 자발적 변경을 선택하는 별도 경로다.
+[런처](../../apps/launcher/README.md)에서 규칙 운전, 정책 기록, 직접 제어를 고른다. RoadMppi와 V3는 조향·가속 요청을 낸다. 게임과 도시 SIL의 V3 적용 조건은 [직접 제어 계약](../requirements.md#req-ets-trajectory)을 따른다. `policy=command`는 [전술 ONNX](../learning/38_policy_contract.md)의 자발적 차로 변경 경로다.
 
 회전 시 뒤차체의 안쪽 궤적은 [회전 경로](../figures/04_mpc_junction_turn_swept_path.png), [차로 변경](../figures/05_mpc_highway_lane_change_trajectory.png), [후진 주차](../figures/06_articulated_reverse_parking_maneuver.png) 그림을 참고한다. 현재 실증 범위는 [B더블 회귀](../learning/55_recorded_regression.md)에 있다.
-
-## 기준선을 유지하는 범위
-
-장면별 대기·간격을 추가로 조정하지 않는다. 기존 조사에서 [SUMO](https://sumo.dlr.de/docs/Simulation/Intersections.html)와 [Autoware](https://github.com/autowarefoundation/autoware_universe/tree/main/planning/behavior_velocity_planner)의 충돌 구역 시간 비교와 비슷한 구조를 확인했다. 정지 차량 무시, 뒤차 간격과 대기 중의 감속 허용량은 별도 가정이다. 값의 보편성은 검증되지 않았다. 차량 형상, 잘못된 위치·정지 정보, 실행기 연결과 평가점 오류는 재현 후 고친다. 사례별 개선은 [세 가지 모델 비교](../learning/README.md)에서 판단한다.

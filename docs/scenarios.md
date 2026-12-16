@@ -22,3 +22,8 @@
 | 게임 규칙 | 밤에 전조등을 켜지 않고 주행 | REQ-ETS-GAME-FINE | 정책 결정 필요 | [no_lights](game_rules.md#req-ets-game-fine) 발생 시각과 전조등 상태를 대조하고 경고와 점등 명령을 구분한다. |
 | 센서 열화 | 차로를 인식할 수 없는 상태가 지속되어 운행설계영역 이탈 | REQ-ETS-FALLBACK | 검증 필요 | [센서 열화 모듈](../ros2/src/ets2_sensor_degradation/)로 관측 손실을 주입해 차로 재탐색, 인계 요청, 감속과 최종 정차 위치를 기록한다. |
 | 합류 | 상대 차량이 양보하지 않을 때 합류 시도와 대기 비교 | REQ-ETS-TRAFFIC | 검증 필요 | 개발용 경로에서 Stage 4의 5D/5E와 [CityAiStyle 시험](../apps/sim/tests/city_test.cpp)을 참고한다. 같은 초기 상태에서 자차의 합류 여부만 바꿔 상대 차량의 감속과 최소 간격을 비교한다. |
+| 차량 모델 | 저속 출발과 공회전 접근 | REQ-ETS-TRAJECTORY | 보정 필요 | 기어·RPM별 스로틀과 미세 브레이크의 적용 시각·감속을 실측과 대조한다. |
+| 목적지 | 에르푸르트·뮌헨 | REQ-ETS-PROGRESS | 원인 분석 | [정합 SIL](learning/README.md)에서 목표 거리 변화와 도착 판정을 대조한다. |
+| 경로 | 카셀 | REQ-ETS-ROUTE | 원인 분석 | 같은 시각에 차로 매칭이 끊기는 원인을 경로와 제어로 나눠 확인한다. |
+| 실주행 | 우회 중 정차 | REQ-ETS-PORT-OBSTACLE | 재확인 | 정지 위치와 정책 재가속 차단을 게임에서 확인한다. |
+| 실주행 | 뒤차가 접근하는 정체 구간 | REQ-ETS-TRAJECTORY | 재확인 | 뒤차 투영과 전방 보호가 후보 탈락 및 제동에 미친 영향을 확인한다. |
