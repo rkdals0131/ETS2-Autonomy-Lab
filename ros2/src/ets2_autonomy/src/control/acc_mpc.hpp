@@ -76,7 +76,11 @@ public:
         u.pitch_rad=in.pitch_rad;u.mass_prior_kg=in.mass_prior_kg; // NaN means unknown in the contract
         u.actuation_valid=in.actuation_valid;u.throttle_applied=in.throttle_applied;u.brake_applied=in.brake_applied;u.retarder_applied=in.retarder_applied;
         u.accel_max_mps2=in.accel_max_mps2;u.set_speed_down_mps2=in.set_speed_down_mps2;
-        u.accel_request=std::isfinite(in.accel_request_mps2);u.accel_request_mps2=in.accel_request_mps2;
+        // ACC가 정지한 선행차나 정지선 때문에 HOLD에 들어가도 배분기는 속도 0.1 m/s 이상에서
+        // 외부 요청을 그대로 쓴다. 출발 조건이 성립하기 전에는 미세 감속으로 정지 제동을 풀지 않는다.
+        const bool keep_hold=output_.mode==Hold && !in.resume && u.lead_valid && u.lead_speed_mps<=0 && in.accel_request_mps2<=0;
+        u.accel_request=std::isfinite(in.accel_request_mps2) && !keep_hold;
+        u.accel_request_mps2=in.accel_request_mps2;
         controller_->setExternalInputs(&u);controller_->step();
         const auto& y=controller_->getExternalOutputs();
         output_=checked({y.throttle,y.brake,y.retarder_step,y.engine_brake,y.a_des_mps2,y.mode,y.mass_est_kg,y.mass_sigma_kg,y.mass_valid,y.brake_scale},output_);

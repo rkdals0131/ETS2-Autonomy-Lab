@@ -147,7 +147,7 @@ foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress Cit
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
              CityAiKeepsOffNoVehicleRoads CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow CityTrajFollowStandAndStart
-             CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSearchStop
+             CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSignalHold CityDirectSearchStop
              CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
@@ -208,6 +208,7 @@ set_property(TEST CityZoneHold APPEND PROPERTY LABELS "우회 대기 중 정상 
 set_property(TEST CityIdleCreep APPEND PROPERTY LABELS "5단 공회전 전진과 정지 차량 보호 제동" "구성요소 시험" REQ-ETS-FOLLOW)
 set_property(TEST CityPolicyClock APPEND PROPERTY LABELS "가상 응답 나이와 장면 교체 및 만료" "단위 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityRigResponse APPEND PROPERTY LABELS "명령 지연과 태그축 상태에 따른 회전" "단위 시험")
+set_property(TEST CityDirectSignalHold APPEND PROPERTY LABELS "신호 대기 중 직접 제어가 HOLD 제동을 풀지 않고 신호 해제 뒤 출발" "통합 시험" REQ-ETS-STOP)
 set_property(TEST CityDirectSearchStop APPEND PROPERTY LABELS "차로 탐색 중 전 후보 탈락 응답으로 정지" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityDirectStoppedCar APPEND PROPERTY LABELS "사용 차로 이탈 후 실제 진행 방향의 정차 차량 제동" "통합 시험" REQ-ETS-FOLLOW)
 set_property(TEST CityTrajKeepsTheTargetLane APPEND PROPERTY LABELS "차로 변경 중 목표 차로 유지" "통합 시험" REQ-ETS-TRAJECTORY)

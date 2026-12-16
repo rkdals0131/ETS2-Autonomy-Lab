@@ -1622,6 +1622,47 @@ struct TwoLanes : control::DriveMap {
     }
 };
 
+// 에르푸르트의 신호 대기. ACC가 이미 HOLD에 들어간 0.13 m/s에서 미세 감속 요청으로
+// 제동이 풀리거나 정지 후 정책의 양의 요청만으로 출발하면 안 된다. 신호 해제 뒤에는 출발한다.
+void CityDirectSignalHold() {
+    TwoLanes map;
+    control::DriveCore core;
+    core.lane=map.load(0);
+    mppi::State policy;
+    std::vector<TrafficObject> actors;
+    bool launched=false;
+    for(int k=0;k<160;++k) {
+        const bool red=k<100;
+        control::DriveInput in(policy,actors);
+        in.t=in.signal_t=k*.02;
+        in.now=control::DriveInput::Clock::time_point(std::chrono::milliseconds(k*20));
+        in.map=&map;in.direct=in.pilot_mode=true;in.speed_limit=14;in.parking_brake=false;
+        in.speed=k<20?.31:k<40?.13:0.;
+        in.ego_x=std::min(k,40)*.004;in.ego_z=-.012*in.ego_x;
+        in.trailer=true;in.mass_prior_kg=20300;in.gear_known=true;in.gear=5;in.engine_rpm=550;
+        in.lever=in.wanted_signal=0;
+        if(k%5==0) {
+            StopPointState::Stop stop;
+            if(red) {stop.path_id=7;stop.reason=stop_reason::traffic_light;stop.s=50+4.658+2.6;}
+            core.stop_points.receive(stop,in.t);
+            const double a=k<40?-.055:.75;
+            json reply={{"branch","v3-raw"},{"choice",8},{"lever",0},{"traj",{{0,0,0,0,.13},{8,2,0,0,0}}},
+                        {"controls",{{"dt",.1},{"steer",{0.,0.}},{"accel",{a}}}}};
+            mppi::receive_policy(policy,reply,{in.ego_x,0.,0.},int64_t(k)*20000000);
+        }
+        city::PlantCommand cmd;
+        const auto out=city::drive_tick(core,in,cmd);
+        CHECK(out.release.empty());
+        if(k==32 || k==80) {
+            CHECK(out.why==mppi::Why::Drives && out.acc.mode==AccMpc::Hold);
+            CHECK(out.lead.id==stop_point_lead_id && !out.resume);
+            CHECK(cmd.pedals.brake>=.2 && cmd.pedals.throttle==0);
+        }
+        if(!red && out.why==mppi::Why::Drives && cmd.pedals.throttle>0 && cmd.pedals.brake==0) launched=true;
+    }
+    CHECK(launched);
+}
+
 struct DriveTrace {
     mppi::Why why;
     uint8_t mode;
@@ -2388,7 +2429,7 @@ int main(int argc,char** argv) {
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
         {"CityRouteProgress",CityRouteProgress},{"CityRouteExit",CityRouteExit},
         {"CityGraphOffset",CityGraphOffset},{"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
-        {"CityDirectSearchStop",CityDirectSearchStop},
+        {"CityDirectSignalHold",CityDirectSignalHold},{"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
