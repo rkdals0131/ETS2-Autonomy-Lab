@@ -345,12 +345,21 @@ End DriveSession::session(double set_speed) {
                 if(!target) return LaneChangeRequest::Target{};
                 to=LateralController::update(*target,x,y,frame.ego_yaw,frame.vehicle->speed_mps,axles.wheelbase(),lateral_settings(*settings));
                 target_rear_x=axles.rear_x;
-                const auto plan=plan_lane_change(*lane,*target,to.s,to.offset,to.heading_error,frame.vehicle->speed_mps,
+                const auto& answer=mppi_state.answer;
+                const double age=answer?double(steady_ns()-answer->stamp_ns)/1e9:INFINITY;
+                const bool entered=turn_signals.by==2 && mppi_driving && !driver_steering && answer && answer->mode=="drive" &&
+                    answer->lever==side && wanted_signal==side && !mppi_state.invalid && mppi_state.child_alive &&
+                    (answer->branch=="v3-hybrid" || answer->branch=="v3-raw") &&
+                    age>=0 && age<=mppi_settings.max_age_s &&
+                    entered_adjacent(*lane,*target,x,y,to.s,side);
+                // Once inside, V3 supplies the entry heading. A second lateral
+                // launch from that heading would overshoot the target centre.
+                const auto plan=plan_lane_change(*lane,*target,to.s,to.offset,entered?0.:to.heading_error,frame.vehicle->speed_mps,
                                                  settings->lane_change_lateral_acceleration_mps2,settings->lane_change_min_s,side);
                 planned=plan.merge;planned_along=plan.along;planned_short=plan.shortened;
                 // How long the target lane stays beside at this speed: a short room makes a gap.
                 const double room_s=lane_room(*lane,*target,to.s,side,600)/std::max(1.0,frame.vehicle->speed_mps);
-                return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s,to.heading_error,lane_change_max_heading};
+                return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s,to.heading_error,lane_change_max_heading,entered};
             },
             [&] {
                 return lane_gap(frame.actors,*target,to.s,frame.front_axle+settings->front_overhang_m-target_rear_x,(now-frame.trailer_time<=200ms?lane_gap_rear_trailer_m+frame.trailer_extension_m:lane_gap_rear_cab_m),
@@ -369,7 +378,7 @@ End DriveSession::session(double set_speed) {
         // of the merge's, as sim_city's trajectory policy, so LCC keeps the lane (and a lane change's target) while MPPI
         // steers. A truck off the lane in use sideways keeps that lane, so MPPI's lane branch leads back to it: a lane
         // change under way has its target as the lane in use from its start, and a lane MPPI moved into on its own was
-        // never permitted (the request waits or was withdrawn). It takes the lane it is in only while the driver steers
+        // never confirmed above (the request waits or was withdrawn). Re-find only while the driver steers
         // or where the lane in use ends under the truck (lane_ends_under).
         int mppi_refound=0;
         const bool mppi_ref_on=mppi_driving && lane && mppi_state.answer && mppi_state.answer->path.size()>=2;
@@ -499,7 +508,7 @@ End DriveSession::session(double set_speed) {
         const auto previous_lcc=lcc_step.previous;
         if(lcc_step.merge_reset) merge.reset();
         else if(lcc_step.merge_start) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.vehicle->speed_mps);
-        if(merge && merge->done(goal.s)) merge.reset();
+        if(merge && (merge->done(goal.s) || (lane_change.confirmed_entry && mppi_ref_on && fit.settled))) merge.reset();
         const auto change_ended=lane_change.finish(merge.has_value(),lcc_state==Lcc::Active);
         if(change_ended.side) std::cout<<"Lane change to the "<<(change_ended.side<0?"left":"right")<<(change_ended.interrupted?" interrupted":" done")<<std::endl;
         was_on_lane=lane && fit.on_lane;was_kept=lane && lcc_state==Lcc::Active;
@@ -915,6 +924,11 @@ End DriveSession::session(double set_speed) {
             // MPPI's request goes to the allocator; one to move out of HOLD also resumes the ACC.
             if(mppi_now) {
                 in.accel_request_mps2=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
+                if(dbg.vehicle_id) {
+                    const auto guarded=acc_leads::protect_stopped_vehicle(in.accel_request_mps2,dbg.vehicle_gap,dbg.vehicle_speed,in.ego_speed_mps);
+                    if(guarded<in.accel_request_mps2) dbg.mppi["vehicle_brake"]=guarded;
+                    in.accel_request_mps2=guarded;
+                }
                 const bool kept_standing=arrival_standing && in.accel_request_mps2>0;
                 if(kept_standing!=mppi_arrival_hold) {
                     if(kept_standing) std::cout<<"MPPI asks "<<in.accel_request_mps2<<" m/s^2 at the arrival; the truck stands until it is done"<<std::endl;

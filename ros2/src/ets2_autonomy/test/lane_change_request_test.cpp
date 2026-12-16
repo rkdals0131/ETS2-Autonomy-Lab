@@ -45,6 +45,26 @@ struct After {
 const auto t0=Clock::time_point{}+1h;
 } // namespace
 
+/// V3가 실제로 옆 차로에 들어간 경우만 3초 전 전환하며 소등 후 재요청하지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(LaneChangeRequest,V3Crossing) {
+    LanePath from({{0,0},{100,0}},3.5),left({{0,3.5},{100,3.5}},3.5);
+    EXPECT_FALSE(entered_adjacent(from,left,10,1.,10,-1));
+    EXPECT_FALSE(entered_adjacent(from,left,10,2.,10,1));
+    After a;Frame f;f.own=true;
+    a.frame(f,t0,true,true,true,40);
+    f.signal=-1;a.frame(f,t0+100ms,true,true,true,40);
+    EXPECT_EQ(a.change.changing,0);
+    f.target.offset=-1.5;f.target.entered=entered_adjacent(from,left,10,2.,10,-1);
+    a.frame(f,t0+2s,true,true,true,40);
+    EXPECT_EQ(a.change.changing,-1);
+    EXPECT_TRUE(a.change.confirmed_entry);
+    a.finish(false,true);f.signal=0;
+    EXPECT_FALSE(a.change.confirmed_entry);
+    a.frame(f,t0+3s,true,true,true,40);
+    EXPECT_EQ(a.change.changing,0);EXPECT_EQ(a.change.request,0);
+}
+
 /// @brief 활성화 전 운전자가 켠 신호를 준비 완료 후 한 번만 처리
 TEST(LaneChangeRequest,DriverSignalOnBeforeEngagingStartsOnceReady) {
     After a;Frame f;f.signal=-1;

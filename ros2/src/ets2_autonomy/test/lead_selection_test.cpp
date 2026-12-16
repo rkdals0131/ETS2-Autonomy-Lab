@@ -2,6 +2,8 @@
 // The ACC lead from the traffic (control/lead_selection.hpp): hand-made scenes.
 #include "control/lead_selection.hpp"
 #include "control/lead_tracker.hpp"
+#include "control/acc_mpc.hpp"
+#include "control/acc_leads.hpp"
 #include <gtest/gtest.h>
 #include <limits>
 #include <numbers>
@@ -21,6 +23,36 @@ LeadView on_lane(LanePath& lane,double x,double y,double yaw=0) {
     return {&lane,true,lane.offset(x,y,p.s),x,y,yaw,0,0};
 }
 } // namespace
+
+/// 경로 7을 유지한 채 경로 6으로 넘어간 트럭 앞의 정차 승용차를 옆 차로 긴 차량이 가리지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
+TEST(LeadSelection,StoppedCarInOccupiedLane) {
+    auto lane=straight(-4.5,4.5);lane.path_id=7;
+    const auto view=on_lane(lane,0,0);
+    for(const auto [x,side,speed]:{std::array{28.7,21.3,8.77},std::array{12.77,9.,1.48},
+                                   std::array{9.8,6.1,1.48},std::array{6.8,3.2,1.48}}) {
+        const auto lead=select_lead({{6,x,-.2,0,0,4.27,1.78},{7,side,-4.6,0,3.2,12.1,2.7}},
+                                    view,mpc(speed,4.658),{15.14});
+        EXPECT_EQ(lead.id,6u);
+        EXPECT_NEAR(lead.gap,x-4.658-4.27/2,.01);
+    }
+}
+
+/// 5단 공회전으로 전진할 때 약한 외부 감속 요청이 정차차 앞의 제동을 풀지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-resume)
+TEST(LeadSelection,BrakeForStoppedCarAtIdle) {
+    AccMpc acc;AccMpc::Input in;
+    in.enable=true;in.set_speed_mps=15.14;in.ego_speed_mps=5.3/3.6;in.gear=5;in.engine_rpm=550;
+    in.lead_valid=true;in.lead_gap_m=9.8-4.658-4.27/2;
+    in.accel_request_mps2=acc_leads::protect_stopped_vehicle(-.06,in.lead_gap_m,0,in.ego_speed_mps);
+    EXPECT_LE(in.accel_request_mps2,-1.25);
+    EXPECT_EQ(acc_leads::protect_stopped_vehicle(-4,3,0,1.48),-4);
+    EXPECT_EQ(acc_leads::protect_stopped_vehicle(.5,10,0,1.48),.5);
+    EXPECT_EQ(acc_leads::protect_stopped_vehicle(.5,3,3,1.48),.5);
+    for(int i=0;i<5;++i) acc.update(in,i*.05);
+    EXPECT_GT(acc.output().brake,0);
+    EXPECT_EQ(acc.output().throttle,0);
+}
 
 /// @brief 같은 차로에서 가장 가까운 앞차의 후미를 기준으로 거리 계산
 TEST(LeadSelection,LeadInTheLaneAndTheNearestWins) {

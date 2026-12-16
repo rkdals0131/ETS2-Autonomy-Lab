@@ -54,9 +54,12 @@ struct LeadSelection {
 // a vehicle replaces it only with a smaller gap.
 inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const LeadView& view,const LeadFollowing& follow,LeadSelection from) {
     auto out=from;
+    // A retained path can be a whole lane away. Its traffic must not mask the
+    // vehicle in the truck's swept width while the lane reference catches up.
+    const bool displaced=follow.mpc && view.along_lane && std::abs(view.lane_offset)>view.lane->width/2;
     for(const auto& actor:actors) {
         double ahead,lateral,heading;
-        if(view.along_lane) {
+        if(view.along_lane && !displaced) {
             const auto& lane=*view.lane;
             const auto p=lane.project(actor.x,actor.y,lane.progress);
             const auto a=lane.points[p.segment],b=lane.points[p.segment+1];
@@ -71,7 +74,7 @@ inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const 
             ahead=dx*std::cos(view.yaw)+dy*std::sin(view.yaw);
             lateral=std::abs(-dx*std::sin(view.yaw)+dy*std::cos(view.yaw));heading=view.yaw;
         }
-        const auto lane_width=view.lane?view.lane->width:3.5;
+        const auto lane_width=displaced?2.55:view.lane?view.lane->width:3.5;
         if(ahead<=0 || lateral>(lane_width+actor.width)/2 || std::cos(actor.yaw-heading)<=0 || other_level(actor,view.z,view.grade,ahead)) continue;
         const auto gap=ahead-actor.length/2;
         if(!follow.mpc) {

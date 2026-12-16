@@ -86,6 +86,15 @@ inline double stopped_lead_range(double v,uint8_t mode,double th,bool followed=f
     return follow_range(v,0,th)+(following?release_margin_m:0);
 }
 // A lead (gap, speed) goes to the ACC: moving, or stopped within stopped_lead_range.
+// The external request bypasses the MPC's desired deceleration. Inside the
+// stopping envelope a coasting request must not let the gearbox creep into a car.
+inline double protect_stopped_vehicle(double request,double gap,double lead_speed,double ego_speed) {
+    const double closing=std::max(0.,ego_speed-std::max(0.,lead_speed));
+    if(lead_speed<lead_stopped_mps && gap<=acc_standstill_gap_m+closing*closing/(2*approach_mps2))
+        return std::min(request,-approach_mps2);
+    return request;
+}
+
 inline bool lead_given(double gap,double lead_speed,double v,uint8_t mode,double th,bool followed=false) {
     if(!std::isfinite(gap)) return false;
     return !(lead_speed<lead_stopped_mps) || gap<=stopped_lead_range(v,mode,th,followed);

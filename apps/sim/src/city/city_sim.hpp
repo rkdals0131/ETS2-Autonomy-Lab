@@ -369,7 +369,7 @@ private:
     void write_log();
     void sample_scene();
     void write_samples_meta() const;
-    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;DirectControl direct_;bool stack_turn_=false;std::optional<int> policy_lever_;
+    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;DirectControl direct_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;
     // The ACC's mode of the last frame was EMERGENCY: its brake drives, not the policy's request (drive_speed's MPPI gate).
     bool acc_emergency_=false;
     bool direct_now() const {return policy_ && !stack_turn_ && direct_.ready() && !acc_emergency_;}

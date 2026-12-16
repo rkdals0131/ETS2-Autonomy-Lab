@@ -249,10 +249,18 @@ inline PlannedLaneChange plan_lane_change(const LanePath& followed,const LanePat
     return out;
 }
 
+// Confirm a crossing already made under V3 control. A signal alone never
+// shortens the three-second notice for initiating a manoeuvre.
+inline bool entered_adjacent(const LanePath& from,const LanePath& to,double x,double y,double s,int side) {
+    return -side*from.project(x,y,from.progress).offset>=from.width/2 &&
+           to.project(x,y,s).d<to.width/2 && lane_beside(from,to,s,10,side)==LaneAlong::Beside;
+}
+
 struct LaneChangeRequest {
     using Clock=std::chrono::steady_clock;
     int request=0;          // the side requested and waiting this frame, 0 none
     int changing=0;         // the side of the change under way, 0 none
+    bool confirmed_entry=false; // V3 was already inside the target when the change started
     std::string waiting;    // why the request waits ("" not waiting or not checked yet)
     uint64_t blocker=0;     // the vehicle in the gap while it waits for one
     int interrupted=0;      // the side of the last change if it was interrupted, 0 none; kept until the next change starts
@@ -269,7 +277,7 @@ struct LaneChangeRequest {
     // the speed), s; infinite: no limit known (no gap making).
     // heading_error: the truck's heading against the target lane (rad); max_heading: the most a change starts with
     // (lane_change_max_heading; infinite: not checked).
-    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;double heading_error=0,max_heading=INFINITY;};
+    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;double heading_error=0,max_heading=INFINITY;bool entered=false;};
     struct Events {
         bool withdrawn=false;     // the lever went off while a request waited
         std::string withdrawn_waiting;   // withdrawn: what it waited for (empty: nothing yet)
@@ -301,15 +309,17 @@ struct LaneChangeRequest {
             const Target target=read_target(request);
             // The target lane gone while the request made a gap: say so.
             const auto lane_wait=[&](const std::string& problem) {wait(made_gap_?problem+"; no gap came in time":problem);};
+            const bool crossed=own_signal && target.entered && std::abs(target.offset)<target.width/2;
             if(!target.exists) lane_wait("no lane on that side");
-            else if(!(target.offset*request>lane_change_band_near*target.width && target.offset*request<lane_change_band_far*target.width)) lane_wait("that lane is not beside the truck");
+            else if(!crossed && !(target.offset*request>lane_change_band_near*target.width && target.offset*request<lane_change_band_far*target.width)) lane_wait("that lane is not beside the truck");
             else if(std::abs(target.heading_error)>target.max_heading) lane_wait("that lane points away from the truck's way");
             else if(!lane_along_ok(target.along)) lane_wait(lane_along_text(target.along));
-            else if(own_signal && now-since_<3s) wait("turn signal on for 3 s");
+            else if(own_signal && !crossed && now-since_<3s) wait("turn signal on for 3 s");
             else if(const auto g=gap();!g.free()) {
                 blocking=g;making_gap=own_signal && target.room_s<gap_room_s && g.kind!=LaneGap::Behind;made_gap_=made_gap_ || making_gap;
                 wait(lane_gap_text(g)+(making_gap?"; slowing to go behind it":""),g.id);
             } else {
+                confirmed_entry=crossed;
                 changing=request;used_=request;request=0;waiting.clear();blocker=0;interrupted=0;made_gap_=false;
                 e.start=true;
             }
@@ -330,7 +340,7 @@ struct LaneChangeRequest {
     Ended finish(bool merging,bool steering) {
         if(!changing || (merging && steering)) return {};
         const Ended ended{changing,!steering};
-        changing=0;interrupted=ended.interrupted?ended.side:0;
+        confirmed_entry=false;changing=0;interrupted=ended.interrupted?ended.side:0;
         return ended;
     }
 private:

@@ -306,7 +306,7 @@ void CitySim::reset() {
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
     road_grade_.reset();
-    policy_.reset();traj_=TrajFollow{};direct_.clear();stack_turn_=false;policy_lever_.reset();acc_emergency_=false;
+    policy_.reset();traj_=TrajFollow{};direct_.clear();stack_turn_=v3_=false;policy_lever_.reset();acc_emergency_=false;
     if(!cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
         if(cfg_.out_dir.empty()) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
@@ -562,11 +562,12 @@ void CitySim::lateral_frame() {
             target=P.files->read(side);
             if(!target) return LaneChangeRequest::Target{};
             to=LateralController::update(*target,x_,y_,yaw_,v_,control_wheelbase,settings);
-            const auto plan=plan_lane_change(*P.lane,*target,to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s,side);
+            const bool entered=P.turn_signals.by==2 && v3_ && policy_lever_==side && wanted==side && entered_adjacent(*P.lane,*target,x_,y_,to.s,side);
+            const auto plan=plan_lane_change(*P.lane,*target,to.s,to.offset,entered?0.:to.heading_error,v_,lane_change_accel,lane_change_min_s,side);
             planned=plan.merge;
             // As drive_speed: how long the target lane stays beside at this speed (a short room makes a gap).
             return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_),
-                                             to.heading_error,lane_change_max_heading};
+                                             to.heading_error,lane_change_max_heading,entered};
         },
         [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
     if(log_ && change.wait_changed)
@@ -693,7 +694,7 @@ void CitySim::lateral_frame() {
     const auto step=P.lcc.update(true,bool(P.lane),true,false,P.fit,P.lane_replaced);
     if(step.merge_reset) P.merge.reset();
     else if(step.merge_start) P.merge=LaneMerge::start(P.goal.s,P.goal.offset,P.goal.heading_error,v_);
-    if(P.merge && P.merge->done(P.goal.s)) P.merge.reset();
+    if(P.merge && (P.merge->done(P.goal.s) || (P.lane_change.confirmed_entry && traj && P.fit.settled))) P.merge.reset();
     if(const auto ended=P.lane_change.finish(P.merge.has_value(),P.lcc.state==Lcc::Active);ended.side) {
         ++(ended.interrupted?metrics_.lateral.changes_interrupted:metrics_.lateral.changes_done);
         if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event",ended.interrupted?"lane change interrupted":"lane change done"},{"side",ended.side}}.dump()<<"\n";
@@ -1587,6 +1588,8 @@ void CitySim::control() {
     // An external trajectory: the chain above runs on the truck's state but the trajectory makes the request.
     if(policy_ && traj_.ready() && !acc_emergency_) target=traj_.accel(t_,x_,y_,v_,P.style.accel_mps2);
     if(direct_now()) target=direct_accel(direct_.at(t_),traj_.gains.brake_max,P.style.accel_mps2);
+    if(policy_ && traj_.ready() && found.vehicle_id)
+        target=acc_leads::protect_stopped_vehicle(target,found.vehicle_gap,found.vehicle_speed,v_);
     acc_emergency_=out.mode==AccMpc::Emergency;
     a_+=(target-a_)*control_dt/.4;
     v_=std::max(0.0,v_+a_*control_dt);
@@ -2389,6 +2392,8 @@ void CitySim::ask_policy(nlohmann::json& scene) {
         stream<<snapshot.dump()<<'\n';
     }
     stack_turn_=a.value("stack",false);
+    const auto branch=a.value("branch","");
+    v3_=branch=="v3-hybrid" || branch=="v3-raw";
     policy_lever_.reset();
     if(a.contains("lever"))
         policy_lever_=std::clamp(a.at("lever").get<int>(),-1,1);
