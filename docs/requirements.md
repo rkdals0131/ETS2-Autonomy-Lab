@@ -178,7 +178,7 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 [PlannerCore](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)는 [실게임](../ros2/src/ets2_autonomy/src/planner/adapter.hpp)과 [도시 SIL](../apps/sim/src/city/planner_adapter.hpp)에서 같은 관측과 시각에 같은 행동 트리, 정지점, 방향지시등과 [정책 장면](../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)을 산출한다. 차로와 경로를 구분하고 차량별로 정책 응답과 교통 이력을 유지한다. [도시 교통](../apps/sim/src/city/city_traffic.cpp)의 방향지시등은 좌회전 1, 우회전 2, 꺼짐 0으로 전달하며 [V3 관측](../apps/learn/traj/v3_obs.py)은 이를 미관측 128과 구분한다.
 
-[차량별 경로 추적](../ros2/src/ets2_autonomy/src/planning/planner_core.hpp)은 입체 교차점에서 경로 순서를 유지한다. [목적지 정지점](../ros2/src/ets2_autonomy/src/planning/destination_stop.cpp)과 정책은 같은 잔여 거리를 사용한다. 차로 변경 없이 도달할 수 있는 다음 출구를 구간별로 표시하고, 필요한 출구를 놓친 차로에는 그 너머의 목적지 정지선을 두지 않는다. 도시 SIL에서 차량이 실제로 위치한 교통 차로를 확인할 때 제어 차로와의 거리를 도로 이탈로 세지 않는다.
+[차량별 경로 추적](../ros2/src/ets2_autonomy/src/planning/planner_core.hpp)은 입체 교차점에서 경로 순서를 유지한다. [목적지 정지점](../ros2/src/ets2_autonomy/src/planning/destination_stop.cpp)과 정책은 같은 잔여 거리를 사용한다. 차로 변경 없이 도달할 수 있는 다음 출구를 구간별로 표시하고, 필요한 출구를 놓친 차로에는 그 너머의 목적지 정지선을 두지 않는다. 도시 SIL에서 차량이 실제로 위치한 [교통 차로](../apps/sim/src/city/graph.hpp)를 확인할 때 제어 차로와의 거리를 도로 이탈로 세지 않는다. 차로가 어긋나 이어지는 지점에서는 [지도 규격](game/37_lane_graph_file.md)에 따라 [진입로별 중심선](../apps/sim/src/city/graph.cpp)을 사용한다.
 
 도시 SIL에서 [전진 플랜트](../apps/sim/src/longitudinal.hpp)는 제어기의 페달과 보조제동 출력을 사용한다. [가상 정책 시계](../apps/sim/src/city/policy_clock.hpp)는 진행 중인 응답을 완료 시각 이후에만 전달하고 대기 장면은 최신 하나만 유지한다. 10 Hz 장면, 50 Hz 제어, 처리 시간 48 ms가 일정하면 연속 구간에서 응답 나이는 60, 80, 100, 120, 140 ms 순으로 반복한다. 기본 허용 나이 300 ms를 넘긴 응답은 직접 제어에 사용하지 않는다.
 

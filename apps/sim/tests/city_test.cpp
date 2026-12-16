@@ -603,6 +603,35 @@ city::CityConfig ego_config(const std::filesystem::path& dir,const std::string& 
     return cfg;
 }
 
+// 4.5 m 어긋난 두 진입 차로가 같은 요금소 곡선으로 합류한다. 두 번째 곡선에서도
+// 지도 공급기가 연결한 중심선을 따라야 하고, 실제 도로 바깥을 차로로 인정해선 안 된다.
+void CityGraphOffset() {
+    auto data=json::parse(crossing());
+    auto& lanes=data["lanes"];
+    lanes=json::array({
+        lane("a","road","a",0,true,line(-300,4.5,0,4.5),{"j0"},{}),
+        lane("b","road","a",1,true,line(-300,0,0,0),{"j0"},{}),
+        lane("j0","junction",prefab,0,true,line(0,0,10,0),{"j1"},{"a","b"}),
+        lane("j1","junction",prefab,1,true,line(10,0,130,0),{},{"j0"})});
+    lanes[0]["next_offset_m"]={4.5};
+    data["entries"]={"a","b"};data["exits"]={"j1"};
+    auto cfg=ego_config(folder("offset"),data.dump(),json::array());
+    cfg.start_y=4.5;cfg.start_speed_kmh=0;cfg.direct_control=true;
+    city::CitySim sim(cfg);
+    sim.reset();
+    const auto& g=sim.graph();
+    // 첫 곡선 길이는 10 m, 연결 길이는 112.5 m다. 전체 길이의 1/4에서 잔여 간격은 3.797 m.
+    sim.place(28.125-4.658,3.797,0);
+    sim.step();
+    CHECK(sim.ego_lane()==g.find("j1"));
+    CHECK_NEAR(g.nearest_edge(28.125,3.797,8),-2.25,.01);
+    CHECK_NEAR(g.nearest_edge(28.125,0,8),-2.25,.01);
+    sim.place(121-4.658,4.5,0);
+    sim.step();
+    CHECK(sim.ego_lane()<0);
+    CHECK_NEAR(g.nearest_edge(121,4.5,8),2.25,.01);
+}
+
 // A continuous run used to stop updating its road after 1,418.5 s. Hold at
 // red so this test can run the same clock without a long map or a provider.
 void CityLongDriveUpdates() {
@@ -2358,7 +2387,7 @@ int main(int argc,char** argv) {
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
         {"CityRouteProgress",CityRouteProgress},{"CityRouteExit",CityRouteExit},
-        {"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
+        {"CityGraphOffset",CityGraphOffset},{"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},

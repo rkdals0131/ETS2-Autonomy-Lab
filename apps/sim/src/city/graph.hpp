@@ -40,6 +40,9 @@ struct Lane {
     std::vector<LanePoint> points;   // s: 2D arc length
     double length=0;            // 2D
     std::vector<int> next,prev;
+    // 어긋난 진입로에서 시작하는 중심선. 같은 s에서 원래 차로의 신호와 교통 정보를 사용한다.
+    struct Entry {int from;double start,span;std::vector<LanePoint> points;};
+    std::vector<Entry> entries;
     int left=-1,right=-1;
     std::vector<Semaphore> semaphores;
     // A building that stops only the player's truck crosses the lane (C1 player_blocked, docs/37,
@@ -100,10 +103,10 @@ public:
     int completed_curves=0;   // junction lanes complete_prefabs added
 
     int find(const std::string& id) const {auto it=index_.find(id);return it==index_.end()?-1:it->second;}
-    Pose at(int lane,double s) const;           // beyond either end: along the end segment
-    double heading(int lane,double s) const;
-    // The lane's projection of (x, y): s, distance and its heading there.
-    struct Hit {int lane=-1;double s=0,d=1e9,heading=0;};
+    Pose at(int lane,double s,int entry=-1) const;           // beyond either end: along the end segment
+    double heading(int lane,double s,int entry=-1) const;
+    // entry가 음수면 원래 중심선, 그 외에는 해당 진입로에서 이어진 중심선의 위치와 방향이다.
+    struct Hit {int lane=-1;double s=0,d=1e9,heading=0;int entry=-1;};
     Hit project(int lane,double x,double y,double from=-1e9,double to=1e9) const;
     // Lanes with a point within radius of (x, y) (grid lookup), projected.
     std::vector<Hit> near(double x,double y,double radius) const;
@@ -117,6 +120,7 @@ private:
     static constexpr double cell_=32;
     void finish(const std::string& dump_text);
     void complete_from_dump(const std::string& dump_text);
+    void add_entry(int from,int to);
     void build_grid();
     void build_conflicts_from_dump(const std::string& dump_text);
     void build_conflicts_geometric(uint64_t prefab,const std::vector<int>& lanes_of_prefab);

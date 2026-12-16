@@ -108,6 +108,17 @@ Graph Graph::from_json(const std::string& text,const std::string& dump_text,bool
     g.exits=ids(data.value("exits",nlohmann::json::array()));
     if(complete_prefabs && !dump_text.empty()) g.complete_from_dump(dump_text);
     g.finish(dump_text);
+    for(size_t i=0;i<lanes.size();++i) {
+        const auto& l=lanes[i];
+        if(!l.contains("next_offset_m")) continue;
+        const auto& offsets=l.at("next_offset_m");
+        const auto& next=l.at("next");
+        for(size_t j=0;j<std::min(offsets.size(),next.size());++j) {
+            const int n=g.find(next.at(j).get<std::string>());
+            if(n>=0 && offsets.at(j).get<double>()>0) g.add_entry(int(i),n);
+        }
+    }
+    g.build_grid();
     return g;
 }
 
@@ -181,7 +192,6 @@ void Graph::complete_from_dump(const std::string& dump_text) {
 }
 
 void Graph::finish(const std::string& dump_text) {
-    build_grid();
     conflicts_of.assign(lanes.size(),{});
     if(!dump_text.empty()) build_conflicts_from_dump(dump_text);
     for(auto& lane:lanes) std::stable_sort(lane.records.begin(),lane.records.end(),[](const Lane::Record& a,const Lane::Record& b) {return a.s<b.s;});
@@ -195,23 +205,80 @@ void Graph::finish(const std::string& dump_text) {
     build_signals();
 }
 
+// C1의 next_offset_m이 표시한 이음만 복원한다. 하나의 교차로가 여러 곡선으로
+// 나뉘어도 지도 공급기의 Lane.Blend처럼 이음 전체에 한 번만 완만하게 보간한다.
+// 합류하는 다른 진입로도 같은 차로를 쓰므로 원래 좌표와 차로 거리 s는 보존한다.
+void Graph::add_entry(int from,int to) {
+    const auto& a=lanes[from].points.back();
+    const auto& b=lanes[to].points.front();
+    const double dx=a.x-b.x,dy=a.y-b.y,dz=a.z-b.z;
+    const double reach=std::clamp(25*std::hypot(dx,dy,dz),15.,150.);
+    std::vector<int> path;
+    std::vector<std::vector<double>> stations;
+    const auto extend=[&](auto&& next,int index,double length)->void {
+        path.push_back(index);
+        const auto& lane=lanes[index];
+        auto& s=stations.emplace_back();
+        for(const auto& point:lane.points) {
+            if(!s.empty()) {
+                const auto& prev=lane.points[s.size()-1];
+                length+=std::hypot(point.x-prev.x,point.y-prev.y,point.z-prev.z);
+            }
+            s.push_back(length);
+        }
+        bool extended=false;
+        if(lane.junction && length<reach) {
+            for(int i:lane.next) {
+                if(lanes[i].item!=lane.item || std::find(path.begin(),path.end(),i)!=path.end()) continue;
+                next(next,i,length);
+                extended=true;
+            }
+        }
+        if(!extended) {
+            const double span=std::min(length,reach);
+            for(size_t i=0;i<path.size();++i) {
+                const auto& arc=stations[i];
+                const double at=arc.front();
+                auto& target=lanes[path[i]];
+                auto& entries=target.entries;
+                const bool present=std::any_of(entries.begin(),entries.end(),[&](const auto& e) {
+                    return e.from==from && e.start==at && e.span==span;
+                });
+                if(!present && span>0) {
+                    auto& link=entries.emplace_back(Lane::Entry{from,at,span,target.points});
+                    for(size_t k=0;k<arc.size() && arc[k]<span;++k) {
+                        auto& p=link.points[k];
+                        const double u=arc[k]/span,w=1-u*u*(3-2*u);
+                        p.x+=dx*w;p.y+=dy*w;p.z+=dz*w;
+                    }
+                }
+            }
+        }
+        stations.pop_back();path.pop_back();
+    };
+    extend(extend,to,0.);
+}
+
 void Graph::build_grid() {
     grid_.clear();
     for(int i=0;i<int(lanes.size());++i) {
         std::set<int64_t> cells;
-        const auto& pts=lanes[size_t(i)].points;
-        for(size_t k=0;k<pts.size();++k) {
-            // Points are at most 5 m apart: the cells of the points and of the segment midpoints.
+        const auto index=[&](const std::vector<LanePoint>& pts) {
             const auto add=[&](double x,double y) {cells.insert(cell_key(int64_t(std::floor(x/cell_)),int64_t(std::floor(y/cell_))));};
-            add(pts[k].x,pts[k].y);
-            if(k+1<pts.size()) add((pts[k].x+pts[k+1].x)/2,(pts[k].y+pts[k+1].y)/2);
-        }
+            for(size_t k=0;k<pts.size();++k) {
+                add(pts[k].x,pts[k].y);
+                if(k+1<pts.size()) add((pts[k].x+pts[k+1].x)/2,(pts[k].y+pts[k+1].y)/2);
+            }
+        };
+        index(lanes[i].points);
+        for(const auto& e:lanes[i].entries) index(e.points);
         for(const auto c:cells) grid_[c].push_back(i);
     }
 }
 
-Pose Graph::at(int lane,double s) const {
-    const auto& p=lanes[size_t(lane)].points;
+Pose Graph::at(int lane,double s,int entry) const {
+    const auto& l=lanes[size_t(lane)];
+    const auto& p=entry<0?l.points:l.entries[entry].points;
     if(s<=0) {const double h=std::atan2(p[1].y-p[0].y,p[1].x-p[0].x);return {p[0].x+s*std::cos(h),p[0].y+s*std::sin(h),p[0].z,h};}
     if(s>=p.back().s) {
         const auto& a=p[p.size()-2];const auto& b=p.back();const double h=std::atan2(b.y-a.y,b.x-a.x),e=s-b.s;
@@ -223,23 +290,27 @@ Pose Graph::at(int lane,double s) const {
     return {a.x+t*(b.x-a.x),a.y+t*(b.y-a.y),a.z+t*(b.z-a.z),std::atan2(b.y-a.y,b.x-a.x)};
 }
 
-double Graph::heading(int lane,double s) const {
+double Graph::heading(int lane,double s,int entry) const {
     // Over +-1.5 m (the points are float32 and 1.5 m apart on roads).
-    const auto a=at(lane,s-1.5),b=at(lane,s+1.5);
+    const auto a=at(lane,s-1.5,entry),b=at(lane,s+1.5,entry);
     return std::atan2(b.y-a.y,b.x-a.x);
 }
 
 Graph::Hit Graph::project(int lane,double x,double y,double from,double to) const {
-    const auto& p=lanes[size_t(lane)].points;
+    const auto& l=lanes[size_t(lane)];
     Hit best;best.lane=lane;
-    for(size_t i=0;i+1<p.size();++i) {
-        if(p[i+1].s<from || p[i].s>to) continue;
-        const auto& a=p[i];const auto& b=p[i+1];
-        const double dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;
-        const double t=l2>0?std::clamp(((x-a.x)*dx+(y-a.y)*dy)/l2,0.0,1.0):0;
-        const double d=std::hypot(x-a.x-t*dx,y-a.y-t*dy);
-        if(d<best.d) {best.d=d;best.s=a.s+t*(b.s-a.s);best.heading=std::atan2(dy,dx);}
-    }
+    const auto scan=[&](const std::vector<LanePoint>& p,int entry) {
+        for(size_t i=0;i+1<p.size();++i) {
+            if(p[i+1].s<from || p[i].s>to) continue;
+            const auto& a=p[i];const auto& b=p[i+1];
+            const double dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;
+            const double t=l2>0?std::clamp(((x-a.x)*dx+(y-a.y)*dy)/l2,0.0,1.0):0;
+            const double d=std::hypot(x-a.x-t*dx,y-a.y-t*dy);
+            if(d<best.d) {best.entry=entry;best.d=d;best.s=a.s+t*(b.s-a.s);best.heading=std::atan2(dy,dx);}
+        }
+    };
+    scan(l.points,-1);
+    for(int k=0;k<int(l.entries.size());++k) scan(l.entries[k].points,k);
     return best;
 }
 
@@ -276,16 +347,19 @@ double Graph::nearest_edge(double x,double y,double radius) const {
             // squared test keeps a relative margin far above the rounding of hypot and of the squares.
             const double bound=std::isnan(best)?radius:std::min(radius,best+half);
             const double bound2=bound*bound*(1+1e-9);
-            const auto& p=lanes[size_t(lane)].points;
             double d=1e9;
-            for(size_t k=0;k+1<p.size();++k) {
-                const auto& a=p[k];const auto& b=p[k+1];
-                const double dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;
-                const double t=l2>0?std::clamp(((x-a.x)*dx+(y-a.y)*dy)/l2,0.0,1.0):0;
-                const double ex=x-a.x-t*dx,ey=y-a.y-t*dy;
-                if(ex*ex+ey*ey>bound2) continue;
-                d=std::min(d,std::hypot(ex,ey));
-            }
+            const auto scan=[&](const std::vector<LanePoint>& p) {
+                for(size_t k=0;k+1<p.size();++k) {
+                    const auto& a=p[k];const auto& b=p[k+1];
+                    const double dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;
+                    const double t=l2>0?std::clamp(((x-a.x)*dx+(y-a.y)*dy)/l2,0.0,1.0):0;
+                    const double ex=x-a.x-t*dx,ey=y-a.y-t*dy;
+                    if(ex*ex+ey*ey>bound2) continue;
+                    d=std::min(d,std::hypot(ex,ey));
+                }
+            };
+            scan(lanes[lane].points);
+            for(const auto& entry:lanes[lane].entries) scan(entry.points);
             if(!(d<=radius)) continue;
             const double out=d-half;
             if(!(best<=out)) best=out;

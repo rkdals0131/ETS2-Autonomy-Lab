@@ -424,8 +424,8 @@ void CitySim::start_pose() {
         if(score<best_score) {best_score=score;best=h;}
     }
     if(best.lane<0) throw std::runtime_error("No lane at the start position");
-    const auto p=graph_.at(best.lane,best.s);
-    x_=p.x;y_=p.y;z_=p.z;yaw_=graph_.heading(best.lane,best.s);
+    const auto p=graph_.at(best.lane,best.s,best.entry);
+    x_=p.x;y_=p.y;z_=p.z;yaw_=graph_.heading(best.lane,best.s,best.entry);
     x_-=cfg_.start_offset_m*std::sin(yaw_);
     y_+=cfg_.start_offset_m*std::cos(yaw_);
     v_=cfg_.start_speed_kmh/3.6;a_=0;hitch_=0;
@@ -640,13 +640,17 @@ void CitySim::match_c1() {
     // in, or its end) from the path ahead.
     const auto score=[&](int c,double s0) {
         if(!lane) return 0.0;
-        double worst=0;
         const auto& L=graph_.lanes[size_t(c)];
-        for(const double d:{2.0,6.0}) {
-            const auto p=graph_.at(c,std::min(L.length,s0+d));
-            worst=std::max(worst,lane->project(p.x,p.y,std::max(0.0,from-5),from+80).d);
+        double best=INFINITY;
+        for(int entry=-1;entry<int(L.entries.size());++entry) {
+            double worst=0;
+            for(const double d:{2.0,6.0}) {
+                const auto p=graph_.at(c,std::min(L.length,s0+d),entry);
+                worst=std::max(worst,lane->project(p.x,p.y,std::max(0.0,from-5),from+80).d);
+            }
+            best=std::min(best,worst);
         }
-        return worst;
+        return best;
     };
     const auto best_next=[&](int c,double& best_score) {
         int best=-1;best_score=1e9;
@@ -658,11 +662,12 @@ void CitySim::match_c1() {
         return best;
     };
     bool found=false;
+    int entry=-1;
     if(c1_lane_>=0) {
         for(int k=0;k<6;++k) {
             const auto& L=graph_.lanes[size_t(c1_lane_)];
             const auto h=graph_.project(c1_lane_,fx,fy,c1_s_-5,c1_s_+40);
-            if(h.d<2.5 && h.s<L.length-.05) {c1_s_=h.s;found=true;break;}
+            if(h.d<2.5 && h.s<L.length-.05) {c1_s_=h.s;entry=h.entry;found=true;break;}
             if(h.d<2.5 || h.s>=L.length-.05) {
                 double sc;const int n=best_next(c1_lane_,sc);
                 if(n<0 || sc>2.0) break;
@@ -678,8 +683,8 @@ void CitySim::match_c1() {
         int best=-1;double best_s=0;
         for(const auto& h:graph_.near(fx,fy,3)) {
             if(h.d>=3 || std::abs(std::remainder(h.heading-yaw_,2*std::numbers::pi))>.6) continue;
-            if(std::abs(graph_.at(h.lane,h.s).z-z_)>cfg_.traffic_params.level_dz_m) continue;
-            best=h.lane;best_s=h.s;
+            if(std::abs(graph_.at(h.lane,h.s,h.entry).z-z_)>cfg_.traffic_params.level_dz_m) continue;
+            best=h.lane;best_s=h.s;entry=h.entry;
             break;  // near는 거리가 가까운 순서로 반환한다.
         }
         if(best>=0) {
@@ -702,7 +707,7 @@ void CitySim::match_c1() {
     }
     exit_lane_=-1;
     // z for the provider's placement.
-    z_=graph_.at(c1_lane_,c1_s_).z;
+    z_=graph_.at(c1_lane_,c1_s_,entry).z;
     // The plan ahead (150 m).
     c1_plan_={c1_lane_};
     double ahead=graph_.lanes[size_t(c1_lane_)].length-c1_s_;
