@@ -1,12 +1,14 @@
-from pathlib import Path
+"""Publish live frames or feed the shared Qt renderer losslessly for capture."""
 import os
+from pathlib import Path
+import secrets
 import shutil
 import subprocess as sp
-from queue import Queue, Full
-from threading import Thread
 from time import monotonic, sleep
 
 import numpy as np
+
+from .frames import ADVANCE, BOX, HEADER, NEXT, PAUSE, RATE, READY, SIZE, SKIPPED, Stream
 
 
 def ffmpeg_path():
@@ -16,84 +18,75 @@ def ffmpeg_path():
     return str(Path(exe).resolve())
 
 
-class Figure:
-    """Latest-frame GUI or lossless frame delivery to a video encoder."""
+def encode(label, t, v, steer, lever, light, distance, lines, boxes):
+    parts = [HEADER.pack(t, v, steer, lever, light, len(label), distance, len(lines), len(boxes)), label]
+    # Little-endian QDataStream polygons (point count followed by double pairs).
+    for points in lines:
+        parts.extend((SIZE.pack(len(points)), np.asarray(points, dtype='<f8').tobytes()))
+    parts.extend(BOX.pack(*box) for box in boxes)
+    return b''.join(parts)
 
-    def __init__(self, stack, folder, speed, capture, fps, stills):
+
+class Figure:
+    def __init__(self, stack, args):
+        folder = Path(args.log).parent
         folder.mkdir(exist_ok=True, parents=True)
-        self.speed = speed
+        self.model = Path(args.v3)
+        self.policy = 'V3 hybrid' if args.v3_hybrid else 'V3 raw'
+        self.speed = None if args.view_channel else args.view_speed
         self.reset(folder)
-        self.capture = capture
-        command = [Path(__file__).with_name("figure.exe"), folder.name.partition("__")[0]]
-        sink = None
-        if capture:
-            command.extend(["--capture", *map(str, stills)])
-            ffmpeg = ffmpeg_path()
+        self.capture = args.view == 'capture'
+        python = Path(__file__).resolve().parents[3]/'.pixi/envs/default/python.exe'
+        command = [python, Path(__file__).with_name('canvas.py')]
+        if self.capture:
             sink = stack.enter_context(sp.Popen([
-                ffmpeg, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra",
-                "-s", "1600x900", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset",
-                "veryfast", "-threads", "3", "-crf", "15", "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart", folder/"drive.mp4"], stdin=sp.PIPE, stdout=sp.DEVNULL))
-        self.proc = stack.enter_context(sp.Popen(command, stdin=sp.PIPE, cwd=folder if capture else folder.parent,
-            stdout=sink.stdin if sink else sp.DEVNULL))
-        if sink:
+                ffmpeg_path(), '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra',
+                '-s', '1600x900', '-r', '10', '-i', '-', '-c:v', 'libx264', '-preset',
+                'veryfast', '-threads', '3', '-crf', '15', '-pix_fmt', 'yuv420p',
+                '-movflags', '+faststart', folder/'drive.mp4'], stdin=sp.PIPE, stdout=sp.DEVNULL))
+            self.proc = stack.enter_context(sp.Popen(
+                [*command, '--capture', *map(str, args.capture_frame)], cwd=folder,
+                stdin=sp.PIPE, stdout=sink.stdin))
             sink.stdin.close()
             stack.callback(self.finish_video, sink)
         else:
-            self.pending = Queue(maxsize=1)
-            self.worker = Thread(target=self.draw)
-            self.worker.start()
-            stack.callback(self.close)
+            name = args.view_channel or secrets.token_hex(16)
+            self.stream = Stream(name)
+            stack.callback(self.stream.close)
+            if not args.view_channel:
+                stack.enter_context(sp.Popen([*command, name], cwd=folder.parent, stdin=sp.PIPE,
+                                             stdout=sp.DEVNULL))
 
     def reset(self, folder):
-        self.start = None
-        self.scene = folder.name
+        self.last = None
+        self.label = f'{folder.name}\n{self.policy}   {"/".join(self.model.parts[-4:])}'.encode()
 
     def finish_video(self, sink):
         self.proc.stdin.close()
         if self.proc.wait() or sink.wait():
             raise RuntimeError("Video encoding failed")
 
-    def draw(self):
-        while True:
-            frame = self.pending.get()
-            if frame is None:
-                return
-            try:
-                self.send(*frame)
-            except BrokenPipeError:
-                return
-
-    def close(self):
-        while self.worker.is_alive():
-            try:
-                self.pending.put(None, timeout=.1)
-                break
-            except Full:
-                pass
-        self.worker.join()
-
     def show(self, t, *frame):
+        packet = encode(self.label, t, *frame)
         if self.capture:
-            self.send(None, t, *frame)
-        elif self.worker.is_alive():
-            if self.speed > 0:
-                if self.start is None:
-                    self.start = monotonic()-t/self.speed
-                sleep(max(0, self.start+t/self.speed-monotonic()))
-            try:
-                self.pending.put_nowait((self.scene,t,*frame))
-            except Full:
-                pass
-
-    def send(self, scene, t, v, steer, lines, boxes):
-        row = [t, v, steer, len(lines), len(boxes)]
-        for kind, pts in lines:
-            row.extend((kind, len(pts)))
-            row.extend(np.asarray(pts).round(4).ravel().tolist())
-        for box in boxes:
-            row.extend(box)
-        # The GUI may skip frames. Each frame identifies its own scene, including at a transition.
-        prefix = scene+"\t" if scene else ""
-        self.proc.stdin.write((prefix+" ".join(map(str,row))+"\n").encode())
-        self.proc.stdin.flush()
+            self.proc.stdin.write(SIZE.pack(len(packet)) + packet)
+            return True
+        controls = self.stream.data
+        while True:
+            if controls[ADVANCE] == NEXT:
+                controls[ADVANCE] = SKIPPED
+                return False
+            speed = self.speed if self.speed is not None else controls[RATE]
+            if speed == PAUSE and self.speed is None:
+                self.last = None
+                sleep(.01)
+                continue
+            now = monotonic()
+            due = self.due + (t-self.last)/speed if self.last is not None and speed else now
+            if due <= now:
+                self.last, self.due = t, max(due, now-.1)
+                break
+            sleep(min(.01, due-now))
+        self.stream.publish(packet)
+        controls[READY] = 1
+        return True

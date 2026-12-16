@@ -149,12 +149,16 @@ def development_runs(args):
     return read_plan(args.plan)['runs']
 
 
-def start_history(runs):
-    from run_history import Batch
+def check_run_names(runs):
     for run in runs:
         name = run['name']
         if Path(name).name != name or name in ('', '.', '..'):
             raise ValueError('Expected a run directory name')
+
+
+def start_history(runs):
+    from run_history import Batch
+    check_run_names(runs)
     return Batch('city_dev')
 
 

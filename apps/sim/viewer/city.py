@@ -1,6 +1,5 @@
 """Observe the simulator's current policy request and response in the drive axle frame."""
 from collections import deque
-from pathlib import Path
 
 import numpy as np
 
@@ -10,8 +9,7 @@ from .figure import Figure
 
 class City:
     def __init__(self, stack, args):
-        folder = Path(args.log).parent
-        self.figure = Figure(stack, folder, args.view_speed, args.view == "capture", 10, args.capture_frame)
+        self.figure = Figure(stack, args)
         self.history = deque(maxlen=50)
 
     def reset(self, folder):
@@ -28,11 +26,14 @@ class City:
         for lane in scene["lanes"]:
             points = np.asarray(lane["pts"])
             if len(points)>1 and np.min(np.linalg.norm(points,axis=1))<58:
-                lines.append((0,points))
-        lines.extend([(1,scene["route"]), (5,past), (2,np.asarray(answer["traj"])[1:,1:3])])
-        arrays = scorer.scoring_inputs(scene,v3_teacher.GRID)
+                lines.append(points)
+        lines.extend([scene["route"], past, np.asarray(answer["traj"])[1:,1:3]])
+        arrays = scorer.scoring_inputs({"v": scene["v"], "ego": ego}, v3_teacher.GRID)
         centers, yaws, half = scorer.ego_boxes(np.zeros((1,1,4)), [0.], arrays)
         boxes = [(i+1,*xy,a,2*l,2*w) for i,(xy,a,(l,w)) in
                  enumerate(zip(centers[0,0],yaws[0,0],half))]
         boxes.extend((0,x,y,a,l,w) for x,y,a,_,l,w,*_ in scene["objects"])
-        self.figure.show(scene["t"],ego["v"],ego["steer"],lines,boxes)
+        distance, light = min(((d, state) for d, state, *_ in scene.get("lights", ())
+                               if d >= 0 and state is not None), default=(0., -1))
+        return self.figure.show(scene["t"], ego["v"], ego["steer"], ego.get("lever", 0),
+                                light, distance, lines, boxes)

@@ -239,11 +239,15 @@ class Providers:
             log.close()
         return name
 
+    def stop(self, slot):
+        proc = self.procs.pop(slot, None)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
     def close(self):
-        for p in self.procs.values():
-            if p.poll() is None:
-                p.kill()
-                p.wait()
+        for slot in list(self.procs):
+            self.stop(slot)
 
 
 @CB.batch_output
@@ -255,7 +259,9 @@ def run(args):
             raise ValueError("No matching case in plan")
     if getattr(args, 'summary_only', False) and args.view:
         raise ValueError('--summary-only is for headless runs')
-    history = CB.start_history(runs)
+    history = CB.start_history(runs) if not args.view else None
+    if args.view:
+        CB.check_run_names(runs)
     keep_teachers = any(r['policy'] == 'replay' for r in runs)
     if args.view and any(r["policy"] != "v3" for r in runs):
         raise ValueError("The viewer requires V3 policies")
@@ -335,7 +341,8 @@ def run(args):
                     if p.poll() is None:
                         still.append((r, p, started, jobs, slot))
                         continue
-                    CB.record_run(history, args, r, started, p.returncode, worker_failed)
+                    if history:
+                        CB.record_run(history, args, r, started, p.returncode, worker_failed)
                     if p.returncode or worker_failed:
                         failures.append(r["name"])
                         if workers:

@@ -340,21 +340,41 @@ class Mppi:
         self.log = gzip.open(args.log, "wt", encoding="utf-8", newline="\n")
 
 
+def connections():
+    from multiprocessing.connection import Listener
+    for request in sys.stdin:
+        pipe, folder, dump = json.loads(request)
+        with Listener(rf"\\.\pipe\{pipe}", family="AF_PIPE") as listener:
+            conn = listener.accept()
+        yield conn, folder, dump
+
+
+def preconnect(requests):
+    """Let the next simulator load its map while this policy serves the current drive."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(next, requests, None)
+        while current := pending.result():
+            pending = pool.submit(next, requests, None)
+            yield current
+
+
 def serve_mppi(args, view=None):
     """One Windows pipe per episode. Only the owning batch supplies paths, via stdin."""
     from contextlib import redirect_stderr
-    from multiprocessing.connection import Listener
 
     policy = None
-    for request in sys.stdin:
+    requests = connections()
+    if view and args.view_channel:
+        requests = preconnect(requests)
+    for conn, folder, dump in requests:
         start = time.perf_counter() if policy else START
-        pipe, folder, dump = json.loads(request)
         folder = Path(folder)
         args.log = folder / "mppi.jsonl.gz"
         args.dump = folder / "policy_scenes.jsonl.gz" if dump else None
         TIMES.clear()
         COUNTS.clear()
-        with Listener(rf"\\.\pipe\{pipe}", family="AF_PIPE") as listener, listener.accept() as conn:
+        with conn:
             with (folder / "policy.log").open("w", encoding="utf-8") as log, redirect_stderr(log):
                 if policy is None:
                     policy = make_policy(args)
@@ -386,6 +406,7 @@ def main(argv=None):
     policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
     mp.add_argument("--view", choices=("gui", "capture"))
     mp.add_argument("--capture-frame", type=int, action="append", default=[])
+    mp.add_argument("--view-channel", help=argparse.SUPPRESS)
     mp.add_argument("--view-speed", type=float, default=1.)
     mp.add_argument("--v3-hybrid", action="store_true")
     mp.add_argument("--v3-value-weight", type=float)
@@ -476,7 +497,8 @@ def run_policy(policy, args, scenes, send, start, view=None):
         encoded = json.dumps(answer, separators=(",", ":"))
         send(encoded)
         if view and "policy_error" not in answer:
-            view.show(scene, answer)
+            if not view.show(scene, answer):
+                break
         t = time.perf_counter()
         TIMES["write"] += t - t_answer
         if dump:

@@ -10,12 +10,11 @@ from PySide6.QtGui import (QColor, QDesktopServices, QKeySequence, QPainter,
                            QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QSizePolicy, QSplitter,
-    QMessageBox, QStackedWidget, QTabBar, QTableView, QTableWidget, QTableWidgetItem, QPlainTextEdit, QToolBar,
+    QTabWidget, QStackedWidget, QTabBar, QTableView, QTableWidget, QTableWidgetItem, QPlainTextEdit, QToolBar,
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import catalog
 import workspace
-from development import new_observation
 from workspace import METRIC_LABELS
 from experiments import PROJECT
 from models import Table, TRACE_GROUPS
@@ -198,7 +197,12 @@ class Workbench(QMainWindow):
         self.watcher.directoryChanged.connect(self.changed)
 
         body, layout = panel()
-        self.setCentralWidget(body)
+        self.pages = QTabWidget()
+        self.pages.addTab(body, '검증')
+        self.live = None
+        self.pages.addTab(QWidget(), '시뮬레이션')
+        self.pages.currentChanged.connect(self.open_simulation)
+        self.setCentralWidget(self.pages)
         bar, tools = panel(True, 7, 7)
         bar.setObjectName('bar')
         logo = QLabel(f'  {PROJECT}  ')
@@ -427,6 +431,8 @@ class Workbench(QMainWindow):
 
     def closeEvent(self, event):
         self.closing = True
+        if self.live:
+            self.live.shutdown()
         self.timer.stop()
         if self.reader.isRunning():
             event.ignore()
@@ -686,33 +692,16 @@ class Workbench(QMainWindow):
     def reference(self):
         return self.pin if workspace.compatible(self.row, self.pin) else None
 
+    def open_simulation(self, index):
+        if index == 1 and self.live is None:
+            from observation import Observation
+            self.live = Observation()
+            QVBoxLayout(self.pages.widget(1)).addWidget(self.live)
+            QApplication.instance().aboutToQuit.connect(self.live.shutdown)
+
     def observe_run(self):
-        from PySide6.QtCore import QProcess
-        run = self.row.observation
-        root = catalog.ROOT
-        python = root/'apps/learn/.venv-cuda/Scripts/python.exe'
-        for path in (python, root/'apps/sim/build/sim_city.exe', root/'apps/sim/viewer/figure.exe', root/run['model']):
-            if not path.is_file():
-                QMessageBox.warning(self, '실행 파일 확인', str(path))
-                return
-        try:
-            plan = new_observation([run])
-            folder = plan.parent
-            viewer = QProcess()
-            viewer.setWorkingDirectory(str(root))
-            viewer.setProgram(str(python))
-            viewer.setArguments(['-E','apps/sim/python/closed_loop.py','run','--plan',str(plan),
-                                 '--jobs','1','--view','gui','--out',str(folder)])
-            viewer.setStandardOutputFile(str(folder/'launch.log'))
-            viewer.setProcessChannelMode(QProcess.MergedChannels)
-            # PySide can return a bool even when its type stub declares (ok, pid).
-            started = viewer.startDetached()
-            if not (started[0] if isinstance(started, tuple) else started):
-                raise OSError(viewer.errorString())
-            self.state.setText('시뮬레이션 시작')
-            self.state.setToolTip(str(folder))
-        except OSError as error:
-            QMessageBox.warning(self, '시뮬레이션 실행 오류', str(error))
+        self.pages.setCurrentIndex(1)
+        self.live.observe(self.row.observation)
 
     def copy_observation(self):
         row = self.row
