@@ -30,7 +30,7 @@
 //             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
 //            [--ai-merge-headway-s 3] [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
 //            [--traj-policy "<command line>" (an external trajectory drives the truck, CityConfig::traj_policy)] [--traj-no-lever]
-//            [--direct-control (the answers' controls drive the truck, CityConfig::direct_control)]
+//            [--no-driver-taps] [--direct-control (the answers' controls drive the truck, CityConfig::direct_control)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -61,7 +61,7 @@ int main(int argc,char** argv) {
         for(int i=1;i<argc;++i) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
-            static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
+            static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
                                                         "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--direct-control","--traj-yaw"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
@@ -92,7 +92,7 @@ int main(int argc,char** argv) {
         if(opt.count("--start")) {const auto v=numbers(opt["--start"]);cfg.start_x=v.at(0);cfg.start_y=v.at(1);if(v.size()>2) cfg.start_heading_deg=v[2];}
         if(opt.count("--goal")) {const auto v=numbers(opt["--goal"]);cfg.goal_x=v.at(0);cfg.goal_y=v.at(1);}
         cfg.goal_back_m=std::stod(get("--goal-back","60"));
-        cfg.traffic=!opt.count("--no-traffic");cfg.samples=!opt.count("--no-samples");cfg.route_goal=!opt.count("--no-goal");cfg.driver_taps=!opt.count("--no-taps");
+        cfg.traffic=!opt.count("--no-traffic");cfg.samples=!opt.count("--no-samples");cfg.route_goal=!opt.count("--no-goal");cfg.driver_taps=!opt.count("--no-taps") && !opt.count("--no-driver-taps");
         cfg.traffic_params.density_per_km=std::stod(get("--density","10"));
         cfg.traffic_params.spawn_per_hour_route=std::stod(get("--spawn-route","420"));
         cfg.traffic_params.spawn_per_hour_branch=std::stod(get("--spawn-branch","180"));
@@ -140,7 +140,7 @@ int main(int argc,char** argv) {
             tp.short_pass_m=std::stod(get("--ai-short-pass",std::to_string(tp.short_pass_m)));
         }
         cfg.max_standing_s=std::stod(get("--max-standing-s","0"));
-        cfg.sample_every_s=std::stod(get("--sample-every","0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
+        cfg.sample_every_s=std::stod(get("--sample-every",opt.count("--direct-control")?"0.1":"0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
         cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));
         {
             // A trajectory policy drives with the planner MPPI child's reach, the samples with theirs.

@@ -74,10 +74,13 @@ def plan(args):
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
             sim_args = list(b["args"]) + extra
-            if p["name"] in ("tracking", "learned", "rescored", "v2", "v3-teacher", "v3"):
-                sim_args = [a for a in sim_args if a != "--direct-control"]
-            if p["name"] in ("v3-teacher", "v3") and "--traj-yaw" not in sim_args:
-                sim_args.append("--traj-yaw")
+            if p["name"] in ("v3-teacher", "v3"):
+                if "--direct-control" in sim_args:
+                    sim_args = [arg for arg in sim_args if arg != "--traj-yaw"]
+                    if "--sample-every" not in sim_args:
+                        sim_args.extend(["--sample-every", "0.1"])
+                elif "--traj-yaw" not in sim_args:
+                    sim_args.append("--traj-yaw")
             runs.append({**b, "args": sim_args, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
                          "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump,
                          **({"net_args": args.net_args} if args.net_args else {}), **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
