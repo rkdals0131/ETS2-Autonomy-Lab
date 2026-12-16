@@ -11,8 +11,8 @@
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
 //             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
-//            [--route-ahead 120] [--lane-radius 80] [--object-radius 80] (the scenes' route line ahead, lanes and objects;
-//             with --traj-policy 250, 150, 120: planning/mppi_scene.hpp policy_settings)
+//            [--route-ahead 120] [--lane-radius 80] [--object-radius 80]
+//             --traj-policy 사용 시 관측 범위의 기본값은 planning/mppi_scene.hpp의 policy_settings를 따른다.
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
 //            [--commit-dirty 0|1 (with --commit: the tree had changes to tracked files)]
 //            [--provider-pipe <name> (a resident provider, map_lane_provider --follow --snapshot - --serve <name>, in place of a child)]
@@ -30,8 +30,8 @@
 //             aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
 //             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
 //            [--ai-merge-headway-s 3] [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
-//            [--traj-policy "<command line>" (an external trajectory drives the truck, CityConfig::traj_policy)] [--traj-no-lever]
-//            [--ets2-parity] [--no-driver-taps] [--direct-control (the answers' controls drive the truck, CityConfig::direct_control)]
+//            [--traj-policy "<command line>"] [--traj-no-lever] [--direct-control]
+//            [--ets2-parity] [--no-driver-taps] (직접 제어의 명령 경로는 CityConfig::direct_control 참조)
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"

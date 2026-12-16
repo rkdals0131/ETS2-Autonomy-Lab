@@ -471,9 +471,9 @@ def comfort(a):
 
 
 def replanning(folder):
-    """Position change at the same world time, 1 s beyond the newer plan.
-    Compare the requested acceleration separately. MPPI in direct-control mode
-    bypasses the ACC pedals logged in episode.jsonl.
+    """새 계획 시각의 1초 뒤를 기준으로 두 계획의 위치 차이를 구한다.
+    가속 요청의 변화량은 정책 응답의 첫 값으로 측정한다. episode.jsonl에서
+    acc는 DriveCore의 ACC 출력이고 powertrain은 차량에 적용된 값이다.
     """
     path = folder / "policy_scenes.jsonl.gz"
     if not path.exists():

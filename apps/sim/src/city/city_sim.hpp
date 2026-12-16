@@ -106,22 +106,17 @@ struct CityConfig {
     double inside_yield_decel=NAN;
     // st_plan.hpp SpeedSettings::first_yield_decel_mps2 (0 off); NaN: its default.
     double first_yield_decel=NAN;
-    // An external trajectory drives the ego (lateral "drive" only; city/traj_follow.hpp): this command line runs
-    // as a child process that gets every sample scene (C7 v2 without "future", with "pose": the drive axle's
-    // world x, y, yaw) as one line and answers one line, {"traj": [[dt, x, y, yaw, v], ...]} in that scene's ego
-    // frame or {"world": [[t, x, y, yaw, v], ...]}. The planner still runs (the scenes' stop, lights,
-    // junctions); its lever and stops do not reach the truck. Empty: the stack drives. The answer
-    // {"stack": true} hands the truck to the stack until the next answer; then a training sample is written
-    // only when the stack drove its whole future ("stack_s": how long the stack had driven at its time).
+    // 외부 정책에 장면을 한 줄씩 보내고 같은 장면의 응답을 한 줄씩 받는다.
+    // pose는 구동축의 월드 x, y, yaw다. traj는 장면 기준 [dt, x, y, yaw, v],
+    // world는 월드 기준 [t, x, y, yaw, v]다. 정책이 없거나 {"stack": true}를
+    // 받으면 기본 제어기를 사용한다. 다음 응답에서 정책으로 다시 전환할 수 있다.
+    // 정책을 섞은 학습 주행은 미래 구간 전체를 기본 제어기로 달린 표본만 기록한다.
     std::string traj_policy;
-    // With a trajectory policy the planner's lever still reaches the truck (its scenes then carry the
-    // planner's turn signal and lane change as the teacher's samples do); false: never (the scenes' lever 0).
-    // An answer with "lever" (-1 left, 0, 1 right) presses the lever in place of the planner's lane change
-    // command until an answer without it; the planner's junction turn signal stays while that lever is 0.
+    // 궤적 추종 비교에서 정책이 lever를 주지 않았을 때 플래너의 방향지시를 사용할지 정한다.
+    // 직접 제어에서는 PlannerCore가 정책 요청과 행동 트리의 우선순위를 결정한다.
     bool traj_lever=true;
-    // An answer's "controls" {"dt": s, "steer": [applied steering at 0, dt, ...], "accel": [request per step]}
-    // drive the truck through the steering loop and the plant in place of the trajectory's follower; the
-    // trajectory supplies the lateral reference. Missing controls return to ACC and LCC.
+    // 직접 제어에서 controls의 steer는 적용 조향 목표, accel은 ACC에 줄 가속 요청이다.
+    // DriveCore가 제어권과 정지점을 확인한 뒤 조향 명령과 페달을 계산한다.
     bool direct_control=false,ets2_parity=false;
     const char* control_mode() const {return traj_policy.empty()?"stack":direct_control?"direct":"tracking";}
     bool traj_yaw=false;
@@ -169,9 +164,7 @@ struct CityMetrics {
         std::vector<float> steer_rate;              // |applied steering change| / dt per control cycle, units/s
         long long mpc_status[5]{};                  // frames per LccMpc status (Off, Mpc, QpFallback, LowSpeed, BadInput)
         int changes_started=0,changes_done=0,changes_interrupted=0,lane_takeovers=0,lane_finds=0;
-        // An external trajectory drives: lane changes whose target stayed the lane in use with the truck off it, lanes
-        // in use kept with the truck off them and no lane change under way, and the lane the truck is in taken anew
-        // because the lane in use ended under it.
+        // 차로 변경 중 목표 차로 유지, 변경 없이 기존 차로 유지, 궤적 추종 비교에서의 재탐색 횟수.
         int changes_kept=0,lanes_kept=0,policy_refinds=0;
         double lateral_ms=0,mpc_ms=0,junction_ms=0;
     } lateral;
