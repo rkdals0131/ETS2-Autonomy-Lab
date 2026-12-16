@@ -49,6 +49,8 @@ public:
     // The rig model of the next plans (the tractor's tag axle).
     void set_model(const control::RigModel& model) {model_=model;}
 
+    // 오프라인 재생에서만 다음 제어 주기 전에 현재 작업을 마친다. 결과는 원래 step 경로에서 받는다.
+    void wait_for_pending() const {if(job_.valid()) job_.wait();}
     void on_grid(const perception::GridFrame& f,double t_s) {map_.integrate(f,t_s);}
     const perception::LocalObstacleMap& map() const {return map_;}
     void detour_ended(bool done) {if(done) detour_.detour_done();}

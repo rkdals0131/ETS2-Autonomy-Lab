@@ -36,15 +36,25 @@
 $py = 'apps/learn/.venv-cuda/Scripts/python.exe'
 $cli = 'apps/sim/python/sil_replay.py'
 $out = 'apps/sim/out/replay-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
-& $py $cli extract bridge/recordings/20261217-023144-f3305dad/bag "$out/first"
-& $py $cli extract bridge/recordings/20261217-033429-7f617e6d/bag "$out/second"
+& $py $cli extract --drive bridge/recordings/20261217-023144-f3305dad/bag "$out/first"
+& $py $cli extract --drive bridge/recordings/20261217-033429-7f617e6d/bag "$out/second"
 & $py $cli plant "$out/first" "$out/second" --out "$out/plant"
+& $py $cli drive "$out/first" "$out/second" --out "$out/control"
+& $py $cli drive "$out/first" "$out/second" --clock delivered --out "$out/ready"
 ```
 
 - SDK 프레임 번호로 차량 상태를, 헤더 시각으로 자세를, epoch와 sequence로 릴레이가 수신한 `drive/command`를 결합한다. 수신까지의 지연은 이미 반영돼 있다. 수신 후 한 물리 프레임을 더 거쳐 명령을 적용한다.
 - `step`은 한 프레임, `roll`은 3초마다 관측 상태로 초기화한다. 무장 세션과 차량 구성이 바뀔 때도 다시 시작한다. 첫 상태는 채점하지 않으며 마지막 3초 미만 구간도 포함한다. `end`는 3초를 채운 마지막 프레임만 모은다. 구간 안에서 실측 속도, 기어, 토크나 가속도를 입력하지 않는다.
 - 차량 질량은 작업 정보와 트레일러 연결 상태로 계산한다. 도로 경사는 GT 좌표 앞뒤 5 m의 높이 차로 추정한다. 첫 기록의 야드와 후진은 `yard`로 따로 보고하며 전체 수치에도 포함한다.
 - `plant.json`에는 RMSE, 절대 오차 P95, MAE와 부호 있는 평균 오차가 남는다. `a`는 적분 가속도, `sdk`는 60 Hz 10프레임에 해당하는 속도 차분이다. 둘 다 기록의 `acceleration_base_mps2[0]`과 비교한다. `low`는 0~15 km/h, `mid`는 20~60 km/h다. 제동은 명령 0.001~0.05와 그 초과를 나누고 리타더 병행도 제동으로 집계한다. `road_`는 야드를 뺀 결과다.
+
+차량 응답만 비교할 때는 `extract`에서 `--drive`를 빼고 `plant`까지만 실행한다. 보정 전 같은 명령을 넣은 기준은 커밋 `8362be9`의 차량 재생기다. 당시 전진 전용 모델에서는 후진 1단의 기어비 16.23을 가장 가까운 16.16으로 근사했다. 현재 재생기에서는 후진 버튼과 실제 R1 기어비를 사용한다.
+
+[제어 재생](src/drive_replay.cpp)은 같은 두 기록의 자동 주행 설정으로 실행한다. 제한속도 가산 9%, 교차로 경로·충돌 예측과 실제 정책 응답을 사용한다. [관측 조립](python/replay_drive.py)에서 명령과 동시에 발행한 assist의 SDK 시각으로 차량·교통을 결합한다. 교통 신호 판단은 기록된 계획기의 정지점, 방향지시 요청, 운전자의 조작은 차량 입력을 통해 전달된다. 기록된 차로 파일의 생성·갱신·삭제를 임시 폴더에 재현하고, 근거리 격자로 우회 작업을 다시 계산한다. 작업자 완료 시각은 없어 다음 제어 주기에 결과를 받는다.
+
+- 기본 `logged`는 진단에 기록된 응답 나이로 마지막으로 소비한 장면을 찾는다. 나머지 주기에는 주기 시작 전 완료된 응답을 넣는다. `delivered`는 모든 주기에서 송신 시각 이전에 추론을 끝낸 최신 응답을 사용한다. 두 경우 모두 주기 시작은 직전 계산 시간과 최소 간격 17 ms로 추정한다. 정확한 ROS 콜백 시각과 무장 전 차로 검색 시각은 남아 있지 않다.
+- `comparison.json`의 `all`은 도로 주행 명령 전체다. 우선순위에 따라 파일이 아직 기록되지 않은 차로, 우회 정지, 정지 차량 보호, 차로 반폭 초과를 나눠 싣고 나머지를 `normal`로 구분한다. 파일은 있으나 진입할 차로가 없는 탐색 구간도 포함한다. 진단이 있는 주기에서 게이트를, 양쪽 모두 직접 제어인 경우에만 조향 목표와 가속 요청을 대조한다. 두 기록에는 조향 연결 후의 목표가 없어 `debug.mppi.steer`와 최종 릴레이 명령 `steering`을 따로 비교한다.
+- `CityRecordedDrive`는 두 원본이 있을 때 CTest에서 자동으로 다시 추출하고 `delivered` 조건으로 검사한다. 학습용 Python 환경에 설치된 NumPy, mcap, mcap-ros2-support를 사용한다. 원본이 없는 환경에서는 이 시험만 건너뛴다.
 
 ## 동일 교통에서 판단 비교
 

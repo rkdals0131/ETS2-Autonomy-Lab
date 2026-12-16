@@ -79,7 +79,7 @@ def extract_frames(bag, out):
             r.update(t=t, frame=m.sdk_frame, v=m.speed_mps, a=m.acceleration_base_mps2[0],
                      omega=m.angular_velocity_base_radps[2], rpm=m.engine_rpm, job=job)
         elif k == "drive/state":
-            r.update(active=m.active, epoch=m.epoch, seq=m.sequence, applied=m.steering_applied,
+            r.update(armed=m.armed, active=m.active, epoch=m.epoch, seq=m.sequence, applied=m.steering_applied,
                      sm=m.steering_manual, tm=m.throttle_manual, bm=m.brake_manual)
         elif k == "vehicle/actuation":
             r.update(gear=m.engine_gear, display=m.displayed_gear, gas=m.throttle_applied, pedal=m.brake_applied)
@@ -137,6 +137,7 @@ def extract_frames(bag, out):
     (out/"source.json").write_text(json.dumps(dict(bag=str(bag), active=partitions, missing=missing),
                                                indent=2, ensure_ascii=False), encoding="utf8")
 
+    return frames, commands
 
 
 FIELDS = ("applied", "omega", "hitch", "v", "a", "gear", "rpm")
@@ -212,6 +213,54 @@ def plant(inputs, out, exe):
     print("3초 구간 RMSE", *FIELDS)
     for name, stats in summary.items():
         print(name, *(round(stats["all"]["roll"][k]["rmse"], 5) for k in FIELDS))
+    return summary
+
+
+def extract_recording(task):
+    from replay_drive import observations
+    bag, output = task
+    output.mkdir()
+    frames, commands = extract_frames(bag, output)
+    observations(bag, frames, commands, output, messages, stamp)
+
+
+def regression(plant_exe, drive_exe):
+    """두 실제 기록에서 차량의 3초 응답과 정상 직접 제어의 판단·목표가 실측 허용 오차를 지키는지 검사한다."""
+    from concurrent.futures import ProcessPoolExecutor
+    import tempfile
+    from replay_drive import drive
+
+    repo = Path(__file__).resolve().parents[3]
+    bags = [repo/"bridge"/"recordings"/name/"bag" for name in
+            ("20261217-023144-f3305dad", "20261217-033429-7f617e6d")]
+    if not all((bag/"bag_0.mcap").is_file() for bag in bags):
+        print("재생에 필요한 두 MCAP이 없습니다.")
+        raise SystemExit(77)
+    root = repo/"apps"/"sim"/"out"
+    root.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        folder = Path(tmp)
+        inputs = [folder/bag.parent.name for bag in bags]
+        with ProcessPoolExecutor(max_workers=2) as workers:
+            list(workers.map(extract_recording, zip(bags, inputs)))
+        scores = plant(inputs, folder/"plant", plant_exe)
+        # 8362be9의 같은 두 기록에서 측정한 3초 구간 가속도 MAE. 두 종류 모두 감소해야 한다.
+        for key, before in (("low_throttle", .2055004), ("low_micro", .3260715)):
+            error = scores["total"][key]["roll"]["a"]["mae"]
+            print(key, before, "->", error)
+            if not error < before:
+                raise AssertionError(key)
+        for source in inputs:
+            rollout = scores[source.name]["all"]["roll"]
+            for field, limit in (("applied", .03), ("omega", .05), ("hitch", .05), ("v", .8)):
+                if not rollout[field]["rmse"] <= limit:
+                    raise AssertionError((source.name, field, rollout[field]))
+        # 수신 시각 복원에 쓰는 debug.age_s를 쓰지 않아도 직접 제어가 같은 판단과 목표를 내야 한다.
+        results = drive(inputs, folder/"control", drive_exe, "delivered")
+        for source, score in results.items():
+            normal = score["normal"]
+            if not (normal["why_pct"] >= 99 and normal["target"]["mae"] <= .005 and normal["request"]["mae"] <= .05):
+                raise AssertionError((source, normal))
 
 
 def main():
@@ -220,16 +269,34 @@ def main():
     extract = actions.add_parser("extract")
     extract.add_argument("bag", type=Path)
     extract.add_argument("out", type=Path)
+    extract.add_argument("--drive", action="store_true", help="DriveCore 재생용 관측과 별도 정답을 추출한다")
     power = actions.add_parser("plant")
     power.add_argument("inputs", type=Path, nargs="+")
     power.add_argument("--out", type=Path, required=True)
     power.add_argument("--exe", type=Path, default=Path(__file__).resolve().parents[1]/"build"/"plant_replay")
+    driver = actions.add_parser("drive")
+    driver.add_argument("inputs", type=Path, nargs="+")
+    driver.add_argument("--out", type=Path, required=True)
+    driver.add_argument("--exe", type=Path, default=Path(__file__).resolve().parents[1]/"build"/"drive_replay")
+    driver.add_argument("--clock", choices=("logged", "delivered"), default="logged")
+    test = actions.add_parser("regression")
+    test.add_argument("plant_exe", type=Path)
+    test.add_argument("drive_exe", type=Path)
     args = parser.parse_args()
+    if args.action == "regression":
+        regression(args.plant_exe, args.drive_exe)
+    if args.action == "drive":
+        from replay_drive import drive
+        drive(args.inputs, args.out, args.exe, args.clock)
     if args.action == "plant":
         plant(args.inputs, args.out, args.exe)
     if args.action == "extract":
-        args.out.mkdir(parents=True, exist_ok=False)
-        extract_frames(args.bag, args.out)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        if args.drive:
+            extract_recording((args.bag, args.out))
+        else:
+            args.out.mkdir()
+            extract_frames(args.bag, args.out)
 
 
 if __name__ == "__main__":
