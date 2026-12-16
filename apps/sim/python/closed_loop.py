@@ -255,8 +255,12 @@ def run(args):
         raise ValueError('--summary-only is for headless runs')
     history = CB.start_history(runs)
     keep_teachers = any(r['policy'] == 'replay' for r in runs)
-    if args.view and (args.resident_mppi or any(r["policy"] != "v3" for r in runs)):
-        raise ValueError("The viewer uses non-resident V3 policies")
+    if args.view and any(r["policy"] != "v3" for r in runs):
+        raise ValueError("The viewer requires V3 policies")
+    if args.view == "capture" and args.resident_mppi:
+        raise ValueError("Video capture requires one encoder per run")
+    # Keep the window and warm model across consecutive scenes. Each sim_city still starts clean.
+    reuse_gui = args.view == "gui" and args.jobs == 1 and len(runs) > 1
     out = Path(args.out)
     if args.view:
         if args.view_model:
@@ -273,7 +277,7 @@ def run(args):
     cwd = args.cwd or ROOT
     providers = Providers(str((ROOT / args.provider).resolve()), args.game, cwd, out, flags) if args.resident_provider else None
     failures = []
-    workers = MppiWorkers(cwd, out, flags) if args.resident_mppi else None
+    workers = MppiWorkers(cwd, out, flags) if args.resident_mppi or reuse_gui else None
     zipper = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     active = []
     try:
@@ -284,7 +288,7 @@ def run(args):
             while todo or active or zipping:
                 while todo and len(active) < args.jobs:
                     slot = min(set(range(args.jobs)) - {a[-1] for a in active})
-                    r = workers.take(slot, todo) if workers else todo.pop(0)
+                    r = workers.take(slot, todo) if workers and not args.view else todo.pop(0)
                     d = out / r["name"]
                     if d.exists():
                         shutil.rmtree(d)
@@ -652,7 +656,7 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--jobs", type=int, default=10)
     r.add_argument("--case", action="append", help="select a named case from the plan")
-    r.add_argument("--view", choices=("gui", "capture"), help="observe V3 plans as they are computed")
+    r.add_argument("--view", choices=("gui", "capture"), help="observe V3 plans live; use --jobs 1 to keep one window across scenes")
     r.add_argument("--view-model", help="override the model only for a new viewer session")
     r.add_argument("--view-speed", type=float, default=1., help="GUI rate, 0 for unlimited")
     r.add_argument("--resident-mppi", action="store_true",

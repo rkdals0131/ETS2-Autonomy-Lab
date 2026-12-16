@@ -12,12 +12,12 @@ import numpy as np
 class Figure:
     """Latest-frame GUI or lossless frame delivery to a video encoder."""
 
-    def __init__(self, stack, folder, title, speed, capture, fps, stills):
+    def __init__(self, stack, folder, speed, capture, fps, stills):
         folder.mkdir(exist_ok=True, parents=True)
         self.speed = speed
-        self.start = None
+        self.reset(folder)
         self.capture = capture
-        command = [Path(__file__).with_name("figure.exe"), title]
+        command = [Path(__file__).with_name("figure.exe"), folder.name.partition("__")[0]]
         sink = None
         if capture:
             command.extend(map(str, stills))
@@ -27,7 +27,7 @@ class Figure:
                 "-s", "1600x900", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset",
                 "veryfast", "-threads", "3", "-crf", "15", "-pix_fmt", "yuv420p",
                 "-movflags", "+faststart", folder/"drive.mp4"], stdin=sp.PIPE, stdout=sp.DEVNULL))
-        self.proc = stack.enter_context(sp.Popen(command, stdin=sp.PIPE, cwd=folder,
+        self.proc = stack.enter_context(sp.Popen(command, stdin=sp.PIPE, cwd=folder if capture else folder.parent,
             stdout=sink.stdin if sink else sp.DEVNULL))
         if sink:
             sink.stdin.close()
@@ -37,6 +37,10 @@ class Figure:
             self.worker = Thread(target=self.draw)
             self.worker.start()
             stack.callback(self.close)
+
+    def reset(self, folder):
+        self.start = None
+        self.scene = folder.name
 
     def finish_video(self, sink):
         self.proc.stdin.close()
@@ -64,23 +68,25 @@ class Figure:
 
     def show(self, t, *frame):
         if self.capture:
-            self.send(t, *frame)
+            self.send(None, t, *frame)
         elif self.worker.is_alive():
             if self.speed > 0:
                 if self.start is None:
                     self.start = monotonic()-t/self.speed
                 sleep(max(0, self.start+t/self.speed-monotonic()))
             try:
-                self.pending.put_nowait((t,*frame))
+                self.pending.put_nowait((self.scene,t,*frame))
             except Full:
                 pass
 
-    def send(self, t, v, steer, value, lines, boxes):
+    def send(self, scene, t, v, steer, value, lines, boxes):
         row = [t, v, steer, value, len(lines), len(boxes)]
         for kind, pts in lines:
             row.extend((kind, len(pts)))
             row.extend(np.asarray(pts).round(4).ravel().tolist())
         for box in boxes:
             row.extend(box)
-        self.proc.stdin.write((" ".join(map(str,row))+"\n").encode())
+        # The GUI may skip frames. Each frame identifies its own scene, including at a transition.
+        prefix = scene+"\t" if scene else ""
+        self.proc.stdin.write((prefix+" ".join(map(str,row))+"\n").encode())
         self.proc.stdin.flush()

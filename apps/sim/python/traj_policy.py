@@ -340,7 +340,7 @@ class Mppi:
         self.log = gzip.open(args.log, "wt", encoding="utf-8", newline="\n")
 
 
-def serve_mppi(args):
+def serve_mppi(args, view=None):
     """One Windows pipe per episode. Only the owning batch supplies paths, via stdin."""
     from contextlib import redirect_stderr
     from multiprocessing.connection import Listener
@@ -362,7 +362,9 @@ def serve_mppi(args):
                     policy.reset_episode(args)
                 # LineProcess writes each scene in one message. An empty line ends the episode.
                 scenes = iter(lambda: conn.recv_bytes().decode("utf-8"), "\n")
-                run_policy(policy, args, scenes, lambda line: conn.send_bytes((line + "\n").encode()), start)
+                if view:
+                    view.reset(folder)
+                run_policy(policy, args, scenes, lambda line: conn.send_bytes((line + "\n").encode()), start, view)
             conn.send_bytes(b"done\n")
     return 0
 
@@ -417,8 +419,6 @@ def main(argv=None):
         p.error("--collect-rig requires --v3-teacher or RAW --v3 and --log or --serve")
     if args.cmd == "mppi" and (args.empty_road_filter or args.carry_plan or args.transition_cost) and not args.v2:
         p.error("--empty-road-filter, --carry-plan and --transition-cost require --v2")
-    if args.cmd == "mppi" and args.serve:
-        return serve_mppi(args)
     if getattr(args, "view", None):
         if not args.v3 or not args.log:
             p.error("--view requires --v3 and --log")
@@ -427,7 +427,11 @@ def main(argv=None):
         from viewer.city import City
         with ExitStack() as stack:
             view = City(stack, args)
+            if args.serve:
+                return serve_mppi(args, view)
             return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START, view)
+    if args.cmd == "mppi" and args.serve:
+        return serve_mppi(args)
     return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START)
 
 

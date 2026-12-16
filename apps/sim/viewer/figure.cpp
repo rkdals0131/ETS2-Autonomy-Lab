@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <vector>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
 #include <cmath>
 #include <chrono>
@@ -67,6 +68,7 @@ struct Canvas {
 #include <sstream>
 Frame f;
 string caption;
+filesystem::path scene;
 constexpr RGB32 ink = 0x252525, green = 0x20833e, orange = 0xd95319;
 void render(Graphics &g) {
     g.Clear(rgb(white));
@@ -160,11 +162,20 @@ void save() {
     CLSID png = {0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0, 0, 0xf8, 0x1e, 0xf3, 0x2e}};
     wstring name =
         wstring(L"frame-") + to_wstring(lround(f.t * 1000)) + L".png";
-    if (bmp.Save(name.c_str(), &png, nullptr) != Ok)
+    if (bmp.Save((scene / name).c_str(), &png, nullptr) != Ok)
         throw runtime_error("PNG write failed");
 }
 
 bool readFrame(string row) {
+    const auto tab = row.find('\t');
+    if (tab != string::npos) {
+        const filesystem::path folder(u8string(row.begin(), row.begin() + tab));
+        if (folder.has_parent_path() || folder == "." || folder == "..")
+            return false;
+        scene = folder;
+        caption = row.substr(0, min(tab, row.find("__")));
+        row.erase(0, tab + 1);
+    }
     istringstream s(row);
     int nl, nb;
     if (!(s >> f.t >> f.v >> f.steer >> f.value >> nl >> nb))

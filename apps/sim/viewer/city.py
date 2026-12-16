@@ -11,10 +11,12 @@ from .figure import Figure
 class City:
     def __init__(self, stack, args):
         folder = Path(args.log).parent
-        title = folder.name.split("__")[0].replace("s42-sd-", "").replace("s47-sd-", "")
-        self.figure = Figure(stack, folder, title + "   /   V3", args.view_speed,
-                             args.view == "capture", 10, [50,100])
+        self.figure = Figure(stack, folder, args.view_speed, args.view == "capture", 10, [50,100])
         self.history = deque(maxlen=50)
+
+    def reset(self, folder):
+        self.history.clear()
+        self.figure.reset(folder)
 
     def show(self, scene, answer):
         ego = scene["ego"]
