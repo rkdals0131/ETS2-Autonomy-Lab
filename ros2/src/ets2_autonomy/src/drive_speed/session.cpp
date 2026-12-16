@@ -29,7 +29,7 @@
 #include "control/lane_change_request.hpp"
 #include "control/lane_change_log.hpp"
 #include "control/lcc_state.hpp"
-#include "control/traj_reference.hpp"
+#include "control/policy_drive.hpp"
 #include "control/cruise_button.hpp"
 #include "control/lane_source.hpp"
 #include "control/frame_inputs.hpp"
@@ -165,9 +165,7 @@ End DriveSession::session(double set_speed) {
     // MPPI's planned path as LCC's reference while MPPI drives (traj_reference.hpp); whether it was last frame; the
     // lane in use the truck is off sideways while MPPI drives, kept (its path, said once; 0 none).
     TrajReference mppi_ref;bool mppi_ref_last=false;long long mppi_off_path=0;
-    // MPPI's steering held at a standstill, and LCC's and MPPI's joined where they jump (direct_control.hpp); the
-    // answer and the hold MPPI steered with last frame.
-    DirectHold mppi_hold;SteerJoin steer_join;int64_t mppi_steered_stamp=0;bool mppi_held_last=false;
+    mppi::DirectDrive direct;
     // The driver's steering: yields LCC, and ends both when it goes on (lcc_state.hpp).
     DriverSteering driver_stick;
     // Cruise mode: the game's cruise control is still on at arm. A light brake cancels it
@@ -288,13 +286,12 @@ End DriveSession::session(double set_speed) {
             // Through junction_turns: a lane with a wide turn spliced in is extended from its unspliced copy.
             if(lane) try {junction_turns.extend(*lane,lane_source.file(lane_side));} catch(const std::exception& e) {moved=true;problem=e.what();}
             if(lane_side!=0 && problem.starts_with("Cannot open lane file ")) problem="side lane gone with the main reset";
-            const bool turn_hold_main=lane && !moved && lane_side==0 && !driver_steering && lane->remaining()>50 &&
-                lane->project(rear_point(frame)[0],rear_point(frame)[1],lane->progress,lane->progress+LanePath::track_window_m).d<=0.75*lane->width+1.5;
-            const bool mppi_keeps=lane && mppi_ref_last && !driver_steering;
+            const bool keep_lane=lane && mppi::keep_lane(*lane,moved,lane_side,driver_steering,mppi_ref_last,
+                                                         rear_point(frame)[0],rear_point(frame)[1]);
             if(moved && lane_side==0 && is_no_lane_error(problem)) {
                 if(problem!=file_problem) std::cout<<"Lane file: "<<problem<<"; dropping path "<<lane->path_id<<std::endl;
                 lane.reset();merge.reset();lane_problem=problem;files_checked=false;
-            } else if((!lane || !(was_on_lane || was_kept)) && !turn_hold_main && !mppi_keeps) {
+            } else if((!lane || !(was_on_lane || was_kept)) && !keep_lane) {
                 if(auto [fresh,side]=find_lane(frame);fresh) {lane=std::move(fresh);lane_side=side;lane_replaced=true;}
                 problem.clear();files_checked=false;
             } else if(moved) {
@@ -345,12 +342,8 @@ End DriveSession::session(double set_speed) {
                 if(!target) return LaneChangeRequest::Target{};
                 to=LateralController::update(*target,x,y,frame.ego_yaw,frame.vehicle->speed_mps,axles.wheelbase(),lateral_settings(*settings));
                 target_rear_x=axles.rear_x;
-                const auto& answer=mppi_state.answer;
-                const double age=answer?double(steady_ns()-answer->stamp_ns)/1e9:INFINITY;
-                const bool entered=turn_signals.by==2 && mppi_driving && !driver_steering && answer && answer->mode=="drive" &&
-                    answer->lever==side && wanted_signal==side && !mppi_state.invalid && mppi_state.child_alive &&
-                    (answer->branch=="v3-hybrid" || answer->branch=="v3-raw") &&
-                    age>=0 && age<=mppi_settings.max_age_s &&
+                const bool entered=turn_signals.by==2 && mppi::entered_request(mppi_state,mppi::age(mppi_state,steady_ns()),
+                    mppi_settings,side,wanted_signal,mppi_driving,driver_steering) &&
                     entered_adjacent(*lane,*target,x,y,to.s,side);
                 // Once inside, V3 supplies the entry heading. A second lateral
                 // launch from that heading would overshoot the target centre.
@@ -381,7 +374,7 @@ End DriveSession::session(double set_speed) {
         // never confirmed above (the request waits or was withdrawn). Re-find only while the driver steers
         // or where the lane in use ends under the truck (lane_ends_under).
         int mppi_refound=0;
-        const bool mppi_ref_on=mppi_driving && lane && mppi_state.answer && mppi_state.answer->path.size()>=2;
+        const bool mppi_ref_on=mppi_driving && lane && !mppi_state.invalid && mppi_state.answer && mppi_state.answer->path.size()>=2;
         if(mppi_ref_on) {
             const auto [x,y]=rear_point(frame);
             const auto p=lane->project(x,y,std::max(0.0,lane->progress-30),lane->progress+100);
@@ -389,9 +382,9 @@ End DriveSession::session(double set_speed) {
                 const double offset=lane->offset(x,y,p.s);
                 const int left_to=offset>0?-1:1;
                 const double front_m=frame.front_axle+settings->front_overhang_m-kinematic_axles(frame.axle_wheels,frame.grounded).rear_x;
-                const bool ends=lane_ends_under(*lane,p.s,p.s+front_m,left_to,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
+                const bool refind=mppi::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
                 std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
-                if(driver_steering || ends) found=find_lane(frame);
+                if(refind) found=find_lane(frame);
                 if(auto& [fresh,side]=found;fresh) {
                     mppi_refound=left_to;
                     std::cout<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(mppi_refound<0?"left":"right")<<" ("<<offset<<" m): lane in use path "
@@ -405,8 +398,6 @@ End DriveSession::session(double set_speed) {
             } else mppi_off_path=0;
             mppi_ref.project(*lane,mppi_state.answer->path);
         } else {mppi_ref.clear();mppi_off_path=0;}
-        const bool mppi_handback=mppi_ref_last && !mppi_ref_on;
-        mppi_ref_last=mppi_ref_on;
         const auto ref_at=[&](double s) {
             if(mppi_ref_on) if(const auto r=mppi_ref.reference(s)) return *r;
             return merge?merge->at(s):LaneMerge::Reference{0,0,0};
@@ -494,14 +485,14 @@ End DriveSession::session(double set_speed) {
             goal=LateralController::update(*lane,rear_x,rear_y,frame.ego_yaw,frame.vehicle->speed_mps,axles.wheelbase(),lateral_settings(*settings));
             path_error=goal.distance;path_offset=goal.offset;remaining=goal.remaining;
             // MPPI handed back while LCC steered on its path: LCC merges onto the lane in use from where the truck is.
-            if(mppi_handback && lcc_state==Lcc::Active) {
-                merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.vehicle->speed_mps);
+            if(mppi::handback(mppi_ref_last,mppi_ref_on,lcc_state,merge,goal.s,goal.offset,goal.heading_error,frame.vehicle->speed_mps)) {
                 std::cout<<"MPPI handed back: LCC merges onto path "<<lane->path_id<<" over "<<merge->length<<" m from "<<goal.offset<<" m"
                          <<(lane_change.changing?std::string(" (the lane change to the ")+(lane_change.changing<0?"left":"right")+" goes on)":std::string())<<std::endl;
             }
             // On the lane (the merge's path during a merge or lane change, MPPI's while it drives) and settled in it.
             fit=lane_fit(goal.offset,goal.heading_error,ref_at(goal.s).offset,lane->width,frame.vehicle->speed_mps);
         }
+        mppi_ref_last=mppi_ref_on;
         // The autopilot drives: LCC keeps its lane while the truck still overlaps it and the lane goes on.
         const bool keep=pilot_mode && pilot_started && frame.vehicle->speed_mps>steer_watch.settings.standing_mps && (!lane || goal.remaining>0);
         const auto lcc_step=lcc_machine.update(lcc,bool(lane),resident,driver_steering,fit,lane_replaced,keep);
@@ -529,7 +520,7 @@ End DriveSession::session(double set_speed) {
         lane_replaced=false;
         // Start mode: a fixed lane that the truck left is not coming back.
         if(lcc_state==Lcc::Search && lane && !resident && !acc) throw std::runtime_error("LCC lane reference lost; releasing assistance");
-        const bool steering=lcc_state==Lcc::Active,lane_frame=lane && (fit.on_lane || steering);
+        const bool steering=lcc_state==Lcc::Active,lane_frame=mppi::lane_frame(bool(lane),fit,steering);
         if(!steering && !mppi_driving) eps.reset();
         LaneMerge::Reference reference{0,0,0};
         double wheel_angle=0,wheel_rate=0;
@@ -846,17 +837,14 @@ End DriveSession::session(double set_speed) {
         last_lead=lead;
         const bool at_destination_stop=lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
         const bool at_lane_end=lead_id==lane_end_id && lane;
-        const bool arrival_standing=pilot_mode && acc_run && acc_mpc.output().mode==AccMpc::Hold && std::abs(frame.vehicle->speed_mps)<.1 && (at_destination_stop || at_lane_end);
         // MPPI (control/mppi_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
-        std::optional<DirectControl::Now> mppi_now;
+        const auto& mppi_now=direct.now;
         if(mppi_drive) {
             mppi::Frame f;
-            f.drive=true;f.make_room=room && room->controlling();f.zone_detour=zone_drive && zone_drive->controlling();f.answer=mppi_state.answer.has_value();f.invalid=mppi_state.invalid;f.child_alive=mppi_state.child_alive;
-            if(f.answer) {f.planner_drive=mppi_state.answer->mode=="drive";f.answer_age_s=double(steady_ns()-mppi_state.answer->stamp_ns)/1e9;}
+            f.drive=true;f.make_room=room && room->controlling();f.zone_detour=zone_drive && zone_drive->controlling();
             f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;
             f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.drive->steering_applied);
-            const auto why=mppi::gate(f,mppi_settings);
-            if(why==mppi::Why::Drives) mppi_now=mppi_state.answer->controls.smooth_at(f.answer_age_s);
+            const auto why=direct.select(f,mppi_state,steady_ns(),mppi_settings);
             const std::string branch=f.answer?mppi_state.answer->branch:std::string();
             if(mppi_state.changed(why)) {
                 if(mppi_now) std::cout<<"MPPI drives: branch "<<branch<<", answer "<<std::lround(f.answer_age_s*1000)<<" ms old"<<std::endl;
@@ -889,14 +877,8 @@ End DriveSession::session(double set_speed) {
             steer_cycle.want(SteerSource::Lcc,steering_target,steering_rate);
         } else if(!steering && steer_out.hold_wheel && lcc && !driver_steering)
             command.steering=float(wheel_hold_input(settings->relative_steering,frame.drive->steering_applied,frame.vehicle->speed_mps));
-        if(mppi_now) {
-            const auto held=mppi_hold.update(frame.vehicle->speed_mps,direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2),
-                                             frame.drive->steering_applied,AccMpc::standstill_mps);
-            const bool restart=mppi_state.answer->stamp_ns!=mppi_steered_stamp || held.has_value()!=mppi_held_last;
-            mppi_steered_stamp=mppi_state.answer->stamp_ns;mppi_held_last=held.has_value();
-            steer_cycle.want(SteerSource::Direct,held?*held:direct_steer(*mppi_now),held?0:mppi_now->rate,restart);
-            if(held) dbg.mppi["held"]=*held;
-        } else {mppi_hold.reset();mppi_held_last=false;}
+        if(const auto held=direct.steer(steer_cycle,mppi_state,frame.vehicle->speed_mps,frame.drive->steering_applied,style.accel_mps2))
+            dbg.mppi["held"]=*held;
         // The PID (speed_pid.hpp); the MPC below replaces its pedals.
         const auto effort=speed_pid.update(speed_target,frame.vehicle->speed_mps,dt,
             {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});
@@ -921,31 +903,17 @@ End DriveSession::session(double set_speed) {
                 dbg.resume=release.why;
             }
             in.resume=(std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2) || stop_frame.resume || release.resume;
-            // MPPI's request goes to the allocator; one to move out of HOLD also resumes the ACC.
+            in.accel_max_mps2=style.accel_mps2;in.set_speed_down_mps2=style.set_speed_down_mps2;
             if(mppi_now) {
-                in.accel_request_mps2=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
-                if(dbg.vehicle_id) {
-                    const auto guarded=acc_leads::protect_stopped_vehicle(in.accel_request_mps2,dbg.vehicle_gap,dbg.vehicle_speed,in.ego_speed_mps);
-                    if(guarded<in.accel_request_mps2) dbg.mppi["vehicle_brake"]=guarded;
-                    in.accel_request_mps2=guarded;
-                }
-                const bool kept_standing=arrival_standing && in.accel_request_mps2>0;
-                if(kept_standing!=mppi_arrival_hold) {
-                    if(kept_standing) std::cout<<"MPPI asks "<<in.accel_request_mps2<<" m/s^2 at the arrival; the truck stands until it is done"<<std::endl;
-                    mppi_arrival_hold=kept_standing;
-                }
-                if(kept_standing) {dbg.mppi["arrival_hold"]=true;in.accel_request_mps2=0;}
-                if(in.accel_request_mps2>0 && acc_mpc.output().mode==AccMpc::Hold) in.resume=true;
-                const double curve_floor=clead_active?curve_lead::request_floor(clead,frame.vehicle->speed_mps,settings->curve_early_s,
-                                                                          AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg)):NAN;
-                const bool floored=curve_floor<in.accel_request_mps2;
-                if(floored!=mppi_curve_floor) {
-                    if(floored) std::cout<<"MPPI braking raised for the curve: "<<curve_floor<<" m/s^2 (MPPI asked "<<in.accel_request_mps2<<", "<<clead.distance
-                                         <<" m to "<<clead.speed<<" m/s at "<<frame.vehicle->speed_mps<<" m/s)"<<std::endl;
-                    else std::cout<<"MPPI braking for the curve: MPPI's own again"<<std::endl;
-                    mppi_curve_floor=floored;
-                }
-                if(floored) {dbg.mppi["curve_floor"]=curve_floor;in.accel_request_mps2=curve_floor;}
+                const auto adjusted=mppi::request(in,*mppi_now,acc_mode_last,dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,
+                    pilot_mode && acc_run && (at_destination_stop || at_lane_end),clead_active?&clead:nullptr,
+                    settings->curve_early_s,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg));
+                if(adjusted.vehicle_brake) dbg.mppi["vehicle_brake"]=in.accel_request_mps2;
+                if(adjusted.arrival_hold) dbg.mppi["arrival_hold"]=true;
+                if(adjusted.curve_floor) dbg.mppi["curve_floor"]=in.accel_request_mps2;
+                if(adjusted.arrival_hold && !mppi_arrival_hold) std::cout<<"MPPI: holding at arrival"<<std::endl;
+                if(adjusted.curve_floor!=mppi_curve_floor) std::cout<<"MPPI curve braking: "<<(adjusted.curve_floor?"on":"off")<<std::endl;
+                mppi_arrival_hold=adjusted.arrival_hold;mppi_curve_floor=adjusted.curve_floor;
             } else {
                 mppi_curve_floor=false;mppi_arrival_hold=false;
                 // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).
@@ -961,7 +929,6 @@ End DriveSession::session(double set_speed) {
             // alone, or with a trailer and the job's cargo), and the applied pedals and retarder
             // so the driver's own throttle teaches it too.
             in.pitch_rad=grade.grade;in.mass_prior_kg=mass_prior_kg;
-            in.accel_max_mps2=style.accel_mps2;in.set_speed_down_mps2=style.set_speed_down_mps2;
             in.actuation_valid=frame.actuation && now-frame.actuation_time<=200ms;
             if(in.actuation_valid) {in.throttle_applied=frame.actuation->throttle_applied;in.brake_applied=frame.actuation->brake_applied;}
             in.retarder_applied=frame.powertrain && now-frame.powertrain_time<=200ms?int32_t(frame.powertrain->retarder_step):-1;
@@ -970,9 +937,9 @@ End DriveSession::session(double set_speed) {
             // without sending this frame (the release follows; the last command sent was finite).
             if(acc_run && out.status==AccMpc::NonFinite) {std::cout<<"ACC MPC output not finite; releasing control"<<std::endl;return ending(End::Released,"acc_fault","ACC MPC output not finite");}
             stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !turn_wait);
-            command.throttle=acc_run?float(out.throttle):0.f;
-            if(enabled_axes&4) {command.brake=acc_run?float(out.brake):0.f;command.retarder_step=acc_run?int8_t(out.retarder_step):int8_t(0);command.engine_brake=acc_run && out.engine_brake;}
-            else command.brake=acc_run?float(AccMpc::folded_brake(out)):0.f;
+            const auto pedals=mppi::actuators(out,acc_run,enabled_axes&4);
+            command.throttle=pedals.throttle;command.brake=pedals.brake;
+            command.retarder_step=int8_t(pedals.retarder_step);command.engine_brake=pedals.engine_brake;
             // Autopilot: the arrival (autopilot.hpp), the ACC holding the truck at standstill at the planner's
             // destination stop or at the lane's end: the parking brake, then the session ends and the driver
             // drives on (destination_arrived at the destination stop and the route's end, else lane_end).
@@ -1145,7 +1112,7 @@ End DriveSession::session(double set_speed) {
             }
             command.gear_up_presses+=zone_up;
         }
-        if(const auto input=steer_cycle.step(eps,steer_join,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings))) command.steering=float(*input);
+        if(const auto input=direct.step(steer_cycle,eps,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings))) command.steering=float(*input);
         // A detour that started this frame replaced MPPI's command: MPPI has handed back (the gate says so from the next frame).
         if(mppi_now && ((room && room->controlling()) || (zone_drive && zone_drive->controlling()))) {
             const auto why=room && room->controlling()?mppi::Why::MakeRoom:mppi::Why::ZoneDetour;

@@ -368,7 +368,7 @@ int GtDrive::run() {
     mppi_settings.max_age_s=node->declare_parameter("mppi_max_age_s",mppi_settings.max_age_s);
     if(!std::isfinite(mppi_settings.max_age_s) || mppi_settings.max_age_s<=0) throw std::runtime_error("mppi_max_age_s must be finite and positive");
     auto mppi_sub=mppi_drive?drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10),[&](std_msgs::msg::String::SharedPtr m) {
-        try {mppi_state.receive(nlohmann::json::parse(m->data));} catch(const std::exception& e) {mppi_state.invalid=true;mppi_state.invalid_why=std::string("unreadable: ")+e.what();}
+        try {mppi_state.receive(nlohmann::json::parse(m->data));} catch(const std::exception& e) {mppi_state.answer.reset();mppi_state.invalid=true;mppi_state.invalid_why=std::string("unreadable: ")+e.what();}
     }):nullptr;
     if(mppi_drive) std::cout<<"MPPI drive: the planner's answers on /ets2/planning/mppi steer and accelerate while at most "<<mppi_settings.max_age_s<<" s old"
                              <<" (LCC keeps the lane on MPPI's path; no make_room reverse while MPPI drives; a maneuver hands MPPI back)"<<std::endl;

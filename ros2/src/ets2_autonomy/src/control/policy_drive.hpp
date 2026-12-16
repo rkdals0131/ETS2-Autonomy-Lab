@@ -1,0 +1,118 @@
+#pragma once
+#include "control/mppi_drive.hpp"
+#include "control/curve_lead.hpp"
+#include "control/lcc_state.hpp"
+#include "control/traj_reference.hpp"
+
+namespace mppi {
+
+// Both adapters timestamp the observation, not the completion of inference.
+inline void receive_policy(State& state,nlohmann::json& reply,const nlohmann::json& pose,int64_t stamp_ns) {
+    reply["kind"]="answer";
+    reply["mode"]="drive";
+    reply["stamp_ns"]=stamp_ns;
+    reply["pose"]=pose;
+    state.receive(reply);
+}
+
+inline double age(const State& state,int64_t now_ns) {
+    return state.answer?double(now_ns-state.answer->stamp_ns)/1e9:INFINITY;
+}
+
+inline bool entered_request(const State& state,double age_s,const Settings& settings,int side,
+                            std::optional<int> wanted,bool driving,bool driver_steering) {
+    const auto& a=state.answer;
+    return driving && !driver_steering && a && a->mode=="drive" && a->lever==side && wanted==side &&
+           !state.invalid && state.child_alive && (a->branch=="v3-hybrid" || a->branch=="v3-raw") &&
+           age_s>=0 && age_s<=settings.max_age_s;
+}
+
+// Stay on the lane through a wide turn or while following the previous policy reference.
+inline bool keep_lane(const LanePath& lane,bool moved,int side,bool driver_steering,bool policy_reference,
+                      double x,double y) {
+    if(driver_steering) return false;
+    if(policy_reference) return true;
+    return !moved && side==0 && lane.remaining()>50 &&
+           lane.project(x,y,lane.progress,lane.progress+LanePath::track_window_m).d<=.75*lane.width+1.5;
+}
+
+inline bool lane_frame(bool lane,const LaneFit& fit,bool steering) {return lane && (fit.on_lane || steering);}
+
+template<class LaneS>
+bool refind(const LanePath& lane,double rear_s,double front_m,int side,bool driver_steering,LaneS lane_s) {
+    return driver_steering || lane_ends_under(lane,rear_s,rear_s+front_m,side,lane_s);
+}
+
+inline bool handback(bool was_on,bool on,Lcc lcc,std::optional<LaneMerge>& merge,
+                     double s,double offset,double heading,double speed) {
+    if(!was_on || on || lcc!=Lcc::Active) return false;
+    merge=LaneMerge::start(s,offset,heading,speed);
+    return true;
+}
+
+struct DirectDrive {
+    DirectHold hold;
+    SteerJoin join;
+    int64_t last_stamp=0;
+    bool was_held=false;
+    std::optional<DirectControl::Now> now;
+    Why why=Why::Off;
+
+    Why select(Frame& f,const State& state,int64_t time_ns,const Settings& settings) {
+        f.answer=state.answer.has_value();
+        f.invalid=state.invalid;
+        f.child_alive=state.child_alive;
+        f.planner_drive=f.answer && state.answer->mode=="drive";
+        f.answer_age_s=age(state,time_ns);
+        why=gate(f,settings);
+        now.reset();
+        if(why==Why::Drives) now=state.answer->controls.smooth_at(f.answer_age_s);
+        return why;
+    }
+
+    std::optional<float> step(SteerCycle& cycle,VirtualEps& eps,double applied,double speed,double dt,
+                              const VirtualEps::Settings& settings) {
+        const auto input=cycle.step(eps,join,applied,speed,dt,settings);
+        if(!input) return {};
+        return float(*input);
+    }
+
+    std::optional<double> steer(SteerCycle& cycle,const State& state,double speed,double applied,double max_accel) {
+        if(!now) {hold.reset();was_held=false;return {};}
+        const auto held=hold.update(speed,direct_accel(*now,direct_brake_max_mps2,max_accel),applied,AccMpc::standstill_mps);
+        const bool restart=state.answer->stamp_ns!=last_stamp || held.has_value()!=was_held;
+        last_stamp=state.answer->stamp_ns;
+        was_held=held.has_value();
+        cycle.want(SteerSource::Direct,held?*held:direct_steer(*now),held?0:now->rate,restart);
+        return held;
+    }
+};
+
+// The actuator channels available to the game relay. Keep the same precision in SIL.
+inline AccMpc::Output actuators(AccMpc::Output out,bool enabled,bool auxiliary) {
+    out.throttle=enabled?float(out.throttle):0.f;
+    out.brake=enabled?float(auxiliary?out.brake:AccMpc::folded_brake(out)):0.f;
+    if(!enabled || !auxiliary) {out.retarder_step=0;out.engine_brake=false;}
+    return out;
+}
+
+struct Adjustments {
+    bool vehicle_brake=false,arrival_hold=false,curve_floor=false;
+};
+
+inline Adjustments request(AccMpc::Input& in,const DirectControl::Now& now,uint8_t mode,
+                           double vehicle_gap,double vehicle_speed,bool arrival,
+                           const curve_lead::Lead* curve,double early_s,double brake_limit) {
+    const double raw=direct_accel(now,direct_brake_max_mps2,in.accel_max_mps2);
+    double& a=in.accel_request_mps2;
+    a=acc_leads::protect_stopped_vehicle(raw,vehicle_gap,vehicle_speed,in.ego_speed_mps);
+    const bool guarded=a<raw;
+    const bool hold=arrival && mode==AccMpc::Hold && std::abs(in.ego_speed_mps)<AccMpc::standstill_mps && a>0;
+    if(hold) a=0;
+    const double floor=curve?curve_lead::request_floor(*curve,in.ego_speed_mps,early_s,brake_limit):NAN;
+    const bool floored=floor<a;
+    if(floored) a=floor;
+    if(a>0 && mode==AccMpc::Hold) in.resume=true;
+    return {guarded,hold,floored};
+}
+} // namespace mppi

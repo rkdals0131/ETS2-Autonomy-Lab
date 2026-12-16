@@ -4,7 +4,7 @@
 // application, with values worked out by hand.
 #include "control/lane_change_log.hpp"
 #include "control/lcc_state.hpp"
-#include "control/mppi_drive.hpp"
+#include "control/policy_drive.hpp"
 #include "control/traj_reference.hpp"
 #include "planner/mppi_child.hpp"
 #include <gtest/gtest.h>
@@ -107,7 +107,7 @@ TEST(MppiDrive,StateFollowsTheMessages) {
     // An answer that does not parse holds the fallback until a good one.
     auto bad=answer();bad["controls"]["steer"]=nlohmann::json::array({0.0,NAN});
     st.receive(answer());st.receive(bad);
-    EXPECT_TRUE(st.invalid);EXPECT_TRUE(st.answer);
+    EXPECT_TRUE(st.invalid);EXPECT_FALSE(st.answer);
     st.receive(answer());EXPECT_FALSE(st.invalid);
     // The reason is said when it changes only.
     EXPECT_TRUE(st.changed(mppi::Why::Stale));EXPECT_FALSE(st.changed(mppi::Why::Stale));EXPECT_TRUE(st.changed(mppi::Why::Drives));
@@ -507,3 +507,85 @@ TEST(MppiChildProcess,AnswersThenReportsItsExit) {
     EXPECT_EQ(got[2].at("kind"),"child");EXPECT_EQ(got[2].at("state"),"exited");
 }
 #endif
+
+/// 두 어댑터가 같은 관측을 받으면 정지 조향 유지, 새 응답 연결, 제동과 제어권 복귀 결과가 같다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(MppiDrive,GameAndCityDirectCommands) {
+    mppi::State game,city;
+    mppi::DirectDrive drive[2];
+    VirtualEps eps[2];
+    AccMpc acc[2];
+    const nlohmann::json pose={10,0,0};
+    // 도착 직후에는 ACC가 이미 HOLD에 들어가 있어야 한다.
+    for(auto& controller:acc) {
+        AccMpc::Input stopped;stopped.enable=true;
+        for(int j=0;j<10;++j) controller.update(stopped,j*.05);
+        ASSERT_EQ(controller.output().mode,AccMpc::Hold);
+    }
+    const curve_lead::Lead curve{10,2,10};
+    for(int k=0;k<10;++k) {
+        SCOPED_TRACE(k);
+        const int64_t t=1000000000LL+k*100000000LL;
+        const double speed=k<2?0.:k<5?5.:10.;
+        const double steer=k==0?.2:-.4;
+        const double accel=k==0 || k==4?-4.:.6;
+        nlohmann::json reply={{"controls",{{"dt",.1},{"steer",{steer,steer+.04,steer}},{"accel",{accel,accel}}}},
+                              {"traj",{{0.,0.,0.,0.,speed},{1.,speed,0.,0.,speed}}}};
+        if(k==6) reply.erase("controls");
+        game.receive(MppiChild::answer_message(reply.dump(),t,0,t,t,"drive",pose));
+        mppi::receive_policy(city,reply,pose,t);
+        const auto reason=k==6?mppi::Why::Invalid:k==7?mppi::Why::Stale:k==8?mppi::Why::DriverSteering:mppi::Why::Drives;
+        AccMpc::Output pedals[2];
+        std::optional<float> steering[2];
+        double request[2]{};
+        for(int i=0;i<2;++i) {
+            const auto& state=i?city:game;
+            auto f=driving();f.driver_steering=k==8;
+            ASSERT_EQ(drive[i].select(f,state,t+(k==7?310000000:50000000),{}),reason);
+            SteerCycle cycle;
+            cycle.want(SteerSource::Lcc,0.,0.);
+            const auto held=drive[i].steer(cycle,state,speed,.15,1.);
+            EXPECT_EQ(bool(held),k==0);
+            steering[i]=drive[i].step(cycle,eps[i],.15,speed,.1,{});
+            AccMpc::Input in;in.enable=true;in.ego_speed_mps=speed;in.set_speed_mps=k==0?0:15;in.accel_max_mps2=1;
+            in.gear=5;in.engine_rpm=1100;
+            if(drive[i].now) {
+                const auto adjusted=mppi::request(in,*drive[i].now,acc[i].output().mode,k==2?2.:INFINITY,0.,
+                                                   k==1,k==3?&curve:nullptr,0.,3.);
+                EXPECT_EQ(adjusted.arrival_hold,k==1);
+                EXPECT_EQ(adjusted.vehicle_brake,k==2);
+                EXPECT_EQ(adjusted.curve_floor,k==3);
+                request[i]=in.accel_request_mps2;
+            }
+            pedals[i]=mppi::actuators(acc[i].update(in,1+k*.1),true,true);
+        }
+        EXPECT_EQ(steering[0],steering[1]);
+        EXPECT_EQ(drive[0].join.target().steer,drive[1].join.target().steer);
+        EXPECT_EQ(drive[0].join.target().rate,drive[1].join.target().rate);
+        if(k==0 || k==1) EXPECT_NEAR(drive[0].join.target().steer,.15,1e-9);
+        if(k==1) EXPECT_TRUE(drive[0].join.joining());
+        EXPECT_EQ(request[0],request[1]);
+        if(k==1) EXPECT_EQ(request[0],0.);
+        if(k==2) EXPECT_LE(request[0],-1.25);
+        if(k==3) EXPECT_LT(request[0],0.);
+        if(k==4) {EXPECT_EQ(request[0],-4.);EXPECT_GT(pedals[0].brake,0);}
+        EXPECT_EQ(pedals[0].mode,pedals[1].mode);
+        EXPECT_EQ(pedals[0].throttle,pedals[1].throttle);
+        EXPECT_EQ(pedals[0].brake,pedals[1].brake);
+        EXPECT_EQ(pedals[0].retarder_step,pedals[1].retarder_step);
+        EXPECT_EQ(pedals[0].engine_brake,pedals[1].engine_brake);
+    }
+}
+
+/// 사용 차로를 벗어나도 차로가 계속되면 유지하고 운전자 조향 또는 차로 끝에서만 다시 찾는다.
+/// [단위 시험](../../../../docs/requirements.md#req-ets-follow)
+TEST(MppiDrive,RetainedLaneUntilEndOrDriver) {
+    LanePath lane(std::vector<std::array<double,2>>{{0.,-4.5},{100.,-4.5}},4.5);
+    lane.path_id=7;lane.end_reason="road_end";
+    const auto local=[](double s){return s;};
+    EXPECT_TRUE(mppi::lane_frame(true,LaneFit{},true));
+    EXPECT_FALSE(mppi::lane_frame(false,LaneFit{},true));
+    EXPECT_FALSE(mppi::refind(lane,20,5,-1,false,local));
+    EXPECT_TRUE(mppi::refind(lane,20,5,-1,true,local));
+    EXPECT_TRUE(mppi::refind(lane,96,5,-1,false,local));
+}

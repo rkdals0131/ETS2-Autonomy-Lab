@@ -132,7 +132,7 @@ struct State {
         }
         std::string why;
         if(auto a=answer_from(m,why)) {answer=std::move(a);invalid=false;invalid_why.clear();child_alive=true;}
-        else {invalid=true;invalid_why=why;}
+        else {answer.reset();invalid=true;invalid_why=why;}
     }
     // Whether the reason changed since the last call (the caller logs it then).
     bool changed(Why now) {
