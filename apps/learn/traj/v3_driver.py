@@ -27,11 +27,12 @@ def measured_edge(scene, w):
 
 
 class V3Driver:
-    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None):
+    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None):
         self.net = V3()
         load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
         self.net.half().cuda().eval()
         self.hybrid = hybrid
+        self.value_weight = value_weight
         self.audit = audit
         self.expert = expert
         self.decoder = teacher.CoupledDecoder() if audit or expert else None
@@ -70,11 +71,11 @@ class V3Driver:
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for _ in range(3):
-                self.net(tensors, hybrid=self.hybrid, empty=False)
+                self.net(tensors, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
         stream.synchronize()
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph, stream=stream):
-            result = self.net(tensors, hybrid=self.hybrid, empty=False)
+            result = self.net(tensors, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
             self.result = result
             self.out = torch.cat((result["choice"].float(), result["scores"].flatten(),
                                   result["traj"][..., :4].flatten(), result["selected_controls"].flatten(),

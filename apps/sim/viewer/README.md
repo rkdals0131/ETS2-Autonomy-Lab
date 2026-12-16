@@ -1,5 +1,25 @@
 # sim_city에서 V3 관찰하기
 
+## Stage 5A 개발 장면 다섯 개를 차례로 보기
+
+Pixi와 학습용 CUDA 가상 환경, 지도, 모델, 시뮬레이터와 뷰어가 준비된 PC에서 저장소 루트의 PowerShell을 열고 실행한다.
+
+~~~powershell
+.\apps\sim\viewer\Demo.cmd
+~~~
+
+기본 모델은 Stage 4B E2다. 디종에서 옆 차로가 열려 있을 때와 막혀 있을 때를 각각 25초씩 비교한다. 칼레에서는 저속 선행차와 정지한 차량을 각각 30초씩 관찰하고, 마지막으로 신호등 앞에서 정지했다가 출발하는 장면을 40초 동안 본다. 시뮬레이션 시간 기준 총 150초이며, 각 창은 2배속으로 재생한 뒤 닫힌다. 다음 장면을 불러오는 데 시간이 걸릴 수 있다. 차량이 실제로 추월할지, 어디에서 멈출지는 모델이 결정한다.
+
+~~~powershell
+.\apps\sim\viewer\Demo.cmd v3
+.\apps\sim\viewer\Demo.cmd e2 --case city
+.\apps\sim\viewer\Demo.cmd --view-model "apps\learn\runs\v3-stage5\v3\r0_s5\best.pt" --case open
+~~~
+
+`--case` 뒤에 `open`, `blocked`, `follow`, `stop`, `city` 중 하나를 지정하면 그 장면만 실행한다. 모델 경로는 저장소 루트 기준 또는 절대 경로로 지정한다. 실행 계획과 기록은 매번 `apps/sim/out/observations/` 아래에 실행 시각으로 구분해 저장한다. 이 데모는 실제 게임을 실행하지 않는다.
+
+## 기존 교통 시나리오와 뷰어 빌드
+
 처음에는 MinGW g++가 있는 PowerShell에서 apps/sim/viewer/build.ps1을 실행한다. Traffic.cmd의 기본 사례는 blocked이며 open, follow, stop도 지정할 수 있다. 프로젝트 루트에서 아래처럼 실행한다.
 
 ~~~powershell

@@ -227,7 +227,8 @@ class Mppi:
 
     def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
                  learned=None, refined=None, rescored=None, v2=None, empty_road_filter=False, carry_plan=False,
-                 transition_cost=False, v3_teacher=False, collect_rig=None, v3=None, v3_hybrid=False, v3_audit=False):
+                 transition_cost=False, v3_teacher=False, collect_rig=None, v3=None, v3_hybrid=False, v3_audit=False,
+                 v3_value_weight=None):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
@@ -245,7 +246,7 @@ class Mppi:
                 raise RuntimeError("V3Driver requires CUDA")
             from traj.v3_driver import V3Driver
             expert = P.RoadMppi(cfg, device=device, seed=seed) if collect_rig else None
-            driver = V3Driver(v3, v3_hybrid, v3_audit, expert)
+            driver = V3Driver(v3, v3_hybrid, v3_audit, expert, value_weight=v3_value_weight)
             driver.reset_episode(seed)
             learned = v3
         elif v2:
@@ -384,6 +385,7 @@ def main(argv=None):
     mp.add_argument("--view", choices=("gui", "capture"))
     mp.add_argument("--view-speed", type=float, default=1.)
     mp.add_argument("--v3-hybrid", action="store_true")
+    mp.add_argument("--v3-value-weight", type=float)
     mp.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
     mp.add_argument("--collect-rig", choices=("solo", "single", "double", "traffic", "traffic-solo", "traffic-single", "traffic-double"), help="write offline v3 supervision next to --log")
     policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
@@ -434,7 +436,8 @@ def make_policy(args):
         overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
         return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
                     args.learned, args.refined, args.rescored, args.v2, args.empty_road_filter, args.carry_plan,
-                    args.transition_cost, args.v3_teacher, args.collect_rig, args.v3, args.v3_hybrid, args.v3_audit)
+                    args.transition_cost, args.v3_teacher, args.collect_rig, args.v3, args.v3_hybrid, args.v3_audit,
+                    args.v3_value_weight)
     if args.cmd == "replay":
         return Replay(args.teacher)
     if args.cmd == "route_cv":

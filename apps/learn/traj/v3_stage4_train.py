@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 
 from . import v3_stage3_train as s3
+from .v3 import terminal_features
 from .v3_obs import SHAPES
 from .v3_road_data import FeatureCache, safety_legal
 from .v3_stage4_collect import check_split
@@ -107,7 +108,8 @@ def cf_forward(net, x):
         force = torch.rand_like(induced) < .5
         measured = x["induced_decel"]+.05*torch.rand_like(induced)
         features[..., 4] = torch.where(force, measured, features[..., 4])
-    heads, scores = net.scorer(x["paths"], x["request"], tuple(t.detach() for t in enc), features)
+    heads, scores = net.scorer(x["paths"], x["request"], tuple(t.detach() for t in enc), features,
+                               terminal=terminal_features(o, x["paths"]))
     return pred, logits, mean, induced, speed, acc, heads, scores
 
 

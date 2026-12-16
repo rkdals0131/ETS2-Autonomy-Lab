@@ -504,6 +504,34 @@ def physics(o, paths, controls, ids=None, world=None):
                         steer.abs().amax(-1), continuity, tail, *traffic[5:]), -1)
 
 
+def terminal_features(o, paths):
+    """8초 뒤의 속도와 차로 종료 위험, 목적지로 이어지는 구간의 비율을 계산한다."""
+    ref = o["corridor"].float()
+    end = paths[..., -1, :4].float()
+    s, d = project(ref, end[..., :2])
+    idx = station(ref, s)
+    at = take(ref, idx.round().long())
+    cap = interpolate(ref[..., 13], idx)
+    ratio = torch.where(cap < .5, 1., end[..., 3]/cap.clamp_min(.5)).clamp(0., 1.5)
+    w_end = o["corridor_meta"][:, :1]
+    goal = o["corridor_meta"][:, 2:3]
+    true_end = (w_end < 200.) & (w_end < goal-15.)
+    lane_end_risk = (1.-(w_end-s)/80.).clamp(0., 1.)*true_end.float()
+    half = at[..., 5]*.5
+    own = at[..., 10].bool() & (d.abs() <= half)
+    branch = ((at[..., 8:10] != 0) & at[..., 11:13].bool() &
+              ((at[..., 8:10]-d[..., None]).abs() <= half[..., None])).any(-1)
+    ahead = s[..., None]+torch.arange(1, 101, device=s.device)
+    in_left = (at[..., 8] != 0) & ((d-at[..., 8]).abs() <= half) & (d.abs() > half)
+    in_right = (at[..., 9] != 0) & ((d-at[..., 9]).abs() <= half) & (d.abs() > half)
+    a_idx = station(ref, ahead).round().long()
+    lane_on = torch.where(in_left[..., None], take(ref[..., 11], a_idx),
+                          torch.where(in_right[..., None], take(ref[..., 12], a_idx), take(ref[..., 10], a_idx)))
+    valid = ahead <= w_end[:, :, None]
+    fraction = (lane_on*valid).sum(-1)/valid.float().sum(-1).clamp_min(1.)
+    return torch.stack((ratio, lane_end_risk, (own | branch).float(), fraction), -1)
+
+
 class Scorer(nn.Module):
     def __init__(self):
         super().__init__()
@@ -514,8 +542,13 @@ class Scorer(nn.Module):
         self.register_buffer("courtesy_active", torch.tensor(False))
         self.court_gain = nn.Parameter(torch.tensor(0.))
         self.legacy_court = False
+        self.register_buffer("value_weight", torch.tensor(0.))
+        self.legacy_value = False
+        self.value_head = nn.Sequential(nn.Linear(D+4, 64), nn.SiLU(), nn.Linear(64, 1))
+        nn.init.zeros_(self.value_head[-1].weight)
+        nn.init.zeros_(self.value_head[-1].bias)
 
-    def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=0.):
+    def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=None, terminal=None):
         x, y, yaw, speed = paths[..., 4::5, :4].unbind(-1)
         sample = torch.stack((x/50, y/50, yaw, speed/20, accel_req[..., 4::5]), -1)
         h = self.cross(self.query(sample.flatten(-2).to(self.query[0].weight.dtype)), *enc)
@@ -534,7 +567,14 @@ class Scorer(nn.Module):
         induced = features[..., 4:5] if self.legacy_court else torch.zeros_like(features[..., 4:5])
         base = torch.cat((features[..., :4], induced, features[..., 5:16]), -1)
         phys_in = torch.cat((base.asinh(), basis, extra), -1).to(h.dtype)
-        logits = self.phys_head(phys_in) + self.scene_head(torch.cat((h, phys_in), -1))
+        scene = torch.cat((h, phys_in), -1)
+        logits = self.phys_head(phys_in) + self.scene_head(scene)
+        if terminal is not None:
+            context = scene if self.legacy_value else h
+            value = self.value_head(torch.cat((context, terminal.to(h.dtype)), -1))
+            logits = torch.cat((logits[..., :8], value), -1)
+        if value_weight is None:
+            value_weight = self.value_weight
         y = logits.float().sigmoid()
         court_phys = ((3.-features[..., 4])/2.).clamp(0., 1.)
         court_logit = logits[..., 6].float()-F.softplus(self.court_gain)*(1.-court_phys)
@@ -558,6 +598,18 @@ def load_stage12_r0(net, checkpoint):
     state.setdefault("scorer.courtesy_active", torch.tensor(False))
     net.scorer.legacy_court = "scorer.court_gain" not in state and bool(state["scorer.courtesy_active"])
     state.setdefault("scorer.court_gain", torch.tensor(0.))
+    state.setdefault("scorer.value_weight", torch.tensor(0.))
+    # v2 기록을 다시 읽을 때만 당시의 물리 특징을 포함한 입력을 복원한다.
+    key = "scorer.value_head.0.weight"
+    width = state[key].size(1) if key in state else D+4
+    net.scorer.legacy_value = width == D+25+4
+    layer = net.scorer.value_head[0]
+    if width in (D+4, D+25+4) and width != layer.in_features:
+        net.scorer.value_head[0] = nn.Linear(width, 64).to(layer.weight)
+    if not any(k.startswith("scorer.value_head.") for k in state):
+        state["scorer.value_weight"] = torch.tensor(0.)
+        for key, value in net.scorer.value_head.state_dict().items():
+            state["scorer.value_head."+key] = value
     for head in ("phys_head", "scene_head"):
         key = f"scorer.{head}.0.weight"
         if state[key].size(1) == getattr(net.scorer, head)[0].in_features-2:
@@ -575,7 +627,7 @@ class V3(Forecast):
         self.encoder.load_state_dict({k[8:]: v for k, v in checkpoint["model"].items() if k.startswith("encoder.")})
         self.world.load_state_dict({k[6:]: v for k, v in checkpoint["model"].items() if k.startswith("world.")})
 
-    def forward(self, o, hybrid=False, value_weight=0., empty=False):
+    def forward(self, o, hybrid=False, value_weight=None, empty=False):
         enc = self.encoder(o)
         knots, paths, controls, angle = self.proposal(o, enc)
         ids = world = None
@@ -587,7 +639,8 @@ class V3(Forecast):
             present = (torch.arange(K+1, device=paths.device) < K).expand(len(paths), -1)
             world = self.world(o, enc, ids, queries, present)
         features = physics(o, paths, controls, ids, world)
-        heads, scores = self.scorer(paths, controls[..., 1], enc, features, hybrid, value_weight)
+        heads, scores = self.scorer(paths, controls[..., 1], enc, features, hybrid, value_weight,
+                                    terminal_features(o, paths))
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, controls[..., 1]), -1)
         result = dict(knots=knots, paths=paths, controls=controls, features=features, heads=heads,

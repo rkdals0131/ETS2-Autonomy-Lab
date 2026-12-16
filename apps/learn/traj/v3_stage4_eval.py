@@ -13,7 +13,7 @@ from . import v3_stage3_eval as raw, v3_stage4_train as tr
 from .v3_road_data import safety_legal, decision_metrics, summarize_decisions
 from .v3_driver import V3Driver
 from . import v3_stage3_probes as previous, scorer
-from .v3 import footprints, interactions, project, station, take
+from .v3 import footprints, interactions, project, station, take, terminal_features
 
 ROOT = tr.ROOT
 BEST = ROOT/"r0_s4/best.pt"
@@ -217,7 +217,8 @@ class Frozen:
         terms = interactions(o, self.ids, *self.boxes, world, self.paths)
         f = torch.cat((torch.stack(terms[:5], -1), self.out["features"][..., 5:16],
                        torch.stack(terms[5:], -1)), -1)
-        heads, scores = self.net.scorer(self.out["paths"], self.out["controls"][..., 1], self.enc, f)
+        heads, scores = self.net.scorer(self.out["paths"], self.out["controls"][..., 1], self.enc, f,
+                                       terminal=terminal_features(o, self.out["paths"]))
         return int(scores.argmax(1)), heads[0], f[0], scores[0]
 
 

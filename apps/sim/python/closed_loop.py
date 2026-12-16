@@ -171,9 +171,14 @@ class MppiWorkers:
         if slot in self.slots and (self.slots[slot][0] != key or self.slots[slot][1].poll() is not None):
             self.stop(slot)
         if slot not in self.slots:
+            env = CB._env()
+            # 상주 워커마다 컴파일 결과를 분리하고 같은 슬롯을 다시 시작할 때만 재사용한다.
+            cache = Path(env.get("ETS2_MPPI_CACHE_ROOT", self.out / "torch_cache")).resolve() / f"slot-{slot}"
+            env["TORCHINDUCTOR_CACHE_DIR"] = str(cache / "inductor")
+            env["TRITON_CACHE_DIR"] = str(cache / "triton")
             with (self.out / f"mppi-slot{slot}.log").open("a", encoding="utf-8") as log:
                 proc = subprocess.Popen(command + " --serve", cwd=self.cwd, stdin=subprocess.PIPE,
-                                        stdout=log, stderr=subprocess.STDOUT, env=CB._env(), creationflags=self.flags)
+                                        stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=self.flags)
             self.slots[slot] = key, proc
         _, proc = self.slots[slot]
         folder = (self.out / run["name"]).resolve()

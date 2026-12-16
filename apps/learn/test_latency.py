@@ -17,6 +17,9 @@ def test_v3_inference_latency(record_property, tmp_path):
     run = {"1": "v3-stage4-b/r0_s4", "2": "v3-stage4-b/v2/r0_s4", "3": "v3-stage4-b/v3/r0_s4"}.get(
         os.environ.get("ETS2_LATENCY_STAGE4"), "v3-stage3-v3/r1_s3")
     checkpoint = Path(__file__).parent / "runs" / run / "best.pt"
+    stage5 = {"1": "v2", "2": "v2", "3": "v3"}.get(os.environ.get("ETS2_LATENCY_STAGE5"))
+    if stage5:
+        checkpoint = Path(__file__).parent / f"runs/v3-stage5/{stage5}/r0_s5/best.pt"
     random_weights = not checkpoint.is_file()
     if random_weights and os.environ.get("ETS2_LATENCY_RANDOM") != "1":
         pytest.skip(f"Missing {checkpoint}. Set ETS2_LATENCY_RANDOM=1 for a synthetic run.")
@@ -39,6 +42,8 @@ def test_v3_inference_latency(record_property, tmp_path):
     obs, _ = observe(scene)
     before = used_mib()
     driver = V3Driver(checkpoint)
+    if stage5:
+        assert driver.net.scorer.value_weight.item() == 2.
     driver.capture()  # FP16, batch 1, empty=False
     for _ in range(20):
         driver.infer(obs)

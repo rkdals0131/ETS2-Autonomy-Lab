@@ -1,6 +1,6 @@
 """Recording-time separation and coordinate invariants of traffic forecasting.
 
-검증 수준: 구성요소 시험  [interaction](traj/interaction.py) [v3](traj/v3.py) [v3_obs](traj/v3_obs.py) [v3_driver](traj/v3_driver.py) [v3_train](traj/v3_train.py) [v3_stage4_eval](traj/v3_stage4_eval.py)
+검증 수준: 구성요소 시험  [interaction](traj/interaction.py) [v3](traj/v3.py) [v3_obs](traj/v3_obs.py) [v3_driver](traj/v3_driver.py) [v3_train](traj/v3_train.py) [v3_stage4_eval](traj/v3_stage4_eval.py) [양보 감독](traj/v3_stage4_train.py) [제어 응답](../sim/python/traj_policy.py) [종단 가치](traj/v3_stage5_data.py)
 """
 import math
 import unittest
@@ -26,6 +26,192 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    @torch.no_grad()
+    def test_value_ignores_short_term_physics(self):
+        """[종단 가치](traj/v3.py)는 장면과 궤적이 같으면 직전 계획과의 차이에 영향을 받지 않는다."""
+        from traj.v3 import V3, terminal_features
+        from traj.v3_obs import observe
+        from mppi.planner import warm_scenes
+        obs, _ = observe(warm_scenes()[0])
+        o = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
+        net = V3().eval()
+        enc = net.encoder(o)
+        _, paths, controls, _ = net.proposal(o, enc)
+        terminal = terminal_features(o, paths)
+        # 초기 가중치가 0이면 입력을 잘못 연결해도 결과가 항상 같다.
+        head = net.scorer.value_head
+        head[0].weight.fill_(.003)
+        head[-1].weight.fill_(.02)
+        f = torch.zeros(1, paths.size(1), 18)
+
+        def value():
+            return net.scorer(paths, controls[..., 1], enc, f, terminal=terminal)[0][..., 8]
+
+        original = value()
+        f[..., 14] = 8.
+        torch.testing.assert_close(value(), original, rtol=0, atol=0)
+        terminal[..., 0] += 1.
+        self.assertTrue((value() > original).all())
+
+    def test_value_pair_order(self):
+        """[가치 학습](traj/v3_stage5_train.py)에서 수익이 높은 쪽을 올리고 차이가 작은 쌍은 순위 학습에서 제외한다."""
+        from traj.v3_stage5_train import ranking_loss
+        z = torch.zeros(3, 2, requires_grad=True)
+        ranking_loss(z, torch.tensor([[.8, .2], [.2, .8], [.5, .55]])).backward()
+        torch.testing.assert_close(z.grad.sign(), torch.tensor([[-1., 1.], [1., -1.], [0., 0.]]))
+
+    def test_value_launch_choice(self):
+        """[출발 평가](traj/v3_stage5_eval.py)에서 출발할 후보가 있어도 정지 후보를 고르면 출발로 세지 않는다."""
+        from traj.v3_stage5_eval import launch_choice
+        ref = torch.zeros(1, 291, 16)
+        ref[..., 0] = ref[..., 4] = torch.arange(291)
+        ref[..., 2] = 1.
+        paths = torch.zeros(1, 2, 80, 4)
+        paths[0, 1, -1] = torch.tensor([12., 0., 0., 4.])
+        safe = torch.tensor([True, True])
+        stop = launch_choice(ref, dict(paths=paths, choice=0), safe)
+        self.assertTrue(stop["safe_available"])
+        self.assertFalse(stop["selected"] or stop["safe_selected"])
+        go = dict(paths=paths, choice=1)
+        self.assertTrue(launch_choice(ref, go, safe)["safe_selected"])
+        safe[1] = False
+        risky = launch_choice(ref, go, safe)
+        self.assertTrue(risky["selected"])
+        self.assertFalse(risky["safe_available"] or risky["safe_selected"])
+
+    def test_v3_value_lane_pair(self):
+        """옆 차로가 8초 끝점에서 목적지와 연결되는 후보만 비교한다.
+        [분기 수집](traj/v3_stage5_branches.py)
+        """
+        from types import SimpleNamespace
+        from traj.v3_stage5_branches import lane_pair
+        s = np.arange(101)
+        st = SimpleNamespace(width=np.full(101, 4.), left=np.full(101, 4.), left_on=s >= 40,
+                             right=np.full(101, np.nan), right_on=np.zeros(101, bool))
+        w = SimpleNamespace(st=st, pf=SimpleNamespace(s=s), end=100.)
+        # 첫 후보는 왼쪽에 있지만 그 시점의 옆 차로는 목적지로 연결되지 않는다.
+        pair = lane_pair(w, s >= 90, np.array([20., 45., 44., 75.]), np.array([4., 4., 0., 0.]),
+                         np.ones(4, bool), np.array([1., .8, .5, .9]))
+        self.assertEqual(pair, [1, 2])
+
+    def test_v3_value_after_plan(self):
+        """8초 이후 빨간불 대기와 출발 실패를 구별하고 관측 구간의 신호 위반만 반영한다."""
+        from traj.v3_stage5_data import Outcome
+        result = Outcome.__new__(Outcome)
+        result.t = np.arange(401)/10
+        result.end, result.reason = 40., "timeout"
+        result.emergency, result.brakes, result.violations = [], [], [7.9, 38.1]
+        result.dist = np.zeros(401)
+        result.progress, result.possible = np.zeros(400), np.ones(400)
+        result.wait = result.stopped = np.ones(401, bool)
+        red, reason = result.post(0.)
+        self.assertAlmostEqual(red, .15)
+        self.assertEqual(reason, "waiting")
+        result.wait[:] = False
+        self.assertLessEqual(result.post(0.)[0], .15)
+        result.dist = result.t*5
+        result.progress[:] = .5
+        green, reason = result.post(0.)
+        self.assertEqual(reason, "driving")
+        self.assertGreater(green, red)
+        self.assertAlmostEqual(green, .55)
+        result.violations = [8.]
+        self.assertEqual(result.post(0.)[0], 0.)
+
+    def test_v3_terminal_lane_connection(self):
+        """[경로 진행률](../../docs/requirements.md#req-ets-progress) 구성요소 시험
+
+        후보가 도달한 차로별로 전방 40 m 중 목적지로 이어지는 거리를 구분한다.
+        """
+        from traj.v3 import terminal_features
+        ref = torch.zeros(1, 291, 16)
+        ref[..., 0] = ref[..., 4] = torch.arange(291)
+        ref[..., 2] = 1.
+        ref[..., 5] = ref[..., 8] = 4.
+        ref[..., 9] = -4.
+        ref[:, :31, 10] = ref[:, :51, 11] = ref[:, :41, 12] = 1.
+        paths = torch.zeros(1, 3, 80, 4)
+        paths[..., -1, 0] = 20.
+        paths[..., -1, 1] = torch.tensor([0., 4., -4.])
+        o = dict(corridor=ref, corridor_meta=torch.tensor([[60., 0., 300.]]))
+        torch.testing.assert_close(terminal_features(o, paths)[..., 3], torch.tensor([[.25, .75, .5]]))
+
+    def test_v3_terminal_road_features(self):
+        """정지선 속도와 합법적인 옆 차로 및 목적지로 이어지는 전방 구간을 반영한다."""
+        from traj.v3 import terminal_features
+        ref = torch.zeros(1,291,16)
+        ref[0,:,0] = ref[0,:,4] = torch.arange(291)
+        ref[...,2] = 1.
+        ref[...,5] = ref[...,8] = 4.
+        ref[...,11] = 1.
+        ref[:,:61,10] = 1.
+        ref[:,20:,13] = 10.
+        paths = torch.zeros(1,2,80,4)
+        paths[0,:,-1,0] = torch.tensor([10.,70.])
+        paths[0,1,-1,1] = 4.
+        paths[0,1,-1,3] = 5.
+        def features(end, goal):
+            return terminal_features(dict(corridor=ref, corridor_meta=torch.tensor([[end, 0., goal]])), paths)
+        torch.testing.assert_close(features(110., 300.), torch.tensor([[[1.,0.,1.,.5],[.5,.5,1.,1.]]]))
+        ref[...,10] = 1.
+        paths[0,1,-1,3] = 25.
+        self.assertEqual(features(110., 120.)[0,1,1], 0.)
+        self.assertEqual(features(110., 300.)[0,1,3], 1.)
+        paths[0,1,-1,0] = 210.
+        torch.testing.assert_close(features(220., 300.)[0,1], torch.tensor([1.5,0.,1.,1.]))
+        self.assertEqual(features(210., 300.)[0,1,3], 0.)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA 필요")
+    @torch.inference_mode()
+    def test_v3_terminal_weight_and_bridge(self):
+        """종단 가치의 가중치만 바꿔도 브리지가 읽는 궤적과 제어 명령 형식을 유지한다.
+        [통합 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        import json
+        from pathlib import Path
+        from apps.sim.python.traj_policy import Mppi
+        from mppi.planner import warm_scenes
+        from traj.v3_obs import observe
+        from traj.v3_teacher import total_score
+        checkpoint = Path(__file__).parent/"runs/v3-stage4-b/v3/r0_s4/best.pt"
+        if not checkpoint.is_file():
+            self.skipTest("Stage 4B 모델 필요")
+        scene = next(x for x in warm_scenes() if x["objects"])
+        obs, _ = observe(scene)
+        for weight in (0., 2.):
+            policy = Mppi(v3=checkpoint, v3_value_weight=weight)
+            driver = policy.planner
+            out = driver.diagnostics(obs)
+            h = out["heads"]
+            expected = total_score(h[..., :4], h[..., 4:8], h[..., 8], weight)
+            torch.testing.assert_close(out["scores"], expected, rtol=0, atol=1e-6)
+            if weight == 0:
+                self.assertEqual(driver.net.scorer.value_weight.item(), 0.)
+                self.assertTrue((h[..., 8] == .5).all())
+                tensors = {k: torch.from_numpy(v)[None].cuda() for k,v in obs.items()}
+                legacy, scores = driver.net.scorer(out["paths"], out["controls"][..., 1],
+                                                    driver.net.encoder(tensors), out["features"], value_weight=0.)
+                torch.testing.assert_close(h[..., :8], legacy[..., :8], rtol=0, atol=1e-6)
+                torch.testing.assert_close(out["scores"], scores, rtol=0, atol=1e-6)
+                previous = checkpoint.parents[3]/"v3-stage5/before.pt"
+                if previous.exists():
+                    ref = torch.load(previous, map_location="cpu", weights_only=True)[2, True]
+                    for key in ("scores", "choice", "traj", "controls"):
+                        torch.testing.assert_close(out[key].cpu(), ref[key], rtol=0, atol=1e-6)
+                    torch.testing.assert_close(h[..., :8].cpu(), ref["heads"][..., :8], rtol=0, atol=1e-6)
+                original = h
+            else:
+                torch.testing.assert_close(h, original, rtol=0, atol=1e-6)
+                self.assertFalse(torch.equal(expected, total_score(h[..., :4], h[..., 4:8])))
+            msg = json.loads(json.dumps(policy(scene), allow_nan=False))
+            self.assertEqual(msg["branch"], "v3-raw")
+            path, u = np.array(msg["traj"]), msg["controls"]
+            self.assertTrue(path.shape[1] == 5 and (np.diff(path[:, 0]) > 0).all())
+            self.assertGreater(u["dt"], 0)
+            self.assertGreater(len(u["accel"]), 0)
+            self.assertEqual(len(u["steer"]), len(u["accel"])+1)
+            self.assertAlmostEqual(len(u["accel"])*u["dt"], path[-1, 0])
+
     def test_v3_stage4_noncol_metrics(self):
         """충돌 후 감속은 제외하고 충돌 없이 근접한 경우는 평가에 포함 [단위 시험](../../docs/requirements.md#req-ets-traffic)"""
         from traj.v3_stage4_eval import noncol_metrics
@@ -156,7 +342,9 @@ class InteractionTest(unittest.TestCase):
             features = result["features"].clone()
             def rescore(decel):
                 features[..., 4] = decel
-                return net.scorer(result["paths"], result["controls"][..., 1], enc, features)
+                from traj.v3 import terminal_features
+                return net.scorer(result["paths"], result["controls"][..., 1], enc, features,
+                                  terminal=terminal_features(o, result["paths"]))
             for decel in (0., 3.):
                 heads, scores = rescore(decel)
                 self.assertTrue(torch.equal(heads, result["heads"]) and torch.equal(scores, result["scores"]))
@@ -338,7 +526,7 @@ class InteractionTest(unittest.TestCase):
     def test_v3_shared_lattice_and_student_scores(self):
         """같은 후보 궤적에 대한 학생 정책 점수 경로 대조"""
         from mppi.planner import warm_scenes
-        from traj.v3 import V3, physics
+        from traj.v3 import V3, physics, terminal_features
         from traj.v3_obs import observe
         obs, _ = observe(warm_scenes()[6])
         o = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
@@ -348,7 +536,7 @@ class InteractionTest(unittest.TestCase):
         paths, u = y["paths"][:, ids, :, :4], y["controls"][:, ids]
         f = physics(o, paths, u)
         torch.testing.assert_close(f, y["features"][:, ids])
-        heads, scores = net.scorer(paths, u[..., 1], net.encoder(o), f)
+        heads, scores = net.scorer(paths, u[..., 1], net.encoder(o), f, terminal=terminal_features(o, paths))
         torch.testing.assert_close(heads, y["heads"][:, ids])
         torch.testing.assert_close(scores, y["scores"][:, ids])
         # Unwrapped and wrapped representations of the same physical turn.
