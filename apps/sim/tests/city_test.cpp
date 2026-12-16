@@ -4,6 +4,7 @@
 // by StaticLaneSource). The crossing: a west-east road through prefab "abc" (curve 0) and a
 // south-north road through it (curve 1), crossing at the origin; roads 290 m long each side.
 #include "city/city_sim.hpp"
+#include "control/policy_drive.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -618,12 +619,12 @@ void CityRedLineCountsOnce() {
     const auto dir=folder("red_contact");
     const json events=json::array({{{"type","traffic_light"},{"s",290.0},{"prefab",prefab},{"semaphore",0},{"semaphore_type","TrafficLightMajor"}}});
     auto cfg=ego_config(dir,crossing(true,true),events);
-    cfg.start_x=-15.21;
+    cfg.start_x=-14.668;
     cfg.start_speed_kmh=0;
     city::CitySim sim(cfg);
     sim.reset();
     sim.signals().force(sim.graph().signal_index(city::parse_uid(prefab),0),city::Signals::Red);
-    // The lane starts at x=-300 m. Its stop line is at x=-10 m and the bumper is 5.2 m forward.
+    // The lane starts at x=-300 m. Its stop line is at x=-10 m and the bumper is 4.658 m forward.
     auto hold=[&](double x) {
         for(int frame=0;frame<25;++frame) {
             sim.place(x,0,0);
@@ -631,10 +632,10 @@ void CityRedLineCountsOnce() {
         }
         return sim.metrics().red_violations;
     };
-    CHECK(hold(-15.21)==0);
-    CHECK(hold(-15.20)==1);
-    CHECK(hold(-15.20)==1);
-    CHECK(hold(-15.19)==1);
+    CHECK(hold(-14.668)==0);
+    CHECK(hold(-14.658)==1);
+    CHECK(hold(-14.658)==1);
+    CHECK(hold(-14.648)==1);
 }
 
 void CityEgoStopsAtRedLight() {
@@ -651,7 +652,7 @@ void CityEgoStopsAtRedLight() {
     CHECK(reason_light);
     const auto e=sim.ego();
     CHECK(e.v<.05);
-    const double front=e.x+5.2;
+    const double front=e.x+4.658;
     CHECK(front<-10 && front>-15);       // stop_margin_m 2 before the line at x = -10
     sim.signals().force(major,city::Signals::Green);
     for(int i=0;i<25*50 && sim.step();++i) {}
@@ -677,7 +678,7 @@ void CityEgoArrives() {
     sim.finish();
     CHECK(destination);
     CHECK(sim.metrics().end_reason=="arrived");
-    CHECK(std::abs(sim.ego().x+5.2-100)<8);
+    CHECK(std::abs(sim.ego().x+4.658-100)<8);
     // The truck stands at the destination after the episode: the samples of the last 8 s are kept,
     // their futures end standing.
     std::ifstream in(dir/"out"/"samples.jsonl");
@@ -704,7 +705,7 @@ void CityEgoArrives() {
     routed.reset();
     routed.run();
     CHECK(routed.metrics().end_reason=="arrived");
-    CHECK(std::abs(routed.ego().x+5.2-100)<8);
+    CHECK(std::abs(routed.ego().x+4.658-100)<8);
 }
 
 void CityEgoYieldsToCrossTraffic() {
@@ -851,7 +852,7 @@ void CityEgoGoesWhenTheCarTurnsOff() {
         t.vehicles.push_back(v);
         for(int i=0;i<60*50 && sim.step();++i) {
             if(sim.stop_reason()==4) yield_s[on]+=.02;
-            if(crossed[on]<0 && sim.ego().x+5.2>0) crossed[on]=sim.time();
+            if(crossed[on]<0 && sim.ego().x+4.658>0) crossed[on]=sim.time();
         }
         sim.finish();
         collisions[on]=sim.metrics().collisions;
@@ -1171,7 +1172,7 @@ TurnRun right_turn_run(const std::string& name,double r,const std::vector<std::s
     TurnRun out;
     while(sim.step()) {
         const auto e=sim.ego();
-        if(!std::isfinite(out.entered_t) && e.x+5.2*std::cos(e.yaw)>-r-2) out.entered_t=sim.time();
+        if(!std::isfinite(out.entered_t) && e.x+4.658*std::cos(e.yaw)>-r-2) out.entered_t=sim.time();
         if(!std::isfinite(out.exit_t) && e.y<-40) {out.exit_t=sim.time();break;}
         for(const auto& v:sim.traffic().vehicles) if(v.id==900001 && !std::isfinite(out.car_past_t)) {
             if(sim.traffic().box(v).y-v.length/2>0) out.car_past_t=sim.time();
@@ -1322,8 +1323,7 @@ void CityStyleJunctionTurn() {
                 "brisk %.1f s (lat %.2f, error %.3f, out %.2f, saturated %.1f s)\n",
                 relaxed.time,relaxed.max_lat,relaxed.error,relaxed.tractor_out,relaxed.saturated,brisk.time,brisk.max_lat,brisk.error,brisk.tractor_out,brisk.saturated);
 }
-// From 10 km/h on the straight west-east lane (limit 50 km/h, set 50): the time to 40 km/h and the largest
-// acceleration. The ACC's ceiling (0.8, 1.2 m/s^2) holds with 0.05 m/s^2 for the plant's lag.
+// 운전 성향은 ACC 목표 가속도의 상한을 정한다. 실제 가속은 변속과 토크 응답의 영향을 받으므로 따로 비교한다.
 StyleRun launch_run(const std::string& style) {
     const auto dir=folder("launch_"+style);
     auto cfg=ego_config(dir,crossing(true,false),json::array());
@@ -1335,12 +1335,13 @@ StyleRun launch_run(const std::string& style) {
         max_accel=std::max(max_accel,sim.ego().a);
         if(sim.ego().v>=40/3.6) {done=sim.time();break;}
     }
+    CHECK_NEAR(sim.metrics().max_acc_request,style=="relaxed"?.8:1.2,.05);
     return style_metrics(sim,done,max_accel);
 }
 void CityStyleLaunch() {
     const auto relaxed=launch_run("relaxed"),brisk=launch_run("brisk");
     CHECK(std::isfinite(relaxed.time) && std::isfinite(brisk.time));
-    CHECK(relaxed.max_accel<.8+.05 && brisk.max_accel<1.2+.05);
+    CHECK(relaxed.time>brisk.time && relaxed.max_accel<brisk.max_accel);
     CHECK(brisk.max_accel>1.0);
     const double dv=(40-10)/3.6;
     std::printf("10 to 40 km/h: relaxed %.2f s (mean %.2f, max %.2f m/s^2), brisk %.2f s (mean %.2f, max %.2f m/s^2); ratio of the means %.3f\n",
@@ -1529,8 +1530,159 @@ city::CityConfig trajectory_road(const std::filesystem::path& dir,const json& ev
     return cfg;
 }
 
-// 경로 7이 오른쪽으로 벗어나도 직진 정책은 경로 6의 정차 차량 앞에 멈춰야 한다.
-// 가속 요청은 공회전 접근 당시의 값이다. 앞차 보호가 페달에 반영되는지 확인한다.
+// 실측 기준은 docs/vehicle/31_plant_parameters.md의 공차 타력, 리타더, 서비스 제동이다.
+// 고정 속도에서 응답이 안정된 뒤의 값과 감속 중 구간 평균을 구분한다.
+void CityPowertrain() {
+    const auto steady=[](double kmh,int gear,bool trailer,sim::Pedals u,double pitch=0.,double kg=0.) {
+        sim::Powertrain p;
+        p.reset(kmh/3.6,gear,kg?kg:trailer?20300.:11967.,trailer,false,0,.02);
+        double a=0;
+        for(int i=0;i<150;++i) {double v=kmh/3.6;p.advance(v,a,u,pitch,.02);}
+        return a;
+    };
+    const auto through=[](sim::Pedals u) {
+        sim::Powertrain p;
+        double v=70/3.6,a=0;
+        p.reset(v,12,11967,false,false,0,.02);
+        int n=0;
+        while(v>20/3.6 && n<10000) {p.advance(v,a,u,0,.02);++n;}
+        return (70/3.6-v)/(.02*n);
+    };
+    const double measured[]{0,.40,.53,.69,.85,3.07};
+    for(int r=0;r<=5;++r) {
+        const double decel=through({0,0,r,false});
+        const double low=steady(10,5,true,{0,0,r,false}),road=steady(40,10,true,{0,0,r,false});
+        std::printf("retarder %d: solo 70-20 %.3f, single 10 %.3f, 40 %.3f m/s^2\n",r,decel,low,road);
+        if(r>0 && r<5) CHECK_NEAR(decel,measured[r],.10);
+        if(r==5) CHECK_NEAR(decel,measured[5],.3);
+        if(r<5) {
+            const double slow=steady(10,5,true,{0,0,r},0,25760),moving=steady(40,10,true,{0,0,r},0,25760);
+            std::printf("25.76 t coasting/retarder %d: 10 %.3f, 40 %.3f\n",r,slow,moving);
+            // 033429 9절에서 두 속도 구간 모두 타력보다 리타더 4단의 감속이 크다.
+            if(r==4) {
+                CHECK(slow<steady(10,5,true,{},0,25760));
+                CHECK(moving<steady(40,10,true,{},0,25760));
+            }
+        }
+    }
+    std::printf("solo coast 80 %.3f, engine 70-20 %.3f\n",steady(80,13,false,{}),through({0,0,0,true}));
+    CHECK_NEAR(steady(80,13,false,{}),-.29,.06);
+    CHECK_NEAR(through({0,0,0,true}),2.54,.25);
+    for(auto [gear,v]:{std::pair{3,2.0/3.6},std::pair{4,3.0/3.6}}) {
+        sim::Powertrain rolling;
+        rolling.reset(v,gear,20300,true,false,0,.02);
+        double a=0;
+        rolling.advance(v,a,{},0,.02);
+        std::printf("idle gear %d %.0f rpm, %.3f m/s^2\n",rolling.gear,rolling.rpm,a);
+        CHECK(rolling.gear==gear && a>0 && a<1);
+    }
+    const double brake20=steady(20,7,true,{0,.1});
+    const double brake50=steady(50,10,true,{0,.05});
+    std::printf("service 20 0.1 %.3f, 50 0.05 %.3f, 50 0.1 %.3f, ret3 + 0.05 %.3f\n",
+                brake20,brake50,steady(50,10,true,{0,.1}),steady(50,10,true,{0,.05,3}));
+    CHECK_NEAR(brake20,-1.81,.20);CHECK_NEAR(brake50,-1.38,.12);
+    CHECK(steady(50,10,true,{0,.1},0,35000)>steady(50,10,true,{0,.1}));
+    CHECK_NEAR(steady(40,10,true,{},.05)-steady(40,10,true,{}),-.4903,.001);
+    for(const auto kmh:{10.,40.}) {
+        const int gear=kmh==10?5:10;
+        std::printf("%.0f km/h throttle 0.2 %.3f, 0.5 %.3f, service 0.02 %.3f, 0.2 %.3f\n",kmh,
+                    steady(kmh,gear,true,{.2}),steady(kmh,gear,true,{.5}),steady(kmh,gear,true,{0,.02}),steady(kmh,gear,true,{0,.2}));
+        CHECK(steady(kmh,gear,true,{.5})>steady(kmh,gear,true,{.2}));
+        std::printf("25.76 t %.0f km/h throttle 0.2 %.3f, 0.5 %.3f, service 0.02 %.3f, 0.2 %.3f\n",kmh,
+                    steady(kmh,gear,true,{.2},0,25760),steady(kmh,gear,true,{.5},0,25760),
+                    steady(kmh,gear,true,{0,.02},0,25760),steady(kmh,gear,true,{0,.2},0,25760));
+    }
+    sim::Powertrain p;
+    double v=0,a=0;
+    p.reset(v,0,20300,true,false,.018,.02);
+    p.advance(v,a,{.6},0,.02);
+    CHECK(v==0 && p.applied.throttle==0);
+    int last=0,shifts=0;
+    for(int i=0;i<1200;++i) {
+        p.advance(v,a,{.6},0,.02);
+        if(p.gear!=last) {CHECK(p.gear>last);last=p.gear;++shifts;}
+    }
+    CHECK(shifts>2 && v>40/3.6);
+}
+
+// 5단 550 rpm의 약한 감속 요청은 전진하고 같은 상태에서 앞차 보호 요청은 실제 브레이크로 정지시킨다.
+void CityIdleCreep() {
+    sim::Powertrain p;
+    double v=5.33/3.6,a=0,x=0;
+    p.reset(v,5,11967,false,false,.018,.02);
+    AccMpc acc;
+    bool brake=false;
+    for(int i=0;i<450;++i) {
+        AccMpc::Input in;in.enable=true;in.ego_speed_mps=v;in.ego_accel_mps2=a;in.set_speed_mps=15.14;
+        p.feedback(in,0);
+        in.accel_request_mps2=acc_leads::protect_stopped_vehicle(-.064,i<200?INFINITY:3.,0,v);
+        const auto& out=acc.update(in,.02*i);
+        p.advance(v,a,{out.throttle,out.brake,out.retarder_step,out.engine_brake},0,.02);
+        x+=v*.02;
+        if(i<200) {
+            CHECK(out.brake==0 && out.throttle==0 && p.gear==5);
+            if(i==199) {
+                std::printf("idle %.3f km/h %.0f rpm %.3f m\n",v*3.6,p.rpm,x);
+                CHECK(v*3.6>=5.33 && v*3.6<=5.40 && x>5.9);
+                CHECK_NEAR(p.rpm,550,1.);
+            }
+        } else {
+            CHECK_NEAR(in.accel_request_mps2,-1.25,1e-8);
+            brake|=p.applied.brake>0 && v>.1;
+        }
+    }
+    std::printf("protected brake %d, v %.4f, total %.3f m\n",int(brake),v,x);
+    CHECK(brake && v==0 && x<9);
+}
+
+// 48 ms 지연의 소비 시각, 가상 작업 중 교체된 장면과 300 ms 경계를 넘긴 응답을 확인한다.
+void CityPolicyClock() {
+    using namespace city;
+    const auto scene=[](int ms) {return PolicyClock::Scene{ms*1000000LL,{{"pose",{1.,0.,0.}},{"ego",{{"v",1.}}}}};};
+    for(int latency:{0,48,350}) {
+        PolicyClock clock;clock.latency=latency*1000000LL;
+        std::vector<int> stamps,ages;
+        mppi::State state;
+        mppi::DirectDrive direct;
+        const auto solve=[](const json&) {return json{{"controls",{{"dt",.1},{"steer",{0,0}},{"accel",{0}}}}};};
+        const auto deliver=[&](PolicyClock::Answer a){
+            stamps.push_back(int(a.stamp/1000000));
+            mppi::receive_policy(state,a.reply,a.pose,a.stamp);
+        };
+        for(int t=0;t<=720;t+=20) {
+            const int64_t ns=t*1000000LL;
+            clock.advance(ns,solve,deliver);
+            if(t%100==0) {clock.offer(scene(t));clock.advance(ns,solve,deliver);}
+            mppi::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
+            const auto why=direct.select(f,state,ns,{});
+            if(!state.answer) CHECK(why==mppi::Why::NoAnswer);
+            else if(latency==350) CHECK(why==mppi::Why::Stale && !direct.now);
+            else {
+                CHECK(why==mppi::Why::Drives);
+                if(ages.size()<5) ages.push_back(int(std::lround(1000*f.answer_age_s)));
+            }
+        }
+        if(latency==350) {CHECK(stamps==std::vector<int>({0,300}));CHECK(clock.dropped==4);}
+        else if(latency==48) CHECK(ages==std::vector<int>({60,80,100,120,140}));
+        else CHECK(ages==std::vector<int>({0,20,40,60,80}));
+    }
+}
+
+// 같은 입력에서 한 프레임의 조향 지연, 단독 차량의 관절각, 태그축 상태별 회전 응답을 비교한다.
+void CityRigResponse() {
+    city::TruckPlant solo,up,down;
+    solo.configure(false,false,.018,.02);up.configure(true,false,0,.02);down.configure(true,true,.018,.02);
+    solo.step(1,5,.02);down.step(1,5,.02);
+    CHECK(solo.applied==0 && down.applied==0);
+    for(int i=0;i<30;++i) {solo.step(1,5,.02);up.step(1,5,.02);down.step(1,5,.02);}
+    CHECK(solo.trailer_axle_m==0 && solo.hitch==0 && up.hitch>0 && down.hitch>0);
+    CHECK_NEAR(up.applied,down.applied,1e-9);
+    CHECK_NEAR(up.wheelbase(.5),3.195,.001);
+    CHECK_NEAR(down.wheelbase(.5),3.7645,.001);
+    CHECK(up.yaw_rate>down.yaw_rate);
+}
+
+// 단독 트랙터가 사용 차로를 유지하면서 실제 진행 방향의 정차 차량 앞에 정지한다.
 void CityDirectStoppedCar() {
 #ifdef ETS2_PYTHON
     const auto dir=folder("direct_stop");
@@ -1538,10 +1690,13 @@ void CityDirectStoppedCar() {
     write(dir/"lane.json",lane_file({{-300,0},{-244,0},{-237,-4.5},{300,-4.5}},4.5,json::array(),7));
     write(dir/"lane.left.json",lane_file({{-300,4.5},{-244,4.5},{-237,0},{300,0}},4.5,json::array(),6));
     cfg.direct_control=true;cfg.driver_taps=false;cfg.sample_every_s=.1;cfg.log_dt=.02;
-    cfg.start_speed_kmh=5.3;cfg.episode_s=20;
+    cfg.start_speed_kmh=5.33;cfg.episode_s=20;cfg.start_gear=5;cfg.trailer=false;
+    cfg.policy_latency_ms=48;cfg.actuation_delay_ms=18;
     cfg.injections.push_back(city::parse_injection("pos=-222,0,0;at=0;stand=1"));
     write(dir/"policy.py",R"(import sys, json
 for line in sys.stdin:
+    ego=json.loads(line)['ego']
+    assert ego['trailer']['l2_m']==0 and ego['tag_axle']=='raised'
     print(json.dumps(dict(branch='v3-hybrid', lever=0, traj=[[0,0,0,0,1.48],[8,60,0,0,1.48]],
                           controls=dict(dt=.1,steer=[0,0],accel=[-.064]))), flush=True)
 )");
@@ -1553,16 +1708,18 @@ for line in sys.stdin:
     const auto& m=sim.metrics();
     CHECK(m.end_reason=="timeout" && m.collisions==0 && m.lateral.policy_refinds==0);
     CHECK(sim.lateral_now().path_id==7 && sim.lateral_now().offset>4);
-    CHECK(sim.ego().v<.01 && sim.ego().x< -222-5.2);
-    bool protected_stop=false;
+    CHECK(sim.ego().v<.01 && sim.ego().x< -222-4.658);
+    bool protected_stop=false,creeping=false;
     std::ifstream log(std::filesystem::path(cfg.out_dir)/"episode.jsonl");
     for(std::string line;std::getline(log,line);) {
         const auto r=json::parse(line);
+        if(r["direct"]["gate"]=="drives" && r["powertrain"][0]==5 && r["powertrain"][1]==550 &&
+           r["lat"][1]>2.25 && r["ego"][3]>=1.48 && r["ego"][3]<=1.50) creeping=true;
         if(r["direct"]["gate"]=="drives" && r["lat"][1]>4 && r["lead"].is_array() &&
            r["lead"][0]>0 && r["direct"]["request"].is_number() && r["direct"]["request"]<=-1.25 &&
            r["acc"][2]>0 && r["ego"][3]>.1) protected_stop=true;
     }
-    CHECK(protected_stop);
+    CHECK(creeping && protected_stop);
     std::printf("path %lld, offset %.2f m, x %.2f m, v %.3f m/s, brake %d\n",sim.lateral_now().path_id,
                 sim.lateral_now().offset,sim.ego().x,sim.ego().v,int(protected_stop));
 #else
@@ -1781,9 +1938,9 @@ void CitySnapshotBitExact() {
         auto block=car(1,l,135,0);block.length=4.6;block.standing=true;
         p->traffic().vehicles={block};
     }
-    // At 4 s both edges round to x=-169.6, while the centre separation still exceeds
-    // the sum of the half lengths. Penetration starts on the next control tick.
-    const json path={{4.,25.2,0.,0.,6.3},{8.,50.4,0.,0.,6.3}};
+    // 전방 범퍼가 4초에 정차 차량의 뒤 끝(-169.6 m) 바로 앞에 있고 다음 20 ms에 겹친다.
+    const double travel=-169.6-cfg.start_x-4.658-.001;
+    const json path={{4.,travel,0.,0.,travel/4},{8.,2*travel,0.,0.,travel/4}};
     const auto fork=sim.run_branches(json::array({path}));
     const auto& hit=fork.at("candidates").at(0);
     CHECK(hit.at("collision")==true);
@@ -1838,6 +1995,8 @@ int main(int argc,char** argv) {
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
         {"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSearchStop",CityDirectSearchStop},
+        {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},
+        {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},

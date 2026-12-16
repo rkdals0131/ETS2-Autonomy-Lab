@@ -12,6 +12,24 @@ ETS2, ROS 2 Jazzy, 지도 제공기, 런처와 검증 워크벤치는 Windows에
 
 [개발 시나리오](scenarios/)에 초기 조건을 저장하고 [공통 실행기](python/closed_loop.py)에서 시뮬레이션을 진행한다. [뷰어](viewer/README.md)는 실행 중인 장면을 표시한다.
 
+## 도시 주행의 차량과 가상 시간
+
+[도시 플랜트](src/longitudinal.hpp)는 전진 주행에서 가속 페달, 브레이크, 리타더와 엔진 브레이크로 속도를 적분한다. [차량 실측](../../docs/vehicle/31_plant_parameters.md)의 공차 토크와 제동 표를 사용한다. 저속 클러치, 변속 문턱과 적재 시 제동력은 근사값이다. 고속도로 합성 실험의 가속도 상한과 저속 양보 후진은 별도 모델을 유지한다.
+
+| sim_city 옵션 | 설정 |
+|---|---|
+| `--rig single` | 기본값. 태그축을 올린 싱글 트레일러, 공차 20,300 kg |
+| `--rig single-lowered` | 태그축이 접지한 싱글 트레일러 |
+| `--rig solo` | 단독 트랙터, 공차 11,967 kg |
+| `--mass-kg` | 차량 전체 질량. 생략하거나 0이면 해당 구성의 공차 질량 |
+| `--start-gear` | SDK 2~13단은 표시 1~12단에 해당한다. 기본값 0은 시작 속도에 따라 선택한다. |
+| `--policy-latency-ms` | 추론 한 건의 가상 처리 시간. 기본값 0 |
+| `--actuation-delay-ms` | 조향과 종방향 명령 전달 시간. 20 ms 제어 주기 단위로 올림하며 기본값은 0 |
+
+실측 중앙값을 비교하려면 `closed_loop.py plan`의 `--policy-sim-args`에 `--direct-control --sample-every 0.1 --policy-latency-ms 48 --actuation-delay-ms 18 --no-driver-taps`를 전달한다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
+
+[가상 시계](src/city/policy_clock.hpp)는 작업 중 들어온 장면 중에서 가장 최근 것만 보관한다. 추론을 시작할 수 있는 시각부터 지연을 계산하고 제어기는 원래 장면 시각부터 응답 나이를 계산한다. 실제 GPU 실행 시간은 처리량에만 영향을 준다. `metrics.json`의 `policy.age_ms`는 직접 제어가 적용된 프레임의 나이별 건수, `policy.dropped`는 대기 중 교체된 장면 수다. `episode.jsonl`의 `powertrain`은 SDK 기어, rpm, 적용 스로틀, 적용 브레이크, 리타더 단계, 엔진 브레이크, 경사각(rad) 순이다.
+
 ## 빌드와 시험
 
 저장소 루트에서 실행한다. 첫 빌드에는 [pixi](../../docs/README.md)와 MSVC가 필요하다.
