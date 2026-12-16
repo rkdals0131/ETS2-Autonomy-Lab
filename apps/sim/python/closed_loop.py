@@ -67,6 +67,11 @@ def _policies(text):
     return out
 
 
+def parity_args(options):
+    """기존 계획에서도 실행 파일이 같은 프리셋을 해석하게 한다."""
+    return [arg for arg in options if arg not in ("--traj-yaw", "--ets2-parity")] + ["--ets2-parity"]
+
+
 def plan(args):
     base = json.loads(Path(args.from_plan).read_text(encoding="utf-8"))["runs"] if args.from_plan else CB.plan(args)
     runs = []
@@ -74,7 +79,9 @@ def plan(args):
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
             sim_args = list(b["args"]) + extra
-            if p["name"] in ("v3-teacher", "v3"):
+            if p["name"] not in TEACHERS and (getattr(args, "ets2_parity", False) or "--ets2-parity" in sim_args):
+                sim_args = parity_args(sim_args)
+            elif p["name"] in ("v3-teacher", "v3"):
                 if "--direct-control" in sim_args:
                     sim_args = [arg for arg in sim_args if arg != "--traj-yaw"]
                     if "--sample-every" not in sim_args:
@@ -262,6 +269,10 @@ def run(args):
             raise ValueError("No matching case in plan")
     if getattr(args, 'summary_only', False) and args.view:
         raise ValueError('--summary-only is for headless runs')
+    if getattr(args, "ets2_parity", False):
+        for item in runs:
+            if item["policy"] not in TEACHERS:
+                item["args"] = parity_args(item["args"])
     history = CB.start_history(runs) if not args.view else None
     if args.view:
         CB.check_run_names(runs)
@@ -553,6 +564,7 @@ def load(out, runs, route_root=None):
                      "policy": r["policy"], "end": end, "sim_end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),
                      "goal_xy": m.get("goal_xy"), "final_goal_distance_m": m.get("final_goal_distance_m"),
                      "collisions": m.get("collisions", 0), "reds": m.get("red_violations", 0),
+                     "execution": m.get("execution"), "driver_taps": m.get("driver_taps"),
                      "policy_ms": (m.get("policy") or {}).get("ms"), "policy_calls": (m.get("policy") or {}).get("calls"),
                      "stopped_s": m.get("stopped_s"), "deadlock_events": (m.get("deadlocks") or {}).get("count"),
                      "emergencies": m.get("acc_emergencies"), "changes": (m.get("lateral") or {}).get("lane_changes"),
@@ -656,6 +668,17 @@ def summary(args):
     lines += ["", f"| policy vs {args.baseline} | pairs | same end | abs dt median / max s (same end) | abs dd median m | same collision | same reds |", "|---|---|---|---|---|---|---|"]
     for p, v in pr.items():
         lines.append(f"| {p} | {v['pairs']} | {v['same_end']} | {f(v['dt_median_s'], 1)} / {f(v['dt_max_s'], 1)} | {f(v['dd_median_m'], 1)} | {v['same_collisions']} | {v['same_reds']} |")
+    lines.extend(["", "## 실행 설정", "", "| 주행 | 제어 | 정책 주기 (s) | 정책 / 명령 지연 (ms) | 차량 | 운전자 가속 입력 |", "|---|---|---:|---:|---|---|"])
+    for row in rows:
+        cfg = row.get("execution")
+        if not cfg:
+            lines.append(f"| {row['name']} | 기록 없음 | | | | |")
+            continue
+        rig = cfg["rig"]
+        vehicle = "solo" if not rig["trailer"] else "single-lowered" if rig["tag_down"] else "single"
+        lines.append(f"| {row['name']} | {cfg['control']} | {cfg['sample_every_s']} | "
+                     f"{cfg['policy_latency_ms']} / {cfg['actuation_delay_ms']} | {vehicle} {rig['mass_kg']} kg | "
+                     f"{'켜짐' if cfg['driver_taps'] else '꺼짐'} |")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
@@ -681,6 +704,8 @@ def main(argv=None):
     a.add_argument("--traffic-per-route", action="store_true")
     a.add_argument("--paired", action="store_true")
     r = sub.add_parser("run")
+    for parser in (a, r):
+        parser.add_argument("--ets2-parity", action="store_true", help="정책 직접 제어, 10 Hz, 정책 48 ms, 명령 18 ms, 운전자 가속 입력 끔")
     r.add_argument("--plan", required=True)
     r.add_argument("--summary-only", action="store_true", help="save compact development results only")
     r.add_argument("--out", help="required unless --view writes a new observation")

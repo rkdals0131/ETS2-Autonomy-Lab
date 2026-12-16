@@ -31,7 +31,7 @@
 //             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
 //            [--ai-merge-headway-s 3] [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
 //            [--traj-policy "<command line>" (an external trajectory drives the truck, CityConfig::traj_policy)] [--traj-no-lever]
-//            [--no-driver-taps] [--direct-control (the answers' controls drive the truck, CityConfig::direct_control)]
+//            [--ets2-parity] [--no-driver-taps] [--direct-control (the answers' controls drive the truck, CityConfig::direct_control)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -63,11 +63,18 @@ int main(int argc,char** argv) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
             static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
-                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--direct-control","--traj-yaw"};
+                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--ets2-parity","--direct-control","--traj-yaw"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
             if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
             opt[a]=argv[++i];
+        }
+        // 프리셋은 저장된 실험 계획의 예전 지연 설정과 궤적 추종 옵션보다 우선한다.
+        cfg.ets2_parity=opt.count("--ets2-parity")>0;
+        if(cfg.ets2_parity) {
+            opt["--direct-control"]="1";opt["--sample-every"]="0.1";
+            opt["--policy-latency-ms"]="48";opt["--actuation-delay-ms"]="18";
+            opt["--no-driver-taps"]="1";opt.erase("--traj-yaw");
         }
         const auto get=[&](const char* k,const std::string& fallback="") {auto it=opt.find(k);return it==opt.end()?fallback:it->second;};
         cfg.graph_file=get("--graph");
@@ -171,6 +178,9 @@ int main(int argc,char** argv) {
         if(cfg.static_lane_file.empty() && cfg.provider_pipe.empty() && (cfg.provider_dll.empty() || cfg.game_dir.empty()))
             throw std::runtime_error("--provider <map_lane_provider.dll> and --game <folder> are required (or --lane-file, --provider-pipe)");
         city::CitySim sim(cfg);
+        std::cout<<"제어 "<<cfg.control_mode()<<" / 주기 "<<cfg.sample_every_s<<" s / 정책 지연 "<<cfg.policy_latency_ms
+                 <<" ms / 명령 지연 "<<cfg.actuation_delay_ms<<" ms / 차량 "<<rig<<" / 운전자 가속 입력 "
+                 <<(cfg.driver_taps?"켜짐":"꺼짐")<<std::endl;
         std::cout<<"Graph: "<<sim.graph().lanes.size()<<" lanes, "<<sim.graph().conflicts.size()<<" conflicts ("<<sim.graph().dump_prefabs<<" prefabs from the dump, "
                  <<sim.graph().geometric_conflicts<<" geometric), "<<sim.graph().signals.size()<<" signals"<<std::endl;
         sim.reset();

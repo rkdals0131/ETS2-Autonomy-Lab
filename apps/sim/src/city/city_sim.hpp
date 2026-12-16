@@ -122,7 +122,8 @@ struct CityConfig {
     // An answer's "controls" {"dt": s, "steer": [applied steering at 0, dt, ...], "accel": [request per step]}
     // drive the truck through the steering loop and the plant in place of the trajectory's follower; the
     // trajectory supplies the lateral reference. Missing controls return to ACC and LCC.
-    bool direct_control=false;
+    bool direct_control=false,ets2_parity=false;
+    const char* control_mode() const {return traj_policy.empty()?"stack":direct_control?"direct":"tracking";}
     bool traj_yaw=false;
 };
 

@@ -20,9 +20,13 @@
 | `--policy-latency-ms` | 추론 한 건의 가상 처리 시간. 기본값 0 |
 | `--actuation-delay-ms` | 조향과 종방향 명령 전달 시간. 20 ms 제어 주기 단위로 올림하며 기본값은 0 |
 
-실측 중앙값을 비교하려면 `closed_loop.py plan`의 `--policy-sim-args`에 `--direct-control --sample-every 0.1 --policy-latency-ms 48 --actuation-delay-ms 18 --no-driver-taps`를 전달한다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
+`sim_city` 또는 `closed_loop.py plan`과 `run`에서 `--ets2-parity`를 쓰면 정책 차량에 `--direct-control --sample-every 0.1 --policy-latency-ms 48 --actuation-delay-ms 18 --no-driver-taps`가 적용된다. 기존 계획에 남은 지연이나 주기보다 이 설정이 우선한다. 교사 주행은 원래 설정을 유지한다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
 
 [가상 시계](src/city/policy_clock.hpp)는 작업 중 들어온 장면 중에서 가장 최근 것만 보관한다. 추론을 시작할 수 있는 시각부터 지연을 계산하고 제어기는 원래 장면 시각부터 응답 나이를 계산한다. 실제 GPU 실행 시간은 처리량에만 영향을 준다. `metrics.json`의 `policy.age_ms`는 직접 제어가 적용된 프레임의 나이별 건수, `policy.dropped`는 대기 중 교체된 장면 수다. `episode.jsonl`의 `powertrain`은 SDK 기어, rpm, 적용 스로틀, 적용 브레이크, 리타더 단계, 엔진 브레이크, 경사각(rad) 순이다.
+
+[공용 계획](../../ros2/src/ets2_autonomy/src/planning/planner_core.hpp)은 내비게이션 경로, 주변 차로, 교통, 근거리 격자를 별도 관측으로 받는다. 직접 제어의 차로 관측은 지도 제공기의 차로 파일과 교차로 곡선을 쓴다. 궤적 추종 비교와 학습 표본은 그래프 차로를 쓴다. 도시 교통의 방향지시등은 AI의 진행 경로가 교차로에서 회전하는 방향과 진입 거리로 결정한다. 실제 게임의 관측값은 SDK가 제공한다. 도시 SIL에는 근거리 점유 격자나 야드 우회 작업자가 없다.
+
+[공용 주행 제어](../../ros2/src/ets2_autonomy/src/control/drive_core.hpp)는 차량마다 하나씩 두고 `DriveInput`의 시각에 맞춰 실행한다. GPU에서 여러 장면을 병렬로 계산하더라도 세계·차량 상태 갱신과 정책 추론만 묶고, 차로 전환이나 페달 결정은 각 차량의 코어가 수행한다.
 
 ## 동일 교통에서 판단 비교
 

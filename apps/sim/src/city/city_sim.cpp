@@ -2219,6 +2219,9 @@ void CitySim::finish() {
     }
     m["stubbed_nodes"]=planner_->stubbed;
     m["seed"]=cfg_.seed;
+    m["execution"]={{"control",cfg_.control_mode()},{"ets2_parity",cfg_.ets2_parity},
+                    {"policy_latency_ms",cfg_.policy_latency_ms},{"actuation_delay_ms",cfg_.actuation_delay_ms},
+                    {"sample_every_s",cfg_.sample_every_s},{"driver_taps",cfg_.driver_taps},{"rig",m["rig"]}};
     if(const auto& route=planner_->obs.nav_route) {
         const auto& goal=route->goal;
         m["goal_xy"]=goal;
