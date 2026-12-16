@@ -6,6 +6,12 @@
 - `sim_city.exe`는 설치된 지도에서 뽑은 차로·신호·GPS 경로와 반응형 AI를 쓴다. [제공기](../../bridge/map_lane_provider/README.md)와 실제 주행의 계획·제어 코드를 공유한다. 게임 프로세스, 렌더러와 센서 물리는 필요하지 않다.
 - `mppi_world.dll`은 [MPPI의 장면 준비](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
 
+## 실행 환경
+
+ETS2, ROS 2 Jazzy, 지도 제공기, 런처와 검증 워크벤치는 Windows에서 실행한다. 차량과 교통 시뮬레이션은 기존 C++ 코드를 사용하고 정책 학습과 추론은 PyTorch를 사용한다. GPU에서 여러 환경을 동시에 계산하는 기능도 Windows용 PyTorch를 기준으로 개발한다.
+
+[개발 시나리오](scenarios/)에 초기 조건을 저장하고 [공통 실행기](python/closed_loop.py)에서 시뮬레이션을 진행한다. [뷰어](viewer/README.md)는 실행 중인 장면을 표시한다.
+
 ## 빌드와 시험
 
 저장소 루트에서 실행한다. 첫 빌드에는 [pixi](../../docs/README.md)와 MSVC가 필요하다.

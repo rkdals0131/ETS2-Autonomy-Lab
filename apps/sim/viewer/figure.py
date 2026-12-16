@@ -9,6 +9,13 @@ from time import monotonic, sleep
 import numpy as np
 
 
+def ffmpeg_path():
+    exe = shutil.which(os.environ.get("FFMPEG") or "ffmpeg")
+    if not exe:
+        raise FileNotFoundError("녹화하려면 ffmpeg를 PATH에 추가하거나 FFMPEG에 실행 파일의 전체 경로를 지정하세요.")
+    return str(Path(exe).resolve())
+
+
 class Figure:
     """Latest-frame GUI or lossless frame delivery to a video encoder."""
 
@@ -20,8 +27,8 @@ class Figure:
         command = [Path(__file__).with_name("figure.exe"), folder.name.partition("__")[0]]
         sink = None
         if capture:
-            command.extend(map(str, stills))
-            ffmpeg = shutil.which("ffmpeg") or Path(os.environ["LOCALAPPDATA"])/"SimulationTools/ffmpeg.exe"
+            command.extend(["--capture", *map(str, stills)])
+            ffmpeg = ffmpeg_path()
             sink = stack.enter_context(sp.Popen([
                 ffmpeg, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra",
                 "-s", "1600x900", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset",
@@ -79,8 +86,8 @@ class Figure:
             except Full:
                 pass
 
-    def send(self, scene, t, v, steer, value, lines, boxes):
-        row = [t, v, steer, value, len(lines), len(boxes)]
+    def send(self, scene, t, v, steer, lines, boxes):
+        row = [t, v, steer, len(lines), len(boxes)]
         for kind, pts in lines:
             row.extend((kind, len(pts)))
             row.extend(np.asarray(pts).round(4).ravel().tolist())

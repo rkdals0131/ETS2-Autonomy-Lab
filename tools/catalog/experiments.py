@@ -105,9 +105,7 @@ def traffic(item):
         row.columns = {'제어 방식':controller(policy), '시드':recipe.get('seed')}
         if recipe.get('model'):
             conditions['모델 파일'] = recipe['model']
-            folder = Path(recipe['model']).parent.parent.name
-            row.columns['모델'] = {'v3-stage3':'초기 버전', 'v3-stage3-v2':'두 번째 버전',
-                                 'v3-stage3-v3':'세 번째 버전'}.get(folder, folder)
+            row.columns['모델'] = catalog.model_name(recipe['model'])
         if not metric:
             yield row
             continue

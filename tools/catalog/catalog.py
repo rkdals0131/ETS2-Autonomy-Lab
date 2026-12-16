@@ -86,7 +86,7 @@ def roads(plan, *, campaign=False):
     recipe = read_plan(watch(plan))
     for case in recipe['runs']:
         groups.setdefault((case['strip'],case.get('study')), []).append(case)
-    # Viewer plans describe inputs only. Their results are joined from recorded runs in timeline.
+    # Scenario plans describe inputs only. Their results are joined from recorded runs in timeline.
     folders = [ROOT/plan.with_suffix('')] if campaign else []
     summaries = {}
     for folder in folders:
@@ -407,11 +407,14 @@ def find(name):
 
 def model_name(path):
     checkpoint = Path(path).parent
+    runs = ROOT/'apps/learn/runs'
+    model = ROOT/path
+    label = model.relative_to(runs) if model.is_relative_to(runs) else Path(path)
     return {('v3-road-v3', 'r0'): '빈 도로 학습 모델',
             ('v3-stage3', 'r0_s3'): '초기 교통 모델',
             ('v3-stage3-v2', 'r1_s3'): '두 번째 교통 모델',
             ('v3-stage3-v3', 'r1_s3'): '교통 상황 학습 모델'}.get(
-                (checkpoint.parent.name, checkpoint.name), checkpoint.name)
+                (checkpoint.parent.name, checkpoint.name), label.as_posix())
 
 
 def locked_evaluation(root):
@@ -759,7 +762,7 @@ def collect(*, official=True):
     results = read_results()
     requirements()
     parking()
-    for plan in sorted(watch('apps/sim/viewer').glob('*.json')):
+    for plan in sorted(watch('apps/sim/scenarios').glob('*.json')):
         if not development(plan):
             issues.append(f'{plan.name}: 공식 평가 계획은 개발용 폴더에 둘 수 없음')
             continue

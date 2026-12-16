@@ -1,7 +1,5 @@
 """Interactive verification explorer. Opening a view never executes a test."""
 import os
-import json
-from uuid import uuid4
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBox
 
 import catalog
 import workspace
+from development import new_observation
 from workspace import METRIC_LABELS
 from experiments import PROJECT
 from models import Table, TRACE_GROUPS
@@ -696,11 +695,9 @@ class Workbench(QMainWindow):
             if not path.is_file():
                 QMessageBox.warning(self, '실행 파일 확인', str(path))
                 return
-        folder = catalog.SIM_OUT/'observations'/uuid4().hex
         try:
-            folder.mkdir(parents=True)
-            plan = folder/'plan.json'
-            plan.write_text(json.dumps({'runs':[run]}, ensure_ascii=False, indent=2), encoding='utf8')
+            plan = new_observation([run])
+            folder = plan.parent
             viewer = QProcess()
             viewer.setWorkingDirectory(str(root))
             viewer.setProgram(str(python))
@@ -708,8 +705,9 @@ class Workbench(QMainWindow):
                                  '--jobs','1','--view','gui','--out',str(folder)])
             viewer.setStandardOutputFile(str(folder/'launch.log'))
             viewer.setProcessChannelMode(QProcess.MergedChannels)
-            ok, _ = viewer.startDetached()
-            if not ok:
+            # PySide can return a bool even when its type stub declares (ok, pid).
+            started = viewer.startDetached()
+            if not (started[0] if isinstance(started, tuple) else started):
                 raise OSError(viewer.errorString())
             self.state.setText('시뮬레이션 시작')
             self.state.setToolTip(str(folder))

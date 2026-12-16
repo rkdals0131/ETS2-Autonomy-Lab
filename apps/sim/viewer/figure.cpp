@@ -28,7 +28,7 @@ struct Box {
     float x, y, a, l, w;
 };
 struct Frame {
-    float t, v, steer, value;
+    float t, v, steer;
     vector<Line> lines;
     vector<Box> boxes;
 };
@@ -145,7 +145,7 @@ void render(Graphics &g) {
         c.path({{144, y}, {196, y}}, i == 0 ? green : i == 1 ? orange : 0x686868, 3, 255, i == 2);
         c.text(208, y - 13,
                i == 0   ? "Driven"
-               : i == 1 ? ("V3 plan")
+               : i == 1 ? "Plan"
                         : ("Route"),
                21, ink);
     }
@@ -178,7 +178,7 @@ bool readFrame(string row) {
     }
     istringstream s(row);
     int nl, nb;
-    if (!(s >> f.t >> f.v >> f.steer >> f.value >> nl >> nb))
+    if (!(s >> f.t >> f.v >> f.steer >> nl >> nb))
         return false;
     f.lines.resize(nl);
     f.boxes.resize(nb);
@@ -205,7 +205,7 @@ LRESULT CALLBACK events(HWND win, UINT msg, WPARAM w, LPARAM l) {
         PostQuitMessage(0);
         return 0;
     case WM_KEYDOWN:
-        if (w == 'S')
+        if (w == 'S' && !scene.empty())
             save();
         return 0;
     case WM_TIMER: {
@@ -253,14 +253,14 @@ int main(int argc, char **argv) {
     GdiplusStartupInput boot;
     if (GdiplusStartup(&token, &boot, nullptr) != Ok)
         return 1;
-    if (argc > 2) {
+    if (argc > 2 && string(argv[2]) == "--capture") {
         _setmode(_fileno(stdout), _O_BINARY);
         string line;
         int i = 0;
         while (getline(cin, line)) {
             if (!readFrame(line))
                 return 2;
-            if (i == atoi(argv[2]) || (argc > 3 && i == atoi(argv[3])))
+            if (any_of(argv + 3, argv + argc, [i](const char* arg) { return i == atoi(arg); }))
                 save();
             paint();
             if (fwrite(pixels.data(), 1, pixels.size(), stdout) != pixels.size())

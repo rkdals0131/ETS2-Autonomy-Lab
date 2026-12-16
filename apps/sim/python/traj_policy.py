@@ -385,6 +385,7 @@ def main(argv=None):
     policy.add_argument("--v3-teacher", action="store_true", help="offline v3 multi-lane lattice with an MPPI candidate")
     policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
     mp.add_argument("--view", choices=("gui", "capture"))
+    mp.add_argument("--capture-frame", type=int, action="append", default=[])
     mp.add_argument("--view-speed", type=float, default=1.)
     mp.add_argument("--v3-hybrid", action="store_true")
     mp.add_argument("--v3-value-weight", type=float)

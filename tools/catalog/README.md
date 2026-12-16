@@ -61,7 +61,7 @@ pytest와 기본 시험 명령은 실행별 XML을 남깁니다. pytest에서 �
 기록 위치는 `apps/sim/out/verification`입니다. 같은 경로와 교통 상황을 모아 시드와 제어 방식에 따른 차이를 비교합니다. `closed_loop.py`와 `city_batch.py`에서 `run --summary-only`를 지정하면 해당 실행이 만든 임시 주행 자료를 정리합니다. 기존 실험의 이어달리기와 공식 평가에는 사용하지 않습니다. 실행 오류가 발생하면 종료 코드와 로그 끝부분도 요약에 남깁니다.
 
 ```powershell
-apps/learn/.venv-cuda/Scripts/python.exe -E apps/sim/python/closed_loop.py run --plan apps/sim/viewer/traffic.json --out apps/sim/out/dev --case open --jobs 1 --summary-only
+apps/learn/.venv-cuda/Scripts/python.exe -E apps/sim/python/closed_loop.py run --plan apps/sim/scenarios/traffic.json --out apps/sim/out/dev --case open --jobs 1 --summary-only
 ```
 
 개발용 주행은 `city_dev_*.jsonl`에 저장됩니다. 기존 `city_*.jsonl` 중 개발 자료로 분리되지 않은 파일과 학습 출력 폴더는 자동으로 열지 않습니다. 별도 개발 배치는 `apps/sim/out/development/<실험>/plan.json`과 같은 폴더의 실행 시각 및 결과를 읽습니다.
@@ -69,7 +69,7 @@ apps/learn/.venv-cuda/Scripts/python.exe -E apps/sim/python/closed_loop.py run -
 디종에서 정지한 앞차에 접근하는 조건을 실행하려면 게임 지도 파일과 지도 제공 모듈을 준비하고 다음 명령을 사용합니다.
 
 ```powershell
-pixi run python apps/sim/python/city_batch.py run --plan apps/sim/viewer/stopped.json --out apps/sim/out/verification --jobs 1 --summary-only
+pixi run python apps/sim/python/city_batch.py run --plan apps/sim/scenarios/stopped.json --out apps/sim/out/verification --jobs 1 --summary-only
 ```
 
 충돌과 비상 제동 횟수를 관찰합니다. 15초 관찰 종료와 목적지 완주는 구분합니다.
@@ -145,12 +145,14 @@ apps/learn/.venv/Scripts/python.exe -m pip install -r apps/learn/requirements.tx
 
 [도로 이탈](../../docs/learning/58_v3_unified_spec.md#req-ets-edge)과 [교통 주행](../../docs/requirements.md#req-ets-traffic)은 요구사항에 **공식 평가 전용** 링크로 구분합니다. 목표와 관련된 구성요소 시험을 실행해도 공식 주행 판정에는 포함하지 않습니다. 워크벤치의 **공식 평가 기록 (읽기 전용)** 에서는 저장된 평가 요약과 차체 이탈 기록을 평가 단계별로 비교합니다. 실행 계획은 주행 조건을 확인하는 데만 씁니다. 기본 CI와 변경 영향 검사는 공식 결과를 읽지 않습니다. 공식 평가는 별도 승인과 전용 실행 경로가 필요합니다.
 
+[개발 시나리오](../../apps/sim/scenarios/)의 JSON 계획을 자동으로 읽습니다. [다섯 장면](../../apps/sim/scenarios/stage5_demo.json)을 차례로 보려면 저장소 루트에서 `pixi run observe --plan apps/sim/scenarios/stage5_demo.json`을 실행합니다. 모델을 바꿀 때는 `--view-model` 뒤에 체크포인트 경로를 지정합니다.
+
 V3 주행을 선택하면 **시뮬레이터 열기**로 같은 모델과 시드, 주행 조건을 사용해 관찰할 수 있습니다. [실행 준비](../../apps/sim/viewer/README.md)를 마친 뒤 사용합니다. 관찰은 현재 빌드로 새로 실행하고 별도 폴더에 저장합니다. 공식 평가 재실행이나 모델 선정에 사용하지 않습니다.
 
 ## 읽는 자료
 
 - [주차 실행법](../../apps/sim/viewer/README.md)에 따라 `apps/sim/out/yard-study` 아래에 `parking.csv`와 궤적 파일을 함께 저장합니다. [야드 연구](../../research/yard_parking/README.md)의 `out/current.csv`와 `out/repeat.csv`도 읽습니다. 후진 주차의 저장 판정은 CSV의 success를 따릅니다. 별도 fixture 검사는 연구 야드에 적용하지 않습니다.
-- [교통 실행 계획](../../apps/sim/viewer/traffic.json)은 실행 기록의 시드, 주행 인자, 모델과 정책 설정이 일치할 때만 결과를 연결합니다. 실행 계획이 없는 과거 `interactive` 기록은 실행 이력에서만 봅니다. 같은 폴더를 재사용하면 기존 실행기가 결과를 건너뛸 수 있으므로 다시 실행할 때는 새 경로를 지정합니다.
+- [교통 실행 계획](../../apps/sim/scenarios/traffic.json)은 실행 기록의 시드, 주행 인자, 모델과 정책 설정이 일치할 때만 결과를 연결합니다. 실행 계획이 없는 과거 `interactive` 기록은 실행 이력에서만 봅니다. 같은 폴더를 재사용하면 기존 실행기가 결과를 건너뛸 수 있으므로 다시 실행할 때는 새 경로를 지정합니다.
 - 개발용 정책 평가는 `apps/sim/out/development/*/traffic-*.json`과 각 계획의 확장자를 뺀 폴더에 저장된 기록을 사용합니다. 정책, 시드, 모델과 차량 배치가 비교 가능한지 시험 조건에서 확인합니다. 종료 사유, 정차, ACC 개입, 충돌은 별개로 표시합니다.
 - 저장소의 시험 소스 후보, 현재 빌드의 CTest 등록 정보, `apps/sim/out/verification/*.xml`의 실행 이력을 구분합니다.
 

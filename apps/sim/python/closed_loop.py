@@ -3,6 +3,7 @@
   closed_loop.py plan    --maps <dir> --out <plan.json> --policies teacher,teacher_b,replay,route_cv,rule_stop,
                          rule_stop_nolights,net=<model.pt>[,net2=<model.pt>],mppi [--net-args "--score on"]
                          [city_batch.py plan's options]
+  closed_loop.py run     --plan <plan.json> --view gui [--view-model <model.pt>] [--out <dir>] --jobs 1
   closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>] [--no-resident-provider]
   closed_loop.py summary --out <dir> [--plan <plan.json>] [--baseline teacher] [--route-root <dir>]
 
@@ -44,6 +45,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import city_batch as CB  # noqa: E402
 import profile_chain as PC  # noqa: E402
+from catalog.development import development, new_observation  # noqa: E402
 
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
@@ -257,20 +259,37 @@ def run(args):
     keep_teachers = any(r['policy'] == 'replay' for r in runs)
     if args.view and any(r["policy"] != "v3" for r in runs):
         raise ValueError("The viewer requires V3 policies")
+    if args.capture_frame and args.view != "capture":
+        raise ValueError("--capture-frame requires --view capture")
     if args.view == "capture" and args.resident_mppi:
         raise ValueError("Video capture requires one encoder per run")
     # Keep the window and warm model across consecutive scenes. Each sim_city still starts clean.
     reuse_gui = args.view == "gui" and args.jobs == 1 and len(runs) > 1
-    out = Path(args.out)
+    if args.view_model:
+        if not args.view:
+            raise ValueError('--view-model requires --view')
+        if not development(Path(args.view_model).resolve()):
+            raise ValueError('공식 평가 모델은 개발 실행에서 사용할 수 없습니다.')
+        for run in runs:
+            run['model'] = args.view_model
     if args.view:
-        if args.view_model:
-            for run in runs:
-                run['model'] = args.view_model
-            out.mkdir(parents=True, exist_ok=False)
-            (out/'plan.json').write_text(json.dumps({'runs':runs}, ensure_ascii=False, indent=2), encoding='utf8')
-    elif args.view_model:
-        raise ValueError('--view-model requires --view')
-    out.mkdir(parents=True, exist_ok=True)
+        for run in runs:
+            if not run.get('model') or not (ROOT/run['model']).is_file():
+                raise FileNotFoundError(f"모델 파일을 찾을 수 없습니다: {run.get('model')}")
+    if args.view == "capture":
+        sys.path.insert(0, str(ROOT / "apps/sim"))
+        from viewer.figure import ffmpeg_path
+        try:
+            ffmpeg_path()
+        except FileNotFoundError as exc:
+            raise SystemExit(str(exc)) from exc
+    if args.out is None or args.view_model:
+        out = new_observation(runs, Path(args.out) if args.out else None).parent
+        args.out = str(out)
+        print(out, flush=True)
+    else:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
     exe = str((ROOT / args.exe).resolve())
     common = ["--provider", str((ROOT / args.provider).resolve()), "--game", args.game] + (repo_commit(exe) or [])
     flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
@@ -299,6 +318,7 @@ def run(args):
                         command = policy_command(r, out, args.python)
                         if args.view:
                             command += f" --view {args.view} --view-speed {args.view_speed}"
+                            command += "".join(f" --capture-frame {i}" for i in args.capture_frame)
                         if workers and r["policy"] in WORKERS:
                             command = workers.command(slot, r, command)
                         elif workers:
@@ -653,10 +673,11 @@ def main(argv=None):
     r = sub.add_parser("run")
     r.add_argument("--plan", required=True)
     r.add_argument("--summary-only", action="store_true", help="save compact development results only")
-    r.add_argument("--out", required=True)
+    r.add_argument("--out", help="required unless --view writes a new observation")
     r.add_argument("--jobs", type=int, default=10)
     r.add_argument("--case", action="append", help="select a named case from the plan")
     r.add_argument("--view", choices=("gui", "capture"), help="observe V3 plans live; use --jobs 1 to keep one window across scenes")
+    r.add_argument("--capture-frame", type=int, action="append", default=[], help="also save a PNG at this zero-based video frame")
     r.add_argument("--view-model", help="override the model only for a new viewer session")
     r.add_argument("--view-speed", type=float, default=1., help="GUI rate, 0 for unlimited")
     r.add_argument("--resident-mppi", action="store_true",
@@ -675,6 +696,8 @@ def main(argv=None):
     s.add_argument("--plan", default=None)
     s.add_argument("--route-root", help="read --route files under this directory and score arrivals against GPS progress and the goal")
     args = p.parse_args(argv)
+    if args.cmd == "run" and not args.out and not args.view:
+        p.error("--out is required for headless runs")
     args.draw_seed = int(getattr(args, "draw_seed", 1) or 1)
     {"plan": plan, "run": run, "summary": summary}[args.cmd](args)
     return 0

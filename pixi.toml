@@ -51,6 +51,7 @@ launcher = { cmd = "cmd /c start \"\" pythonw apps/launcher/launcher.py" }
 # test-portable, test-python, then the gtests of ets2_relay, ets2_sensor_degradation and
 # ets2_autonomy (colcon).
 workbench = { cmd = "python tools/catalog/cli.py" }
+observe = { cmd = "python apps/sim/python/closed_loop.py run --view gui --jobs 1 --view-speed 2", env = { OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1" } }
 verify = { cmd = "python tools/verify.py" }
 test-city = { cmd = "cmake -S apps/sim -B apps/sim/build -G Ninja -DPython3_EXECUTABLE:FILEPATH=\"$CONDA_PREFIX/python.exe\" -DCMAKE_BUILD_TYPE=Release && cmake --build apps/sim/build && python tools/verify.py city" }
 test-learn = { cmd = "python tools/verify.py learn" }

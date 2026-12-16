@@ -11,7 +11,7 @@ from .figure import Figure
 class City:
     def __init__(self, stack, args):
         folder = Path(args.log).parent
-        self.figure = Figure(stack, folder, args.view_speed, args.view == "capture", 10, [50,100])
+        self.figure = Figure(stack, folder, args.view_speed, args.view == "capture", 10, args.capture_frame)
         self.history = deque(maxlen=50)
 
     def reset(self, folder):
@@ -35,4 +35,4 @@ class City:
         boxes = [(i+1,*xy,a,2*l,2*w) for i,(xy,a,(l,w)) in
                  enumerate(zip(centers[0,0],yaws[0,0],half))]
         boxes.extend((0,x,y,a,l,w) for x,y,a,_,l,w,*_ in scene["objects"])
-        self.figure.show(scene["t"],ego["v"],ego["steer"],0,lines,boxes)
+        self.figure.show(scene["t"],ego["v"],ego["steer"],lines,boxes)

@@ -1,4 +1,5 @@
 """Keep official evaluations out of development runs and automatic collection."""
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -8,6 +9,15 @@ RESERVED = ('s56-lyon', 's57-reims', 's63-stuttgart', 's68-hamburg', 's68-leipzi
 
 def development(value):
     return not any(token in str(value).casefold() for token in RESERVED)
+
+
+def new_observation(runs, folder=None):
+    if folder is None:
+        folder = Path(__file__).resolve().parents[2]/'apps/sim/out/observations'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    folder.mkdir(parents=True, exist_ok=False)
+    plan = folder/'plan.json'
+    plan.write_text(json.dumps({'runs': runs}, ensure_ascii=False, indent=2), encoding='utf8')
+    return plan
 
 
 def read_plan(path):
