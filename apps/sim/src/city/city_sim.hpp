@@ -347,6 +347,7 @@ private:
     void close_turn(CityMetrics::Turn& turn);
     void write_log();
     bool scene_due() const;
+    void record_observation();
     void sample_scene();
     void write_samples_meta() const;
     std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;

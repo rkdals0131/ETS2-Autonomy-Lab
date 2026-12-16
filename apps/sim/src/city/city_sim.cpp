@@ -343,7 +343,6 @@ void CitySim::reset() {
     traffic_.reset(&graph_,&signals_,cfg_.traffic_params,cfg_.seed);
     if(cfg_.traffic) traffic_.populate(ego_movers());
     else {auto p=cfg_.traffic_params;p.spawn=false;traffic_.reset(&graph_,&signals_,p,cfg_.seed);}
-    objects_.clear();traffic_.objects(x_,y_,std::max(300.,cfg_.sample_radius_m+60),objects_);
     // Logs.
     log_.reset();
     if(!cfg_.out_dir.empty()) {
@@ -357,7 +356,12 @@ void CitySim::reset() {
     // The trace also for the intent's self-check (check_intents).
     c.trace=cfg_.planner_debug || c.yield_settings.intent!=planning::YieldSettings::Intent::Off;
     intent_checks_.clear();intent_keys_.clear();
+    // 직접 제어는 첫 관측부터 추론을 예약한다. 응답이 도착하기 전에는 같은 게이트가 ACC를 선택한다.
+    const bool direct=policy_ && cfg_.direct_control;
+    if(direct) inject_due();
+    objects_.clear();traffic_.objects(x_,y_,std::max(300.,cfg_.sample_radius_m+60),objects_);
     plan_tick();
+    if(direct) record_observation();
     wall_start_=std::chrono::steady_clock::now();
     metrics_.reset_ms=std::chrono::duration<double,std::milli>(wall_start_-reset_start).count();
 }
@@ -964,7 +968,7 @@ void CitySim::plan_tick() {
     }
     ego.speed_limit=std::isfinite(limit)?limit:NAN;
     input.semaphores=signals_.entries(t_,x_,y_,700);
-    input.request_scene=cfg_.direct_control && frame_>0 && scene_due();
+    input.request_scene=cfg_.direct_control && scene_due();
     auto plan=plan_drive(P.core,input,P.drive,P.wanted);
     P.scene=std::move(plan.scene);
     if(cfg_.junction_c9) {
@@ -1049,7 +1053,7 @@ void CitySim::control() {
     input.axles={front_axle,front_axle-control_wheelbase};
     // TruckPlant의 원점은 유효 뒤축, ROS 관측은 구동축이다.
     input.ego_x=x_-input.axles.rear_x*std::cos(yaw_);input.ego_y=y_-input.axles.rear_x*std::sin(yaw_);
-    input.ego_z=z_;input.ego_yaw=yaw_;input.speed=v_;input.acceleration=a_;
+    input.ego_z=z_;input.ego_yaw=yaw_;input.speed=v_;input.acceleration=P.gear<0?a_:powertrain_.acceleration.value();
     input.steering_applied=plant_.applied;
     input.mass_prior_kg=powertrain_.mass;input.engine_rpm=powertrain_.rpm;
     input.gear_known=input.actuation_valid=true;input.gear=powertrain_.gear;input.displayed_gear=P.gear;
@@ -1625,14 +1629,19 @@ bool CitySim::scene_due() const {
     return (cfg_.samples || policy_) && frame_%std::max(1LL,std::llround(cfg_.sample_every_s/control_dt))==0;
 }
 
-void CitySim::write_log() {
-    auto& L=*log_;auto& P=*planner_;
+void CitySim::record_observation() {
+    auto& L=*log_;
     L.trace.push_back({t_,x_,y_,yaw_,v_,hitch_,!policy_ || stack_turn_});
     if(scene_due()) {
         const auto s0=std::chrono::steady_clock::now();
         sample_scene();
         metrics_.scene_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-s0).count();
     }
+}
+
+void CitySim::write_log() {
+    auto& L=*log_;auto& P=*planner_;
+    record_observation();
     if(t_+1e-9<L.next) return;
     L.next+=cfg_.log_dt;
     nlohmann::json r;
@@ -1685,7 +1694,7 @@ void CitySim::observe_ego() {
     auto& e=p.obs.ego;
     e.axles=KinematicAxles{front_axle,front_axle-control_wheelbase};
     e.x=x_-e.axles->rear_x*std::cos(yaw_);e.y=y_-e.axles->rear_x*std::sin(yaw_);
-    e.yaw=yaw_;e.z=z_;e.speed=v_;e.accel=a_;e.yaw_rate=yaw_rate_;
+    e.yaw=yaw_;e.z=z_;e.speed=v_;e.accel=p.gear<0?a_:powertrain_.acceleration.value();e.yaw_rate=yaw_rate_;
     e.front_m=front_axle+drive_defaults.front_overhang_m;e.rear_m=ego_rear_overhang-e.axles->rear_x;
     e.trailer=cfg_.trailer;e.tag_down=cfg_.tag_down;e.hitch=hitch_;
     e.hook_x=e.axles->rear_x-hitch_m_;e.trailer_l2_m=trailer_axle_m_;e.trailer_length_m=ego_trailer_length;

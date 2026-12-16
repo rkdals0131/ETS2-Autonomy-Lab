@@ -1974,16 +1974,22 @@ for line in sys.stdin:
     CHECK(m.end_reason=="timeout" && m.collisions==0 && m.lateral.policy_refinds==0);
     CHECK(sim.lateral_now().path_id==7 && sim.lateral_now().offset>4);
     CHECK(sim.ego().v<.01 && sim.ego().x< -222-4.658);
+    // 첫 관측도 48 ms 지연을 거쳐 60 ms 제어 주기부터 쓰며 그 전에는 가속하지 않는다.
     bool protected_stop=false,creeping=false;
+    double first_direct=INFINITY;
     std::ifstream log(std::filesystem::path(cfg.out_dir)/"episode.jsonl");
     for(std::string line;std::getline(log,line);) {
         const auto r=json::parse(line);
+        if(r["direct"]["gate"]=="drives") first_direct=std::min(first_direct,r.at("t").get<double>());
+        else if(!std::isfinite(first_direct)) CHECK(r["powertrain"][2]==0);
         if(r["direct"]["gate"]=="drives" && r["powertrain"][0]==5 && r["powertrain"][1]==550 &&
            r["lat"][1]>2.25 && r["ego"][3]>=1.48 && r["ego"][3]<=1.50) creeping=true;
         if(r["direct"]["gate"]=="drives" && r["lat"][1]>4 && r["lead"].is_array() &&
            r["lead"][0]>0 && r["direct"]["request"].is_number() && r["direct"]["request"]<=-1.25 &&
            r["acc"][2]>0 && r["ego"][3]>.1) protected_stop=true;
     }
+    // episode 시각은 적분 후 시각이다.
+    CHECK_NEAR(first_direct,.06+.02,1e-8);
     CHECK(creeping && protected_stop);
     std::printf("path %lld, offset %.2f m, x %.2f m, v %.3f m/s, brake %d\n",sim.lateral_now().path_id,
                 sim.lateral_now().offset,sim.ego().x,sim.ego().v,int(protected_stop));

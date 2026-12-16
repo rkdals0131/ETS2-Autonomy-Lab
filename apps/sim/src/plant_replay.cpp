@@ -11,12 +11,12 @@ using Json=nlohmann::json;
 struct Frame {
     int epoch,gear;
     int64_t stamp;
-    double v,rpm,torque,x,y,yaw,hitch,applied,gas,brake,grade,mass,steer;
+    double clutch,v,rpm,torque,x,y,yaw,hitch,applied,gas,brake,grade,mass,steer;
     int ret;
     bool trailer,lowered,reverse;
     sim::Pedals u;
     explicit Frame(const Json& r) {
-        epoch=r.at("epoch");stamp=r.at("stamp");
+        epoch=r.at("epoch");stamp=r.at("stamp");clutch=r.at("clutch");
         gear=r.at("gear");v=r.at("v");rpm=r.at("rpm");torque=r.at("torque");
         x=r.at("x");y=r.at("y");yaw=r.at("yaw");hitch=r.at("hitch");applied=r.at("applied");
         gas=r.at("gas");brake=r.at("pedal");ret=r.at("retarder");grade=r.at("grade");
@@ -40,10 +40,9 @@ struct Rollout {
         v=std::abs(f.v);
         tractor.configure(f.trailer,f.lowered,0,.02);
         tractor.applied=f.applied;tractor.x=f.x;tractor.y=f.y;tractor.yaw=f.yaw;tractor.hitch=f.hitch;
-        // 원래 플랜트는 전진 전용이다. 야드 R1(16.23)은 가장 가까운 전진 기어비 16.16으로 별도 집계한다.
-        const int initial=f.gear<0?2:f.gear;
-        power.reset(v,initial,f.mass,f.trailer,f.lowered,0,.02);
-        power.gear=initial;
+        power.reset(v,f.gear,f.mass,f.trailer,f.lowered,0,.02);
+        power.gear=f.gear;power.reverse=f.reverse;
+        power.launch=f.clutch>.8 && f.gear!=0 && f.gas>0 && sim::Powertrain::shaft_rpm(v,f.gear)<f.rpm;
         power.rpm=f.rpm;power.torque=f.torque;
         power.applied={f.gas,f.brake,f.ret};
         power.braking=power.service(v,f.brake);
@@ -51,12 +50,13 @@ struct Rollout {
 
     void advance(const Frame& command,const Frame& road,double dt,std::ostream& output) {
         // 방향 전환은 기록된 기어 버튼 누름 횟수를 따른다. 다음 프레임의 실측 기어는 읽지 않는다.
+        if(power.reverse!=command.reverse) {power.reverse=command.reverse;power.next_gear=power.gear=0;}
         const int sign=command.reverse?-1:1;
         const double before=v;
         power.advance(v,a,command.u,sign*road.grade,dt);
         tractor.step(command.steer,sign*(before+v)*.5,dt);
         output<<','<<tractor.applied<<','<<tractor.yaw_rate<<','<<tractor.hitch<<','<<sign*v<<','<<sign*a
-              <<','<<(sign<0 && power.gear?-1:power.gear)<<','<<power.rpm;
+              <<','<<power.gear<<','<<power.rpm;
     }
 };
 } // namespace
