@@ -50,7 +50,9 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     } else {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
     w.blocked_m=input.blocked_m;
     w.speed_limit_mps=e.speed_limit;
+    if(!input.nav_route || !w.route_goal || input.nav_route->polyline!=w.route_goal->polyline) navigation_.reset();
     w.route_goal=input.nav_route;
+    w.route_remaining_m=NAN;
     const auto& local=input.local_lanes;
     if(local.files) {
         const int followed=lane_in_use_file(*local.files,local.in_use,w.x,w.y);
@@ -69,6 +71,22 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     if(w.lane && e.pose_fresh) {
         w.path_s=lane_path_s(*w.lane,w.x,w.y,w.lane->path_id==path_id_?path_s_:NAN,20,w.yaw);
         path_id_=w.lane->path_id;path_s_=w.path_s;
+    }
+    // 입체 교차점에서 평면상 더 가까운 다른 구간으로 건너뛰지 않도록 차로 추적과 같은 방식으로
+    // 직전 구간부터 찾는다. 차로 변경은 GPS 경로를 바꾸지 않는다.
+    if(w.route_goal && e.pose_fresh) {
+        const auto& line=w.route_goal->polyline;
+        if(!navigation_ && std::any_of(line.begin(),line.end(),[&](const auto& a){return a!=line.front();}))
+            navigation_.emplace(line,w.lane?w.lane->width:3.5);
+        if(navigation_) {
+            auto& nav=*navigation_;
+            const double rear=e.axles?e.axles->rear_x:0;
+            const auto pos=nav.ego_projection(e.x+rear*std::cos(e.yaw),e.y+rear*std::sin(e.yaw),
+                                              nav.tracked?nav.progress:NAN,20,e.yaw);
+            nav.progress=pos.s;nav.tracked=true;
+            // 경로를 벗어나 재탐색해도 멀리 떨어져 있으면 끝점에 투영된 0 m를 도착으로 알리지 않는다.
+            w.route_remaining_m=pos.d<LanePath::track_window_m?nav.remaining():INFINITY;
+        }
     }
     w.semaphores_age_s=input.semaphores_age_s;
     w.semaphores_reach_m=input.semaphores_usable?semaphore_reach(input.semaphores,w.x,w.y):0;
@@ -148,9 +166,15 @@ nlohmann::json PlannerCore::make_scene(const PlanningInput& input,std::string& w
     const double axle_s=route.start_s+route_s,front_s=axle_s+w.gap_front_m-rear;
     std::vector<scene::Lane> lanes;
     if(!input.graph_samples) {
-        lanes=scene::lane_file_pieces(route,w.junctions,"f",0,true);
-        if(w.left) for(auto& l:scene::lane_file_pieces(*w.left,w.left_junctions,"l",-1,false)) lanes.push_back(std::move(l));
-        if(w.right) for(auto& l:scene::lane_file_pieces(*w.right,w.right_junctions,"r",1,false)) lanes.push_back(std::move(l));
+        // rel은 현재 제어 차로 기준이다. on_route는 지도가 출구에 갈 수 없다고 알린
+        // 차로를 구분한다. 이미 지난 분기도 경로가 갱신되기 전까지 같은 파일에 남아 있다.
+        const auto add=[&](const LanePath& lane,const std::vector<Junction>& junctions,const char* prefix,int side) {
+            const double end=scene::on_route_until(w,lane,junctions);
+            for(auto& l:scene::lane_file_pieces(lane,junctions,prefix,side,true,2,end)) lanes.push_back(std::move(l));
+        };
+        add(route,w.junctions,"f",0);
+        if(w.left) add(*w.left,w.left_junctions,"l",-1);
+        if(w.right) add(*w.right,w.right_junctions,"r",1);
     }
     const auto& extra=input.local_lanes.extra;
     lanes.insert(lanes.end(),extra.begin(),extra.end());

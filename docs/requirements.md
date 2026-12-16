@@ -178,6 +178,8 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 [PlannerCore](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)는 [실게임](../ros2/src/ets2_autonomy/src/planner/adapter.hpp)과 [도시 SIL](../apps/sim/src/city/planner_adapter.hpp)에서 같은 관측과 시각에 같은 행동 트리, 정지점, 방향지시등과 [정책 장면](../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)을 산출한다. 차로와 경로를 구분하고 차량별로 정책 응답과 교통 이력을 유지한다. [도시 교통](../apps/sim/src/city/city_traffic.cpp)의 방향지시등은 좌회전 1, 우회전 2, 꺼짐 0으로 전달하며 [V3 관측](../apps/learn/traj/v3_obs.py)은 이를 미관측 128과 구분한다.
 
+[차량별 경로 추적](../ros2/src/ets2_autonomy/src/planning/planner_core.hpp)은 입체 교차점에서 경로 순서를 유지한다. [목적지 정지점](../ros2/src/ets2_autonomy/src/planning/destination_stop.cpp)과 정책은 같은 잔여 거리를 사용한다. 차로 변경 없이 도달할 수 있는 다음 출구를 구간별로 표시하고, 필요한 출구를 놓친 차로에는 그 너머의 목적지 정지선을 두지 않는다. 도시 SIL에서 차량이 실제로 위치한 교통 차로를 확인할 때 제어 차로와의 거리를 도로 이탈로 세지 않는다.
+
 도시 SIL에서 [전진 플랜트](../apps/sim/src/longitudinal.hpp)는 제어기의 페달과 보조제동 출력을 사용한다. [가상 정책 시계](../apps/sim/src/city/policy_clock.hpp)는 진행 중인 응답을 완료 시각 이후에만 전달하고 대기 장면은 최신 하나만 유지한다. 10 Hz 장면, 50 Hz 제어, 처리 시간 48 ms가 일정하면 연속 구간에서 응답 나이는 60, 80, 100, 120, 140 ms 순으로 반복한다. 기본 허용 나이 300 ms를 넘긴 응답은 직접 제어에 사용하지 않는다.
 
 [주행 기록 재생](../apps/sim/python/sil_replay.py)에서 [차량 응답](../apps/sim/src/plant_replay.cpp)은 활성 구간을 3초마다 초기화해 비교한다. 2026-12-17의 023144·033429 각각에서 적용 조향 RMSE는 0.03, 요 각속도와 연결된 트레일러의 관절각 RMSE는 각각 0.05 rad/s와 0.05 rad, 속도 RMSE는 0.8 m/s 이하여야 한다. 0~15 km/h 스로틀과 미세 제동(0.001~0.05)의 가속도 MAE는 같은 두 기록의 보정 전보다 작아야 한다. [실측 표](vehicle/31_plant_parameters.md)의 단독 타력·리타더 1~5단·엔진 브레이크와 20.3 t 제동 기준점 4개의 감속도 오차는 각각 0.08 m/s² 이하다.

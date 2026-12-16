@@ -1510,6 +1510,78 @@ void CityPlannerParity() {
     }
 }
 
+// 입체 교차점에서 먼저 만나는 길과 2 km 뒤의 목적지 길을 구분한다.
+// 정지 판단과 정책 모두 같은 구간을 보며 새 경로를 받으면 다시 위치를 찾는다.
+void CityRouteProgress() {
+    PlanScenario s(1);
+    auto& in=s.in;
+    auto& c=s.planner.context;
+    c.destination_stops=true;
+    in.nav_route=planning::RouteGoal{{0,-5},{{-300,5},{740,5},{740,260},{0,260},{0,-5}}};
+    for(double x:{-15.,0.,12.}) {
+        in.ego.x=x;in.t+=.1;
+        const auto result=s.planner.tick(in);
+        CHECK_NEAR(result.scene.at("goal").at("d_m").get<double>(),2000-x,.1);
+        CHECK_NEAR(c.destination_stop.remaining_m,2000-x,.1);
+        CHECK(!c.destination_stop.stop);
+    }
+    in.nav_route=planning::RouteGoal{{120,0},{{0,0},{120,0}}};
+    const auto result=s.planner.tick(in);
+    CHECK_NEAR(result.scene.at("goal").at("d_m").get<double>(),108.,.1);
+    CHECK(c.destination_stop.stop && !c.destination_stop.arrived);
+    CHECK_NEAR(c.destination_stop.s,420.,.01);
+}
+
+// 144 m 옆의 목적지로 갈 수 없는 직진 차로에는 정지선을 만들지 않는다.
+// 정책이 받는 경로 표시도 출구까지 이어지는 차로에만 남아야 한다.
+void CityRouteExit() {
+    PlanScenario s(1);
+    auto& in=s.in;
+    auto& c=s.planner.context;
+    c.destination_stops=true;
+    auto files=std::make_shared<planning::LaneFiles>();
+    auto& own=files->at(1);
+    own.data=json::parse(we_lane_file(json::array({{{"type","route_lane_mismatch"},{"s",350.},{"lane",0},{"lanes_ok",{1}}}})));
+    own.lane=LanePath::of_data(own.data);
+    auto& right=files->at(2);
+    right.data=json::parse(lane_file({{-300,-4},{50,-4},{140,-144}},4,json::array(),2));
+    right.lane=LanePath::of_data(right.data);
+    in.local_lanes.files=files;
+    in.nav_route=planning::RouteGoal{{140,-144},{{-300,0},{50,0},{140,-144}}};
+    for(double x:{0.,135.}) {
+        in.ego.x=x;in.ego.speed=0;in.t+=.1;
+        const auto result=s.planner.tick(in);
+        CHECK(!c.destination_stop.stop && !c.destination_stop.arrived);
+        const auto& lanes=result.scene.at("lanes");
+        CHECK(lanes.size()==2);
+        CHECK(lanes[0].at("rel")==0 && !lanes[0].at("on_route").get<bool>());
+        CHECK(lanes[1].at("rel")==1 && lanes[1].at("on_route").get<bool>());
+    }
+    // 출구를 놓쳐 경로 밖에 서 있을 때 GPS 끝점을 0 m 앞이라고 알리지 않는다.
+    in.ego.x=260;in.t+=.1;
+    CHECK(s.planner.tick(in).scene.at("goal").is_null());
+
+    // 바로 앞 분기에서는 오른쪽 차로만 연결된다. 그 다음 갈림길의 차로 변경을
+    // 먼저 적용해 지금 갈 수 있는 쪽을 지우면 안 된다.
+    auto updated=std::make_shared<planning::LaneFiles>(*files);
+    auto& left=updated->at(1);
+    left.data["events"][0]["prefab"]=prefab;
+    left.lane=LanePath::of_data(left.data);
+    auto& adjacent=updated->at(2);
+    const auto events=json::array({{{"type","junction"},{"prefab",prefab},{"s",350.},{"s_end",380.}},
+                                   {{"type","lanes"},{"s",380.},{"rank",0},{"count",2}},
+                                   {{"type","route_lane_mismatch"},{"s",450.},{"prefab","abcd"},{"lane",0},{"lanes_ok",{1}}}});
+    adjacent.data=json::parse(lane_file({{-300,-4},{300,-4}},4,events,2));
+    adjacent.data["lane_rank"]=1;adjacent.data["lane_count"]=2;
+    adjacent.lane=LanePath::of_data(adjacent.data);
+    in.local_lanes.files=updated;
+    in.ego.x=0;in.t+=.1;
+    const auto approach=s.planner.tick(in);
+    const auto& road=approach.scene.at("lanes");
+    CHECK(road.at(1).at("on_route").get<bool>() && road.at(2).at("on_route").get<bool>());
+    CHECK(!road.at(3).at("on_route").get<bool>());
+}
+
 // 게임 메시지와 SIL 플랜트로 나간 명령을 비교한다. 각 차량은 별도의 차로와 응답 이력을 유지한다.
 struct TwoLanes : control::DriveMap {
     std::unique_ptr<LanePath> load(int side) override {
@@ -2285,6 +2357,7 @@ int main(int argc,char** argv) {
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
+        {"CityRouteProgress",CityRouteProgress},{"CityRouteExit",CityRouteExit},
         {"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},

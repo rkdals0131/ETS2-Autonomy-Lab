@@ -277,20 +277,10 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
         scene["yield_courtesy"]={{"on",ys.cross_follow},{"decel_mps2",round_to(yield_detail::courtesy_decel(ys,waited),.001)},{"gap_m",ys.follow_gap_m},
                                  {"headway_s",ys.follow_headway_s},{"lead_s",ys.margin_s},{"margin_max_s",ys.margin_max_s}};
     }
-    // The destination: the route's distance from the point of its polyline nearest the truck to its end.
+    // 정지 판단이 사용한 GPS 구간에서 목적지까지 남은 거리.
     scene["goal"]=nullptr;
     if(w.route_goal && w.route_goal->polyline.size()>=2) {
-        const auto& line=w.route_goal->polyline;
-        size_t best=0;double best_d=INFINITY,along=0;
-        for(size_t i=0;i+1<line.size();++i) {
-            const double ax=line[i][0],ay=line[i][1],bx=line[i+1][0],by=line[i+1][1];
-            const double l2=(bx-ax)*(bx-ax)+(by-ay)*(by-ay);
-            const double u=l2>0?std::clamp(((ego.x-ax)*(bx-ax)+(ego.y-ay)*(by-ay))/l2,0.0,1.0):0;
-            const double d=std::hypot(ax+u*(bx-ax)-ego.x,ay+u*(by-ay)-ego.y);
-            if(d<best_d) {best_d=d;best=i;along=u*std::sqrt(l2);}
-        }
-        double d_m=-along;
-        for(size_t i=best;i+1<line.size();++i) d_m+=std::hypot(line[i+1][0]-line[i][0],line[i+1][1]-line[i][1]);
+        const double d_m=route_remaining(w,ego.x,ego.y);
         const auto g=local(w.route_goal->goal[0],w.route_goal->goal[1]);
         if(std::isfinite(d_m) && finite_point(g)) scene["goal"]={{"d_m",round_to(d_m,.1)},{"x",g[0]},{"y",g[1]}};
     }
@@ -351,12 +341,36 @@ inline std::optional<nlohmann::json> near_if_fresh(const perception::LocalObstac
     return near_field(map,t_s,ego,s);
 }
 
+// 한 차로 파일에는 여러 갈림길이 들어간다. 같은 교차로를 지나는 이웃 차로의
+// lanes_ok를 입구 순위와 대조하여 그 다음 분기의 요구를 앞 구간에 적용하지 않는다.
+inline double on_route_until(const World& w,const LanePath& lane,const std::vector<Junction>& junctions) {
+    double through=-INFINITY;
+    for(const auto& j:junctions) {
+        if(misses_exit_before(lane,j.s_end)) return through;
+        int rank=lane.lane_rank;
+        for(const auto& c:lane.lane_counts) {
+            if(c.s>=j.s) break;
+            rank=c.rank;
+        }
+        if(rank<0) continue;
+        for(const auto* other:{&w.lane,&w.left,&w.right}) {
+            if(!*other || &**other==&lane) continue;
+            for(const auto& need:(*other)->route_needs) {
+                if(need.lanes_ok.empty() || prefab_uid_from_hex(need.prefab)!=j.prefab_uid) continue;
+                if(std::find(need.lanes_ok.begin(),need.lanes_ok.end(),rank)==need.lanes_ok.end()) return through;
+                through=j.s_end;
+            }
+        }
+    }
+    return misses_exit_before(lane,INFINITY)?through:INFINITY;
+}
+
 // The game's lanes from the provider's files: a lane file's centre line every step_m from its start to its
 // end and at its junction events' span ends, cut where it enters and leaves those spans (the span end in both
 // pieces, so the pieces join each other and the prefab curves that end there), each piece a Lane with id
 // "<prefix>:<path_id>:<piece>".
 inline std::vector<Lane> lane_file_pieces(const LanePath& lane,const std::vector<Junction>& junctions,const std::string& prefix,std::optional<int> rel,
-                                          bool on_route,double step_m=2) {
+                                          bool on_route,double step_m=2,double route_end_s=INFINITY) {
     std::vector<Lane> out;
     if(lane.points.size()<2 || !(step_m>0)) return out;
     const double length=lane.points.back().s;
@@ -373,17 +387,18 @@ inline std::vector<Lane> lane_file_pieces(const LanePath& lane,const std::vector
     std::sort(at.begin(),at.end());
     at.erase(std::unique(at.begin(),at.end(),[](double a,double b) {return b-a<1e-6;}),at.end());
     Lane piece;
-    const auto start=[&](bool junction) {
+    const auto start=[&](bool junction,bool connected) {
         piece=Lane{};piece.id=prefix+":"+std::to_string(lane.path_id)+":"+std::to_string(out.size());
-        piece.rel=rel;piece.on_route=on_route;piece.junction=junction;piece.width_m=lane.width;
+        piece.rel=rel;piece.on_route=connected;piece.junction=junction;piece.width_m=lane.width;
     };
     for(size_t i=0;i+1<at.size();++i) {
-        const bool j=inside(.5*(at[i]+at[i+1]));
+        const double mid=.5*(at[i]+at[i+1]);
+        const bool j=inside(mid),connected=on_route && lane.start_s+mid<route_end_s;
         const auto p=lane.at(at[i]);
-        if(i==0) start(j);
-        else if(j!=piece.junction) {
+        if(i==0) start(j,connected);
+        else if(j!=piece.junction || connected!=piece.on_route) {
             out.push_back(std::move(piece));
-            start(j);
+            start(j,connected);
             piece.pts.push_back({p.x,p.y});
         }
         if(i==0) piece.pts.push_back({p.x,p.y});

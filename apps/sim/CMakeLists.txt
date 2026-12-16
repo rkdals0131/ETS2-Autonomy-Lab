@@ -140,7 +140,7 @@ if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
   endforeach()
 endif()
-foreach(case CityGraphLinks CityStripMatch CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityRedLineCountsOnce CityEgoStopsAtRedLight
+foreach(case CityGraphLinks CityStripMatch CityRouteProgress CityRouteExit CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityRedLineCountsOnce CityEgoStopsAtRedLight
              CityAiStyleAssertiveIgnoresSweep CityAiStyleMixedDistribution CitySnapshotBitExact CityBranchesDivergeOnAction
              CityLongDriveUpdates CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
@@ -151,6 +151,8 @@ foreach(case CityGraphLinks CityStripMatch CityGraphNearestEdge CityGeometricCon
              CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
+set_property(TEST CityRouteProgress APPEND PROPERTY LABELS "교차하는 GPS 경로에서 남은 거리 연속성과 새 경로 반영" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityRouteExit APPEND PROPERTY LABELS "출구와 연결되지 않는 차로의 경로 표시와 목적지 정지선 판정" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityStripMatch APPEND PROPERTY LABELS "제어 차로와 독립적으로 앞범퍼가 위치한 실제 도로 판정" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityGraphLinks APPEND PROPERTY LABELS "지도에서 차로 연결과 신호 및 통행 제한 해석")
 set_property(TEST CityGraphNearestEdge APPEND PROPERTY LABELS "공간 검색 결과와 전체 탐색의 최근접 도로 일치")

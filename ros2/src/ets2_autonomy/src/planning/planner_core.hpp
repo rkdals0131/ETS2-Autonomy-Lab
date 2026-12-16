@@ -101,6 +101,7 @@ private:
     int followed_=0;
     long long path_id_=-1;
     double path_s_=NAN;
+    std::optional<LanePath> navigation_;
     scene::Past past_;
 };
 

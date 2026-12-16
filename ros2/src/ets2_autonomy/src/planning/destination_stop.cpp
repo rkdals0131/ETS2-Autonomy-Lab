@@ -16,8 +16,9 @@ DestinationStopDecision destination_stop(const World& w,const DestinationStopSet
     if(!w.lane || w.lane->points.size()<2) return out;
     const auto& lane=*w.lane;
     const double front=w.path_s+w.gap_front_m;
-    if(w.route_goal) out.remaining_m=polyline_remaining(w.route_goal->polyline,w.x,w.y);
+    if(w.route_goal) out.remaining_m=route_remaining(w,w.x,w.y);
     const auto finish=[&](double line) {
+        if(misses_exit_before(lane,line)) {out.reason="목적지 정지선 전에 경로 출구를 놓치는 차로";return out;}
         out.stop=true;out.s=line;out.path_id=lane.path_id;out.distance_m=line-front;out.goal_x=goal[0];out.goal_y=goal[1];
         const auto p=lane.at(line-lane.start_s);
         out.goal_m=std::hypot(p.x-goal[0],p.y-goal[1]);
@@ -50,6 +51,11 @@ DestinationStopDecision destination_stop(const World& w,const DestinationStopSet
     if(!(out.remaining_m<=s.remaining_max_m)) {out.reason="destination far";return out;}
     const auto nearest=nearest_on_lane(lane,goal[0],goal[1],from);
     if(!(nearest.d<=s.near_m)) {out.reason="destination not near the lane";return out;}
+    // 교차점에서 목적지 옆을 먼저 지나는 경우를 거른다. 별도로 지정한 하차 지점은
+    // GPS 끝점과 다를 수 있으므로 그 거리와 도로 밖 목적지까지의 허용 거리도 포함한다.
+    const auto& end_point=w.route_goal->polyline.back();
+    const double beyond=std::hypot(end_point[0]-goal[0],end_point[1]-goal[1]);
+    if(out.remaining_m>nearest.s-from+s.near_m+beyond) {out.reason="목적지까지 경로가 더 남아 있음";return out;}
     if(nearest.s>end-s.end_guard_m && w.lane_end_reason=="distance_limit") {out.reason="destination beyond the lane's end";return out;}
     return finish(lane.start_s+nearest.s);
 }

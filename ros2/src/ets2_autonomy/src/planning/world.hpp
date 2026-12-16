@@ -214,6 +214,7 @@ struct World {
     // The GPS route's end (none without a route) and the followed lane file's end_reason
     // (distance_limit: the provider can extend the path further).
     std::optional<RouteGoal> route_goal;
+    double route_remaining_m=NAN;  // 구동축부터 GPS 끝점까지의 경로 거리. 미추적은 NaN, 경로 밖은 무한대
     std::string lane_end_reason;
     // The junctions (junction events, path order) and conflict points (conflict events) on the
     // followed lane, the flows' traffic light states joined (join_conflict_signals); the junctions of

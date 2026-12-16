@@ -9,7 +9,9 @@
 // the point nearest to the goal (d_min at s_min) is the destination's stop line when d_min <=
 // near_m and the minimum is a real one: s_min at least end_guard_m before the path's end (the path
 // goes on past it), or a path that does not continue (end_reason not distance_limit). Otherwise
-// the goal may be farther than the path reaches: no stop yet. A stop once decided is kept while
+// the goal may be farther than the path reaches: no stop yet.
+// 경로를 따라 남은 거리와 맞고 도중에 필요한 출구를 놓치지 않는 위치만 사용한다.
+// A stop once decided is kept while
 // the path_id is the same (recomputed after a path change). Standing (below arrived_speed_mps)
 // within arrived_m of the line: arrived, the driver takes over; the stop stays in force.
 //
@@ -68,6 +70,18 @@ inline double polyline_remaining(const std::vector<std::array<double,2>>& line,d
     return along-at;
 }
 
+// 계획 주기의 거리 한 개를 정지 판단과 정책이 공유한다. 개별 장면에는 주행 이력이 없을 수 있다.
+inline double route_remaining(const World& w,double x,double y) {
+    return std::isnan(w.route_remaining_m)?polyline_remaining(w.route_goal->polyline,x,y):w.route_remaining_m;
+}
+
+// 그대로 가면 정지선보다 먼저 경로 출구를 놓치는 차로는 목적지로 이어지지 않는다.
+inline bool misses_exit_before(const LanePath& lane,double line) {
+    return std::any_of(lane.route_needs.begin(),lane.route_needs.end(),[&](const auto& need) {
+        return !need.lanes_ok.empty() && need.s<line;
+    });
+}
+
 // The point of a lane nearest to (x, y) from local arc length from on: local s and distance.
 struct NearestOnLane {double s=NAN,d=INFINITY;};
 inline NearestOnLane nearest_on_lane(const LanePath& lane,double x,double y,double from) {
@@ -95,7 +109,8 @@ inline std::vector<SideStopLine> destination_side_stop_lines(const World& w,cons
         const auto& lane=w.side(side);
         if(!lane || lane->path_id==w.lane->path_id || lane->points.size()<2) continue;
         const auto p=lane->project(d.goal_x,d.goal_y);
-        out.push_back({uint64_t(lane->path_id),lane->start_s+p.s,side,0});
+        if(!misses_exit_before(*lane,lane->start_s+p.s))
+            out.push_back({uint64_t(lane->path_id),lane->start_s+p.s,side,0});
     }
     return out;
 }
