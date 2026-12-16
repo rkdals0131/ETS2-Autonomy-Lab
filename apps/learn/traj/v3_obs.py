@@ -27,7 +27,7 @@ def bodies(ego, out):
     axle, direction, yaw = np.zeros(2), np.array([1., 0.]), 0.
     link = ego.get("trailer")
     for i in (1, 3):
-        if not link:
+        if not link or not link["l2_m"] > 0:
             break
         c, l = link["c_m"], link["l2_m"]
         h = link.get("hitch", ego.get("hitch")) or 0.

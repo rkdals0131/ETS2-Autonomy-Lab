@@ -26,6 +26,74 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_v3_lane_lever(self):
+        """차로 안의 흔들림과 잠깐의 이탈은 무시하고 실제 인접 차로 진입 방향을 게임 부호로 변환한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from traj.v3_driver import lane_lever
+        corridor = np.zeros((81, 16))
+        corridor[:, 0] = np.arange(81)
+        corridor[:, 2] = 1.
+        corridor[:, 5] = 3.5
+        corridor[:, 8:10] = [3.5, -3.5]
+        path = np.zeros((80, 4))
+        path[:, 0] = np.arange(80)
+        path[:, 1] = np.sin(path[:, 0])
+        self.assertEqual(lane_lever(path, corridor), 0)
+        path[10:12, 1] = -3.5
+        self.assertEqual(lane_lever(path, corridor), 0)
+        path[20:, 1] = 3.5
+        self.assertEqual(lane_lever(path, corridor), -1)
+        path[:, 1] *= -1
+        self.assertEqual(lane_lever(path, corridor), 1)
+        corridor[:, 9] = 0.
+        self.assertEqual(lane_lever(path, corridor), 0)
+
+    def test_v3_game_scene(self):
+        """실게임의 빈 연결부와 정지·후진·시간 단절 입력에서도 같은 단독 트랙터 제어열을 반환한다.
+        [실게임 장면](../../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)
+        [제어열 형식](../../ros2/src/ets2_autonomy/src/control/mppi_drive.hpp)
+        """
+        import json
+        from pathlib import Path
+        from mppi.planner import warm_scenes
+        from traj.v3_driver import V3Driver
+        from traj.v3_obs import observe
+        checkpoint = Path(__file__).parent / "runs/v3-stage5/v3/r0_s5/best.pt"
+        if not checkpoint.is_file() or not torch.cuda.is_available():
+            self.skipTest("Stage 5A 모델과 CUDA 필요")
+        driver = V3Driver(checkpoint)
+        driver.warm()
+        scene = next(s for s in warm_scenes() if "near" in s)
+        empty = dict(c_m=0., l2_m=0., length_m=0.)
+        scene["ego"]["trailer"] = None
+        solo, _ = observe(scene)
+        expected = driver.solve(scene)
+        driver.reset_episode(0)
+        scene["ego"]["trailer"] = empty
+        actual, _ = observe(scene)
+        np.testing.assert_array_equal(actual["rig_bodies"], solo["rig_bodies"])
+        self.assertEqual(driver.solve(scene), expected)
+        single = dict(c_m=.48, l2_m=7.85, length_m=13.6)
+        scene["ego"]["trailer"] = dict(single, second=empty)
+        rig = observe(scene)[0]["rig_bodies"]
+        scene["ego"]["trailer"] = single
+        np.testing.assert_array_equal(rig, observe(scene)[0]["rig_bodies"])
+
+        for t, speed in [(10., 0.), (9., -.3), (9., 0.), (20., -.3)]:
+            frame = dict(scene, t=t, route=[], lanes=[], ego=dict(scene["ego"], trailer=empty, v=speed))
+            answer = driver.solve(frame)
+            self.assertEqual(len(driver.history), 1)
+            json.dumps(answer, allow_nan=False)
+            self.assertIs(type(answer["lever"]), int)
+            self.assertIn(answer["lever"], (-1, 0, 1))
+            controls = answer["controls"]
+            self.assertEqual(controls["dt"], .1)
+            self.assertEqual(len(controls["steer"]), 81)
+            self.assertEqual(len(controls["accel"]), 80)
+            driver.reset_episode(0)
+            self.assertEqual(driver.solve(frame), answer)
+
     @torch.no_grad()
     def test_value_ignores_short_term_physics(self):
         """[종단 가치](traj/v3.py)는 장면과 궤적이 같으면 직전 계획과의 차이에 영향을 받지 않는다."""

@@ -26,6 +26,25 @@ def measured_edge(scene, w):
     return float(np.maximum(offset-w.st.edge_left[idx], w.st.edge_right[idx]-offset).max(initial=0.))
 
 
+def lane_lever(traj, corridor):
+    """Signal the first sustained entry into an adjacent lane in the next five seconds."""
+    xy = traj[:50, :2]
+    delta = xy[:, None] - corridor[None, :, :2]
+    at = corridor[np.einsum("ijk,ijk->ij", delta, delta).argmin(1)]
+    dx, dy = (xy - at[:, :2]).T
+    offset = dy * at[:, 2] - dx * at[:, 3]  # positive left, opposite the lever
+    width = at[:, 5]
+    # After drive_speed switches the reference lane the truck is still in the old lane.
+    if abs(offset[0]) >= width[0] / 2:
+        return 0
+    target = np.where(offset > 0, at[:, 8], at[:, 9])
+    inside = (abs(offset) > width / 2) & (abs(offset - target) < width / 4)
+    side = np.where(inside, -np.sign(offset), 0)
+    # Require half a second near the same lane centre.
+    hits = np.flatnonzero(abs(np.convolve(side, np.ones(5), "valid")) == 5)
+    return int(side[hits[0]]) if hits.size else 0
+
+
 class V3Driver:
     def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None):
         self.net = V3()
@@ -107,13 +126,19 @@ class V3Driver:
     @torch.inference_mode()
     def solve(self, scene, preview=None):
         start = time.perf_counter()
+        # The oldest observation is two seconds back. A paused or restarted clock
+        # must not carry a plan or a comparison path across episodes.
+        if self.history and not 0 < scene["t"] - self.history[-1]["t"] <= 2.:
+            self.history.clear()
+            self.plan = self.previous = None
         obs, _ = observe(scene, self.history, self.plan)
         choice, scores, traj, applied, commands = self.infer(obs)
         answer = tracking_answer(scene, traj)
+        answer["lever"] = lane_lever(traj, obs["corridor"])
         steer = applied[:, 0]
         answer["controls"] = dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=applied[:, 1].tolist())
         self.last = dict(branch="v3-hybrid" if self.hybrid else "v3-raw", choice=choice, scores=scores.tolist(),
-                         inference_ms=(time.perf_counter()-start)*1000)
+                         lever=answer["lever"], inference_ms=(time.perf_counter()-start)*1000)
         if self.decoder:
             w = teacher.observe(self.decoder, scene)
             if self.expert:
