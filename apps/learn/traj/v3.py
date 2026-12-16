@@ -512,6 +512,8 @@ class Scorer(nn.Module):
         self.phys_head = nn.Sequential(nn.Linear(25, D), nn.GELU(), nn.Linear(D, 9))
         self.scene_head = nn.Sequential(nn.Linear(D+25, D), nn.GELU(), nn.Linear(D, 9))
         self.register_buffer("courtesy_active", torch.tensor(False))
+        self.court_gain = nn.Parameter(torch.tensor(0.))
+        self.legacy_court = False
 
     def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=0.):
         x, y, yaw, speed = paths[..., 4::5, :4].unbind(-1)
@@ -527,14 +529,18 @@ class Scorer(nn.Module):
                              features[..., 9], (-.5*features[..., 14]).exp()), -1)
         # Keep the original 23 columns in order. Legacy road caches contain no actors.
         extra = features[..., 16:] if features.size(-1) > 16 else torch.ones_like(features[..., :2])
-        induced = torch.where(self.courtesy_active, features[..., 4:5], 0.)
+        # Only v1 used the unconstrained MLP for induced braking. In v2 the
+        # residual must be independent of braking for the logit to be monotone.
+        induced = features[..., 4:5] if self.legacy_court else torch.zeros_like(features[..., 4:5])
         base = torch.cat((features[..., :4], induced, features[..., 5:16]), -1)
         phys_in = torch.cat((base.asinh(), basis, extra), -1).to(h.dtype)
         logits = self.phys_head(phys_in) + self.scene_head(torch.cat((h, phys_in), -1))
         y = logits.float().sigmoid()
-        # No counterfactual labels in Stage 3. Preserve the empty-road reference.
+        court_phys = ((3.-features[..., 4])/2.).clamp(0., 1.)
+        court_logit = logits[..., 6].float()-F.softplus(self.court_gain)*(1.-court_phys)
         traffic = enc[1][:, 5:37].any(-1, keepdim=True)
-        court = torch.where(traffic & ~self.courtesy_active, 1., y[..., 6])
+        active_court = y[..., 6] if self.legacy_court else torch.where(traffic, court_logit.sigmoid(), 1.)
+        court = torch.where(self.courtesy_active, active_court, torch.where(traffic, 1., y[..., 6]))
         y = torch.cat((y[..., :6], court[..., None], y[..., 7:]), -1)
         safety = y[..., :4]
         if hybrid:
@@ -550,6 +556,8 @@ class Scorer(nn.Module):
 def load_stage12_r0(net, checkpoint):
     state = checkpoint["model"].copy()
     state.setdefault("scorer.courtesy_active", torch.tensor(False))
+    net.scorer.legacy_court = "scorer.court_gain" not in state and bool(state["scorer.courtesy_active"])
+    state.setdefault("scorer.court_gain", torch.tensor(0.))
     for head in ("phys_head", "scene_head"):
         key = f"scorer.{head}.0.weight"
         if state[key].size(1) == getattr(net.scorer, head)[0].in_features-2:

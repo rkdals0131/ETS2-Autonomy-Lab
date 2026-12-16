@@ -14,10 +14,12 @@ def test_v3_inference_latency(record_property, tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
 
-    checkpoint = Path(__file__).parent / "runs/v3-stage3-v3/r1_s3/best.pt"
+    run = {"1": "v3-stage4-b/r0_s4", "2": "v3-stage4-b/v2/r0_s4", "3": "v3-stage4-b/v3/r0_s4"}.get(
+        os.environ.get("ETS2_LATENCY_STAGE4"), "v3-stage3-v3/r1_s3")
+    checkpoint = Path(__file__).parent / "runs" / run / "best.pt"
     random_weights = not checkpoint.is_file()
     if random_weights and os.environ.get("ETS2_LATENCY_RANDOM") != "1":
-        pytest.skip("Missing r1_s3/best.pt. Set ETS2_LATENCY_RANDOM=1 for a synthetic run.")
+        pytest.skip(f"Missing {checkpoint}. Set ETS2_LATENCY_RANDOM=1 for a synthetic run.")
 
     import numpy as np
     from mppi.planner import warm_scenes
@@ -31,6 +33,7 @@ def test_v3_inference_latency(record_property, tmp_path):
         checkpoint = tmp_path / "random.pt"
         torch.save({"model": V3().state_dict()}, checkpoint)
     record_property("random_weights", int(random_weights))
+    record_property("checkpoint", str(checkpoint))
 
     scene = next(s for s in warm_scenes() if s["objects"])
     obs, _ = observe(scene)
@@ -68,6 +71,7 @@ def test_v3_inference_latency(record_property, tmp_path):
         "continuous_p99_ms": float(np.percentile(continuous, 99)),
         "continuous_max_ms": max(continuous),
         "paced_10hz_p99_ms": float(np.percentile(paced, 99)),
+        "paced_10hz_max_ms": max(paced),
         "vram_delta_mib": max(usage) - before,
         "nonfinite_count": nonfinite,
     }

@@ -23,6 +23,108 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_v3_stage4_noncol_metrics(self):
+        """충돌 후 감속을 제외하고 근접 비충돌 분기는 포함 [단위 시험](../../docs/requirements.md#req-ets-traffic)"""
+        from traj.v3_stage4_eval import noncol_metrics
+        result = noncol_metrics(np.array([0., 2., 0.]), np.array([0., 2., 9.]),
+                                np.array([.9, .4, 1.]), np.array([1., .5, 0.]), np.array([1., .2, 0.]))
+        self.assertEqual(result["noncol_n"], 2)
+        self.assertAlmostEqual(result["noncol_induced_r"], 1.)
+        self.assertAlmostEqual(result["noncol_courtesy_mae"], .1)
+        self.assertAlmostEqual(result["noncol_courtesy_brier"], .01)
+        self.assertEqual(result["noncol_low_auc"], 1.)
+
+    def test_v3_stage4_pre_contact_and_courtesy_bce(self):
+        """접촉 후 감속 배제와 포화된 양보 로짓의 감독 [단위 시험](../../docs/requirements.md#req-ets-traffic)"""
+        from traj import v3_stage4_train as cf
+        valid = np.ones((1, 3, 31, 16), bool)
+        x = dict(agents=np.zeros((1, 32, 5, 11), np.float32), wm_valid=valid, null_valid=valid[:, 0],
+                 wm_a=np.zeros(valid.shape, np.float32), null_a=np.zeros(valid[:, 0].shape, np.float32),
+                 collision=np.array([[True, True, False]]), present=np.ones((1, 3), bool))
+        x["agents"][0, 1, -1, 0] = 121.
+        x["wm_a"][:, :, 1] = -10.
+        x["wm_a"][:, :, 0, 1:3] = [-2., -9.]
+        pre, induced, court = cf.clean_response(x, np.array([[1., .4, -1.]]))
+        np.testing.assert_array_equal(induced, [[2., 0., 9.]])
+        np.testing.assert_array_equal(court, [[.5, 1., 0.]])
+        x.update(pre_col=pre, induced_decel=induced, wm_v=np.zeros_like(x["wm_a"]),
+                 null_v=np.zeros_like(x["null_a"]), wm_truth=np.zeros((*valid.shape, 2), np.float32),
+                 null_truth=np.zeros((*valid[:, 0].shape, 2), np.float32))
+        batch = {k: torch.from_numpy(v) for k, v in x.items()}
+        acc = torch.zeros(1, 4, 31, 16)
+        acc[:, :-1] = -.5
+        acc.requires_grad_()
+        losses = cf.cf_world_loss(batch, torch.zeros(1, 4, 31, 3, 16, 6), torch.zeros(1, 4, 31, 3),
+                                  torch.zeros(1, 4, 31, 16, 2), torch.zeros(1, 3), acc*0, acc)
+        losses[-1].backward()
+        self.assertNotEqual(acc.grad[0, 0, 0, 1], 0.)
+        self.assertEqual(acc.grad[0, 0, 0, 2], 0.)
+        self.assertNotEqual(acc.grad[0, 2, 0, 2], 0.)
+        logits = torch.full((1, 3, 9), 7.65, requires_grad=True)
+        batch["labels"] = torch.zeros_like(logits)
+        heads = logits.sigmoid()
+        scores = cf.total_score(heads[..., :4], heads[..., 4:8])
+        cf.cf_scorer_loss(batch, heads, scores)[0].backward()
+        self.assertTrue(logits.grad.isfinite().all())
+        self.assertEqual(logits.grad[0, :2, 6].abs().sum(), 0.)
+        self.assertGreater(logits.grad[0, 2, 6], 1.)
+
+    def test_v3_stage4_cf_losses_and_masking(self):
+        """반사실 감속 및 양보 감독의 적용 범위와 역전파 [통합 시험](../../docs/requirements.md#req-ets-traffic)"""
+        from mppi.planner import warm_scenes
+        from traj import v3_stage4_train as cf
+        from traj.v3 import V3
+        from traj.v3_obs import observe
+        safety = np.ones((1, 6, 4), np.float32)
+        safety[0, 4:, 0] = 0.
+        y = cf.cf_labels(dict(min_sep=np.array([[-1., -1., 0., 1., 3., 3.]]),
+                              collision=np.array([[False, True, False, False, False, False]]),
+                              teacher_safety=safety,
+                              teacher_quality=np.ones((1, 6, 4), np.float32)),
+                         np.array([[1., 0., .4, .5, 0., 1.]]))
+        np.testing.assert_allclose(y[0, :, 0], [1., 0., .2, .6, .2, 1.])
+        self.assertEqual(y[0, 1, 8], 0.)
+        heads = torch.full((2, 6, 9), .5, requires_grad=True)
+        cf.s3.hydra(heads, torch.from_numpy(y).expand_as(heads), torch.ones(2, 6, dtype=torch.bool),
+                    torch.tensor([True, False])).backward()
+        self.assertEqual(heads.grad[0, :, 6].abs().sum(), 0.)
+        self.assertGreater(heads.grad[1, :, 6].abs().sum(), 0.)
+        scene = warm_scenes()[0]
+        scene["objects"] = [[20, 0, 0, 0, 4, 2, 0, 0, 1], [0, 4, 0, 8, 4, 2, 0, 0, 2]]
+        o = {k: torch.from_numpy(v)[None] for k, v in observe(scene)[0].items()}
+        net = V3()
+        net.scorer.courtesy_active.fill_(True)
+        _, paths, controls, _ = net.proposal(o, net.encoder(o))
+        valid = torch.zeros(1, 6, 31, 16, dtype=torch.bool)
+        valid[:, :, :2] = True
+        truth = torch.zeros(1, 6, 31, 16, 2)
+        truth[:, 1, 0, :, 0] = 4.
+        x = dict(o, labels=torch.from_numpy(y), present=torch.ones(1, 6, dtype=torch.bool),
+                 paths=paths[:, :6, :, :4].detach(), request=controls[:, :6, :, 1].detach(),
+                 short=paths[:, :6, 4::5].detach(), static=torch.zeros(1, 6, 11),
+                 wm_condition=paths[:, :6, 4::5, :4].detach(), wm_truth=truth, wm_valid=valid,
+                 null_truth=truth[:, 0], null_valid=valid[:, 0], induced_decel=torch.arange(6.)[None])
+        x.update(wm_v=valid.float()*3., null_v=valid[:, 0].float()*5.,
+                 collision=x["labels"][..., 0] == 0, pre_col=torch.ones(1, 6, 16, dtype=torch.bool),
+                 wm_a=-valid.float(), null_a=torch.zeros_like(valid[:, 0], dtype=torch.float))
+        out = cf.cf_forward(net, x)
+        out[0].retain_grad()
+        out[6].retain_grad()
+        # Cached controls are fixed. Proposal receives its own trajectory supervision.
+        wm = cf.cf_world_loss(x, *out[:6])
+        self.assertTrue((wm[-2:] > 0).all())
+        aux = cf.cf_scorer_loss(x, *out[6:]).sum()
+        self.assertIsNone(torch.autograd.grad(aux, next(net.encoder.parameters()), allow_unused=True,
+                                              retain_graph=True)[0])
+        loss = wm.sum()+aux
+        (loss+controls.square().mean()+paths[..., 3].mean()).backward()
+        self.assertEqual(out[0].grad[..., 4:].abs().sum(), 0.)
+        self.assertGreater(out[6].grad[..., 6].abs().sum(), 0.)
+        for name, module in net.named_children():
+            grads = torch.cat([p.grad.flatten() for p in module.parameters() if p.requires_grad])
+            self.assertTrue(grads.isfinite().all(), name)
+            self.assertGreater(grads.norm(), 0., name)
+
     def test_v3_courtesy_active_backward_compat(self):
         """교통 양보 점수의 호환성과 공동 역전파 [통합 시험](../../docs/requirements.md#req-ets-traffic)"""
         from pathlib import Path
@@ -39,9 +141,11 @@ class InteractionTest(unittest.TestCase):
         else:
             legacy = net.state_dict()
             del legacy["scorer.courtesy_active"]
+            del legacy["scorer.court_gain"]
         net.scorer.courtesy_active.fill_(True)
         load_stage12_r0(net, {"model": legacy})
         self.assertFalse(net.scorer.courtesy_active)
+        self.assertEqual(net.scorer.court_gain.item(), 0.)
         with torch.no_grad():
             result = net(o)
             self.assertEqual(result["active"].sum().item(), 2)
@@ -55,7 +159,18 @@ class InteractionTest(unittest.TestCase):
                 self.assertTrue(torch.equal(heads, result["heads"]) and torch.equal(scores, result["scores"]))
                 self.assertTrue((heads[..., 6] == 1.).all())
             net.scorer.courtesy_active.fill_(True)
-            self.assertFalse(torch.equal(rescore(0.)[0][..., 6], rescore(3.)[0][..., 6]))
+            net.scorer.court_gain.fill_(3.)
+            self.assertTrue((rescore(0.)[0][..., 6] > rescore(3.5)[0][..., 6]).all())
+            empty = {k: torch.from_numpy(v)[None] for k, v in observe(warm_scenes()[0])[0].items()}
+            self.assertTrue((net(empty)["heads"][..., 6] == 1.).all())
+            # Isolate the physical term at zero residual logit. A saturated
+            # legacy sigmoid has no fixed probability drop for a fixed logit shift.
+            for head in (net.scorer.phys_head, net.scorer.scene_head):
+                head[-1].weight[6].zero_()
+                head[-1].bias[6].zero_()
+            court = torch.stack([rescore(d)[0][..., 6] for d in (0., 1., 2., 3., 3.5)])
+            self.assertTrue((court.diff(dim=0) <= 0).all())
+            self.assertTrue((court[0]-court[-1] >= .25).all())
         # World receives forecast supervision separately from the detached interaction features.
         out = net(o)
         loss = out["heads"][..., 6].mean() + out["future"].square().mean() + out["logits"].square().mean()
