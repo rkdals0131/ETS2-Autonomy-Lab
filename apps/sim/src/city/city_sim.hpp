@@ -342,9 +342,10 @@ private:
     // The lateral measures' last 0.1 s values (lateral_measures), for watch_turns.
     struct LatTick {double t=-1,error=0,tractor=0,trailer=0;} lat_tick_;
     void watch_turns();
-    void fill_objects();
+    void observe_ego();
     void close_turn(CityMetrics::Turn& turn);
     void write_log();
+    bool scene_due() const;
     void sample_scene();
     void write_samples_meta() const;
     std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;

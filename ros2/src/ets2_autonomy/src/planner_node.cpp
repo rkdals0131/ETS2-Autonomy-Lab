@@ -72,7 +72,7 @@
 #include "control/stop_reason.hpp"
 #include "node_io/node_io.hpp"
 #include "planning/behavior.hpp"
-#include "planning/lane_files.hpp"
+#include "planner/adapter.hpp"
 #include "planning/mppi_scene.hpp"
 #include "planner/mppi_child.hpp"
 #include "planner/sample_pipe.hpp"
@@ -151,7 +151,9 @@ int main(int argc,char** argv) {
         const auto tree_file=node->declare_parameter<std::string>("tree",ament_index_cpp::get_package_share_directory("ets2_autonomy")+"/config/behavior.xml");
         const auto path_file=node->declare_parameter<std::string>("path_file","");
         bool command=node->declare_parameter("command",false);
-        planning::Context c;
+        planning::PlannerCore planner;
+        auto& c=planner.context;
+        planning::PlanningInput input;
         c.overtake_policy=node->declare_parameter<std::string>("overtake_policy","confirm");
         if(c.overtake_policy!="auto" && c.overtake_policy!="confirm") throw std::runtime_error("overtake_policy must be auto or confirm");
         // Traffic lights (planning/signal_stop.hpp). signals:=false (default): decided and shown
@@ -236,23 +238,13 @@ int main(int argc,char** argv) {
         // l (1 + speed_offset_percent / 100) + speed_offset_kmh / 3.6 at most max_speed_kmh (autopilot.hpp); else
         // l (1 + speed_limit_tolerance) - speed_limit_margin_mps. The offsets are read for every scene: the launcher
         // sets them on the running node.
-        const DrivingParameters drive_defaults;
-        const bool pilot_rule=node->declare_parameter<std::string>("engage","autopilot")=="autopilot";
-        node->declare_parameter("speed_offset_percent",drive_defaults.speed_offset_percent);
-        node->declare_parameter("speed_offset_kmh",drive_defaults.speed_offset_kmh);
-        const double max_speed_kmh=node->declare_parameter("max_speed_kmh",drive_defaults.max_speed_kmh);
-        const double limit_tolerance=node->declare_parameter("speed_limit_tolerance",drive_defaults.speed_limit_tolerance);
-        const double limit_margin_mps=node->declare_parameter("speed_limit_margin_mps",drive_defaults.speed_limit_margin_mps);
-        const auto speed_rule=[&]() {
-            planning::scene::SpeedRule r;
-            if(pilot_rule) {
-                r.limit_tolerance=node->get_parameter("speed_offset_percent").as_double()/100;
-                r.limit_margin_mps=-node->get_parameter("speed_offset_kmh").as_double()/3.6;
-                r.limit_max_mps=max_speed_kmh/3.6;
-            } else {r.limit_tolerance=limit_tolerance;r.limit_margin_mps=limit_margin_mps;}
-            r.limit_decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
-            return r;
-        };
+        auto& speed=input.speed_settings;
+        input.pilot_rule=node->declare_parameter<std::string>("engage","autopilot")=="autopilot";
+        node->declare_parameter("speed_offset_percent",speed.speed_offset_percent);
+        node->declare_parameter("speed_offset_kmh",speed.speed_offset_kmh);
+        speed.max_speed_kmh=node->declare_parameter("max_speed_kmh",speed.max_speed_kmh);
+        speed.speed_limit_tolerance=node->declare_parameter("speed_limit_tolerance",speed.speed_limit_tolerance);
+        speed.speed_limit_margin_mps=node->declare_parameter("speed_limit_margin_mps",speed.speed_limit_margin_mps);
         // yield_use_intent (P1-17, junction_yield.hpp's intent rule, junction_intent.hpp): the AI's exit intent
         // from the traffic GT (ets2_msgs 0.8.0). off: not looked at; shadow (default): each timed vehicle's
         // intent and the decision with it go to the debug record and the log, the decision is as off; on: a
@@ -424,28 +416,25 @@ int main(int argc,char** argv) {
         // GT adapter: messages into the world model, each with its arrival time for staleness.
         ets2_msgs::msg::AssistState::SharedPtr assist;Clock::time_point assist_time{},pose_time{},traffic_time{},blocked_time{},trailer_time{};
         bool traffic_received=false;   // a usable TrafficState (World::traffic_age_s is infinite before)
-        long long path_s_id=-1;double path_s_last=NAN;   // the followed lane's path_id and path_s of the last tick
-        int last_signal=0;
         // The road's speed limit (PowertrainState, 0 none, NaN unknown) for the policy's observation.
         double speed_limit=NAN;Clock::time_point speed_limit_time{};
         auto as=node_io::subscribe<ets2_msgs::msg::AssistState>(*node,"/ets2/drive/assist",rclcpp::QoS(10),
             [&](ets2_msgs::msg::AssistState::SharedPtr m){assist=std::move(m);assist_time=Clock::now();});
         auto ps=node_io::subscribe<ets2_msgs::msg::PowertrainState>(*node,"/ets2/vehicle/powertrain",rclcpp::QoS(1),[&](ets2_msgs::msg::PowertrainState::SharedPtr m) {
             const int signal=m->turn_signal_left!=m->turn_signal_right?(m->turn_signal_left?-1:1):0;
-            if(signal!=last_signal) {last_signal=signal;c.signal_since=seconds(Clock::now());}
-            c.w.signal=signal;
+            input.ego.signal=signal;
             speed_limit=m->speed_limit_mps;speed_limit_time=Clock::now();
         });
         // MPPI's ego: the acceleration and yaw rate (base_link), the axle geometry (the relay's latched
         // /ets2/sensors/config and the wheels on the ground, as drive_speed's), the fifth wheel and the trailer's
         // kingpin and wheels (/ets2/vehicle/configuration) and the trailer's heading.
-        double ego_accel=0,ego_yaw_rate=0,trailer_yaw=NAN;
+        double trailer_yaw=NAN;
         std::optional<AxleConfig> axles;std::map<uint32_t,bool> grounded;
         ets2_msgs::msg::VehicleConfiguration::SharedPtr vehicle_config;
         ets2_msgs::msg::TrailerState::SharedPtr trailers;Clock::time_point trailers_time{};
         control::RigModel trailer_geometry;
         auto vs=node_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),[&](ets2_msgs::msg::VehicleState::SharedPtr m) {
-            c.w.speed=m->speed_mps;ego_accel=m->acceleration_base_mps2[0];ego_yaw_rate=m->angular_velocity_base_radps[2];
+            input.ego.speed=m->speed_mps;input.ego.accel=m->acceleration_base_mps2[0];input.ego.yaw_rate=m->angular_velocity_base_radps[2];
         });
         auto cs=mppi_mode=="off"?nullptr:node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
             try {axles=axle_config(nlohmann::json::parse(m->data));} catch(const std::exception&) {}   // a copy that does not parse keeps the known geometry
@@ -459,27 +448,27 @@ int main(int argc,char** argv) {
             [&](ets2_msgs::msg::TrailerState::SharedPtr m){trailers=std::move(m);trailers_time=Clock::now();});
         auto es=node_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
             const auto& p=m->pose.position;const auto& q=m->pose.orientation;
-            c.w.x=p.x;c.w.y=p.y;c.w.z=p.z;c.w.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
+            input.ego.x=p.x;input.ego.y=p.y;input.ego.z=p.z;input.ego.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
         });
         auto ts=node_io::subscribe<ets2_msgs::msg::TrafficState>(*node,"/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m) {
-            c.w.objects.clear();c.w.parked.clear();c.w.intents.clear();c.w.intents_known=false;
+            input.objects.clear();input.parked.clear();input.intents.clear();input.intents_known=false;
             const auto n=m->id.size();
             if(!m->available || m->x.size()!=n || m->y.size()!=n || m->yaw.size()!=n || m->speed_mps.size()!=n ||
                m->length_m.size()!=n || m->width_m.size()!=n) return;
             for(size_t i=0;i<n;++i) {
                 // AI trailers are entries of their own (core 0.65.0): one more box each. The new
                 // arrays (accel, towed_by, model, kind) may be empty from an older relay.
-                c.w.objects.push_back({m->id[i],m->x[i],m->y[i],m->yaw[i],m->speed_mps[i],m->length_m[i],m->width_m[i],
+                input.objects.push_back({m->id[i],m->x[i],m->y[i],m->yaw[i],m->speed_mps[i],m->length_m[i],m->width_m[i],
                                        i<m->z.size()?m->z[i]:NAN,i<m->height_m.size()?m->height_m[i]:NAN,i<m->towed_by.size()?m->towed_by[i]:0,
                                        i<m->accel_mps2.size()?m->accel_mps2[i]:NAN});
-                if(m->blinker_state.size()==n) c.w.objects.back().blinker_state=m->blinker_state[i];
+                if(m->blinker_state.size()==n) input.objects.back().blinker_state=m->blinker_state[i];
                 // Parked vehicles and trailers (core 0.66.0): no traffic for the yield.
-                if(i<m->kind.size() && (m->kind[i]=="parked_vehicle" || m->kind[i]=="parked_trailer")) c.w.parked.push_back(m->id[i]);
+                if(i<m->kind.size() && (m->kind[i]=="parked_vehicle" || m->kind[i]=="parked_trailer")) input.parked.push_back(m->id[i]);
             }
             // The AI's intent (core 0.69.0, ets2_msgs 0.8.0): none from an older core or relay (the junction
             // yield then judges no intent), only with the yield's intent looked at.
             if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off)
-                if(auto intents=planning::intents_from_message(*m)) {c.w.intents=std::move(*intents);c.w.intents_known=true;}
+                if(auto intents=planning::intents_from_message(*m)) {input.intents=std::move(*intents);input.intents_known=true;}
             traffic_time=Clock::now();traffic_received=true;
         });
         // The game's gameplay events (core 0.67.0 with loader 0.49.0; one JSON object per message,
@@ -507,17 +496,17 @@ int main(int argc,char** argv) {
                 const auto now=Clock::now();
                 const auto& o=m->info.origin.position;const double half=m->info.resolution/2;
                 const bool pose_fresh=now-pose_time<=500ms;
-                near_map.integrate(perception::grid_frame(*m,pose_fresh?c.w.x:o.x+m->info.width*half,pose_fresh?c.w.y:o.y+m->info.height*half),seconds(now));
+                near_map.integrate(perception::grid_frame(*m,pose_fresh?input.ego.x:o.x+m->info.width*half,pose_fresh?input.ego.y:o.y+m->info.height*half),seconds(now));
                 near_time=now;near_received=true;
             });
-        auto bs=node_io::subscribe<std_msgs::msg::Float32>(*node,"/ets2/perception/blocked_m",rclcpp::QoS(1),[&](std_msgs::msg::Float32::SharedPtr m){c.w.blocked_m=m->data;blocked_time=Clock::now();});
+        auto bs=node_io::subscribe<std_msgs::msg::Float32>(*node,"/ets2/perception/blocked_m",rclcpp::QoS(1),[&](std_msgs::msg::Float32::SharedPtr m){input.blocked_m=m->data;blocked_time=Clock::now();});
         // The game's traffic lights near the truck (core 0.65.0): the latest message's entries, joined
         // to the lane's traffic_light events by key every tick. A message with misaligned arrays or
         // not available counts as one without entries.
         // Positions (x, y) only when the message's arrays carry them (the barriers' position match).
         // Such a message is no list of what the game has: it reaches nowhere (semaphores_usable false,
         // World::semaphores_reach_m 0), so no light is taken for one the game does not have.
-        std::vector<planning::SemaphoreEntry> semaphores;Clock::time_point semaphores_time{};bool semaphores_received=false,semaphores_usable=false;
+        auto& semaphores=input.semaphores;Clock::time_point semaphores_time{};bool semaphores_received=false,semaphores_usable=false;
         auto ss=node_io::subscribe<ets2_msgs::msg::SemaphoreState>(*node,"/ets2/ground_truth/semaphores",rclcpp::QoS(1),[&](ets2_msgs::msg::SemaphoreState::SharedPtr m) {
             semaphores.clear();semaphores_time=Clock::now();semaphores_received=true;semaphores_usable=false;
             const auto n=m->prefab_uid.size();
@@ -537,8 +526,6 @@ int main(int argc,char** argv) {
         auto debug_topic=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/debug",rclcpp::QoS(10));
         auto mppi_topic=mppi_mode=="off"?nullptr:node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10));
         const auto steady_ns=[](Clock::time_point t) {return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());};
-        // MPPI's newest lever (control/mppi_drive.hpp's LeverWatch), written by the child's thread.
-        std::mutex lever_mutex;mppi::LeverWatch lever_watch;
         auto sample_topic=mppi_topic?node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi_samples",rclcpp::QoS(1).best_effort()):nullptr;
         std::unique_ptr<SamplePipe> sample_pipe;
         std::unique_ptr<MppiChild> mppi;
@@ -559,8 +546,8 @@ int main(int argc,char** argv) {
             if(!sample_pipe->name().empty()) child_command+=" --sample-pipe "+LineProcess::quote(sample_pipe->name());
             if(!mppi_args.empty()) child_command+=" "+mppi_args;
             mppi=std::make_unique<MppiChild>(MppiChild::Settings{child_command,base+".log",mppi_mode},
-                [mppi_topic,&lever_mutex,&lever_watch](const nlohmann::json& m) {
-                    {std::lock_guard lock(lever_mutex);lever_watch.receive(m);}
+                [mppi_topic,&planner](const nlohmann::json& m) {
+                    planner.receive_policy(m);
                     std_msgs::msg::String text;text.data=m.dump();mppi_topic->publish(text);
                 },
                 [steady_ns] {return steady_ns(Clock::now());});
@@ -568,12 +555,11 @@ int main(int argc,char** argv) {
                      <<(mppi_near?"; the near grid (/ets2/perception/occupancy_near)":"")<<std::endl;
         }
         // The objects' past and the scene file's junction curves for MPPI's scene.
-        planning::scene::Past mppi_past;std::vector<planning::scene::Lane> scene_lanes;bool said_mppi_wait=false;
+        bool said_mppi_wait=false;
         auto speed_cap=node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1));
 
-        BT::BehaviorTreeFactory factory;
-        planning::register_nodes(factory,c);
-        auto tree=factory.createTreeFromFile(tree_file);
+        auto& tree=planner.tree;
+        tree=planner.factory.createTreeFromFile(tree_file);
         std::vector<std::pair<const BT::TreeNode*,int>> nodes;
         flatten(tree.rootNode(),-1,nodes);
         TickRecorder recorder(tree.rootNode());
@@ -589,7 +575,7 @@ int main(int argc,char** argv) {
                  <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")
                  <<"; manual toll booths "<<(c.toll_activate && c.barriers?"paid -> /ets2/planning/activate":"shown only")<<std::endl;
 
-        auto next_lanes=Clock::now();std::string last_decision,last_policy_error,said_no_lane;
+        std::string last_decision,last_policy_error,said_no_lane;
         double last_limit_s=NAN,last_limit_mps=NAN;   // the limit ahead last said in the log
         uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
         planning::Context::Stop said_stop;            // the stop in force last said in the log
@@ -598,70 +584,107 @@ int main(int argc,char** argv) {
         bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
-        // The three lane files as last read, whether read yet, drive_speed's lane in use they were last read for, the file the
-        // world's lane comes from, and the lane followed last said in the log.
-        planning::LaneFiles lane_files;bool lanes_read=false;std::pair<long long,int> lanes_read_for{0,0};int lane_followed=0;
         std::tuple<int,long long,long long,int> said_lane_in_use{2,0,0,0};
         const auto file_word=[](int side) {return side<0?"left":side>0?"right":"followed";};
         std::tuple<int,planning::LeverBy,std::optional<int>,int,bool> said_lever{0,planning::LeverBy::None,std::nullopt,0,false};   // the lever last said in the log
         auto timer=node_io::wall_timer(*node,100ms,[&] {
             const auto now=Clock::now();
             auto& w=c.w;
-            w.t=seconds(now);
-            // drive_speed's state is current only while it publishes (an armed session).
+            input.t=seconds(now);input.stamp_ns=steady_ns(now);
+            input.style=*planner_style;
+            speed.speed_offset_percent=node->get_parameter("speed_offset_percent").as_double();
+            speed.speed_offset_kmh=node->get_parameter("speed_offset_kmh").as_double();
+            input.policy_drives=mppi_mode=="drive";input.lever_settings=lever_settings;
+            input.request_scene=bool(mppi);
+            input.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
+            if(now-blocked_time>500ms) input.blocked_m=NAN;
+            input.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
+            input.semaphores_usable=semaphores_usable;
+            input.near_map=mppi_near?&near_map:nullptr;input.near_settings=near_settings;
+            input.near_age_s=near_received?std::chrono::duration<double>(now-near_time).count():INFINITY;
+            auto& ego=input.ego;
             const bool live=assist && now-assist_time<=500ms;
-            w.acc=live && assist->acc_active;w.lcc=live && assist->lcc_state!=0;w.driver_throttle=live && assist->driver_throttle;
-            w.set_speed=live?assist->set_speed_mps:0;w.grade=live && std::isfinite(assist->grade)?assist->grade:0;
-            if(live) w.brake_factor=rig_brake_factor(assist->mass_kg);   // the ACC's mass estimate (0 without the MPC ACC)
-            planning::apply_style(c.yield_settings,driving_style::at_mass(*planner_style,live?assist->mass_kg:NAN));
-            // The lead is a vehicle (P1-12): AssistState's lead is the ACC's, also drive_speed's virtual cars
-            // (the lane end, the stop line) and a vehicle beyond 150 m, which carry lead_id 0. Before, a
-            // stop line in force counted for the collision branch, SlowLead and the policy's lead inputs
-            // (the city simulator gives the planner vehicles only).
-            w.lead=live && assist->lead_valid && assist->lead_id!=0;
-            w.lead_gap=w.lead?assist->lead_gap_m:0;w.lead_speed=w.lead?assist->lead_speed_mps:0;w.lead_id=w.lead?assist->lead_id:0;
-            // A session that ends (no more AssistState) during a lane change interrupts it.
-            w.change_interrupted=live?assist->lane_change_interrupted:w.change_active;
-            w.change_request=live?assist->lane_change_request:0;w.change_active=live?assist->lane_change_active:0;
-            w.signal_by=live?assist->turn_signal_by:(w.signal!=0?1:0);w.signal_cancelled=live && assist->turn_signal_cancelled;
-            // Keep drive_speed's clearance beyond the rear bumper when the articulated rig is longer.
-            const auto chain=trailers && now-trailers_time<=200ms?control::connected_trailers(*trailers,w.yaw):control::ConnectedTrailers{};
+            ego.armed=live;ego.pose_fresh=now-pose_time<=500ms;
+            ego.speed_limit=now-speed_limit_time<=1s && std::isfinite(speed_limit)?speed_limit:NAN;
+            if(live) {
+                ego.acc=assist->acc_active;ego.lcc=Lcc(assist->lcc_state);ego.driver_throttle=assist->driver_throttle;
+                ego.set_speed=assist->set_speed_mps;ego.grade=assist->grade;ego.mass_kg=assist->mass_kg;
+                ego.curve_lateral_mps2=assist->curve_lateral_acceleration_mps2;ego.steering_applied=assist->steering_applied;
+                ego.lead_id=assist->lead_valid?assist->lead_id:0;
+                ego.lead_gap=assist->lead_gap_m;ego.lead_speed=assist->lead_speed_mps;
+                ego.change_requested=assist->lane_change_request;ego.change_active=assist->lane_change_active;
+                ego.change_interrupted=assist->lane_change_interrupted;
+                ego.signal_by=assist->turn_signal_by;ego.signal_cancelled=assist->turn_signal_cancelled;
+                ego.front_m=assist->truck_front_m;ego.rear_m=-assist->truck_rear_m;
+            } else ego.rear_m=0;
+            ego.axles.reset();
+            if(axles) try {
+                ego.axles=kinematic_axles(axles->wheels,grounded);
+                ego.tag_down=lift_axle_down(axles->wheels,grounded);
+            } catch(const std::exception&) {}
+            const auto chain=trailers && now-trailers_time<=200ms?control::connected_trailers(*trailers,ego.yaw):control::ConnectedTrailers{};
             const bool two=chain.pose_count==2 && trailer_geometry.trailer_count()==2;
-            const bool coupled=two || (now-trailer_time<=200ms && std::isfinite(trailer_yaw));
-            const double rear=trailer_geometry.trailer_rear_behind_base_m();
-            w.gap_front_m=live && assist->truck_front_m>0?assist->truck_front_m:6;
-            w.gap_rear_m=coupled?lane_gap_rear_trailer_m+(rear-control::RigModel{}.trailer_rear_behind_base_m()):lane_gap_rear_cab_m;
-            w.body_rear_m=coupled && trailer_geometry.trailer_count()>1?rear:planning::body_rear_m(coupled);
-            if(now-traffic_time>500ms) {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
-            w.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
-            if(now-blocked_time>500ms) w.blocked_m=NAN;
-            // drive_speed's lane in use while it publishes and the GT pose is current: its path, file and the truck's
-            // offset from it. The world's lane is the file's that holds it (planning/lane_files.hpp).
-            std::optional<planning::LaneInUse> in_use;
-            if(live && assist->lane_path_id && now-pose_time<=500ms) in_use=planning::LaneInUse{assist->lane_path_id,assist->lane_source,assist->lateral_offset_m};
-            // A lane in use under a path id none of the files read has: the files again at once, once per lane named.
-            if(in_use && lanes_read && std::make_pair(in_use->path_id,in_use->side)!=lanes_read_for) {
-                bool known=false;
-                for(const auto& f:lane_files) known=known || (f.lane && f.lane->path_id==in_use->path_id);
-                if(!known) next_lanes=now;
+            ego.trailer=two || (now-trailer_time<=200ms && std::isfinite(trailer_yaw));
+            ego.trailer_extension_m=trailer_geometry.trailer_rear_behind_base_m()-control::RigModel{}.trailer_rear_behind_base_m();
+            ego.hitch=std::remainder(ego.yaw-trailer_yaw,2*std::numbers::pi);
+            ego.second_hitch=NAN;ego.lead={};ego.tail={};
+            ego.hook_x=vehicle_config?vehicle_config->hook_base_m[0]:NAN;ego.trailer_l2_m=7.851;
+            if(two) {
+                ego.hitch=chain.hitch_rad;ego.second_hitch=chain.following_hitches[0];
+                ego.lead=trailer_geometry.trailer_link(0);ego.tail=trailer_geometry.trailer_link(1);
+            } else if(ego.trailer && vehicle_config && !vehicle_config->trailers.empty()) {
+                const auto& k=vehicle_config->trailers.front();
+                double sum=0;int n=0;
+                for(size_t i=0;i<k.wheel_x_m.size();++i)
+                    if(!(i<k.wheel_steerable.size() && k.wheel_steerable[i]) && std::isfinite(k.wheel_x_m[i])) {sum+=k.wheel_x_m[i];++n;}
+                if(n && std::isfinite(k.hook_position_m[0])) ego.trailer_l2_m=k.hook_position_m[0]-sum/n;
             }
-            // The provider's lanes, once a second; the truck's place on the followed lane every tick.
-            const bool read_now=!path_file.empty() && now>=next_lanes;
-            if(read_now) {
-                next_lanes=now+1s;
-                lane_files=planning::read_lane_files(path_file);lanes_read=true;
-                if(in_use) lanes_read_for={in_use->path_id,in_use->side};
+            auto& local=input.local_lanes;
+            auto& in_use=local.in_use;
+            in_use.reset();
+            if(live && assist->lane_path_id && ego.pose_fresh) in_use=planning::LaneInUse{assist->lane_path_id,assist->lane_source,assist->lateral_offset_m};
+            if(!path_file.empty() && planner.lanes_due(input.t,in_use)) {
+                local.files=std::make_shared<planning::LaneFiles>(planning::read_lane_files(path_file));
+                local.extra.clear();
+                if(mppi) try {
+                    const auto& lane=planning::lane_file(*local.files,planning::lane_in_use_file(*local.files,in_use,ego.x,ego.y)).lane;
+                    local.extra=planning::scene::scene_file_lanes(planning::read_map_json(side_file(path_file,"scene")),lane?lane->width:3.5);
+                } catch(const std::exception&) {}
+                input.nav_route.reset();
+                try {input.nav_route=planning::route_goal_from_json(planning::read_map_json(side_file(path_file,"route")));}
+                catch(const std::exception&) {}
             }
-            if(lanes_read) {
-                const int followed=planning::lane_in_use_file(lane_files,in_use,w.x,w.y);
-                if(read_now || followed!=lane_followed) {
-                    // Junctions without a stop line stop before their first conflict point (the stop sign's and the yield's
-                    // stop position, Junction::stop_s); the lanes beside with their lights, barriers and junctions for the
-                    // stop point on those lanes (StopPoint's other_path_id/other_s).
-                    planning::load_world_lanes(w,lane_files,followed,c.junction_stop_settings);
-                    lane_followed=followed;
+
+            recorder.seen.clear();
+            ets2_msgs::msg::StopPoint point;
+            std_msgs::msg::Int8 wanted;
+            std_msgs::msg::Float64 cap;
+            auto plan=planning::publish_plan(planner,input,point,wanted,cap,[&](const planning::PlanningOutput& current) {
+                if(current.lanes_changed && local.files) lane_facts=planning::policy::lane_file_facts(planning::lane_file(*local.files,current.followed).data);
+                // The policy's decision (once a second), before the tree that acts on it.
+                if(c.policy!="off") {
+                    planning::policy::ObservationExtras extras;
+                    const auto lanes=planning::policy::lane_numbers(lane_facts,w);
+                    extras.lane_index=lanes.index;extras.lane_count=lanes.count;
+                    extras.time_gap_s=policy_time_gap_s;
+                    const double limit=now-speed_limit_time<=1s && std::isfinite(speed_limit) && speed_limit>0?speed_limit:0;
+                    extras.speed_limit_mps=limit;
+                    extras.set_speed_ceiling_mps=planning::policy::set_speed_ceiling(limit,policy_cruise_max_mps);
+                    extras.lane_end_m=planning::policy::lane_end_distance(lane_facts,w);
+                    decisions.before_tick(c,extras,run_model);
+                }
+            });
+            const auto& lever=plan.lever;
+            const auto& newest_lever=plan.newest_lever;
+            const auto& mppi_lever=plan.policy_lever;
+            const auto& mppi_branch=plan.branch;
+            const auto lever_held=plan.lever_held;
+            const int tree_command=plan.tree_command,lane_followed=plan.followed;
+            if(local.files) {
+                const auto& lane_files=*local.files;
+                const int followed=plan.followed;
+                if(plan.lanes_changed) {
                     const auto& data=planning::lane_file(lane_files,followed).data;
-                    lane_facts=planning::policy::lane_file_facts(data);
                     if(w.lane_end_reason=="no_lane") {
                         std::string msg="no lane";
                         if(data.contains("no_lane") && data.at("no_lane").is_object()) {
@@ -689,63 +712,6 @@ int main(int argc,char** argv) {
                     said_lane_in_use=said;
                 }
             }
-            if(read_now) {
-                // The provider's scene file (<name>.scene.json): its junction curves for MPPI's lanes.
-                if(mppi) {
-                    scene_lanes.clear();
-                    try {
-                        scene_lanes=planning::scene::scene_file_lanes(planning::read_map_json(side_file(path_file,"scene")),w.lane?w.lane->width:3.5);
-                    } catch(const std::exception&) {}
-                }
-                // The GPS route's end (the provider's --game-route file next to the lane file,
-                // <name>.route.json). A missing, unavailable or half-written file gives none.
-                w.route_goal.reset();
-                try {
-                    w.route_goal=planning::route_goal_from_json(planning::read_map_json(side_file(path_file,"route")));
-                } catch(const std::exception&) {}
-            }
-            if(w.lane && now-pose_time<=500ms) {
-                w.path_s=planning::lane_path_s(*w.lane,w.x,w.y,w.lane->path_id==path_s_id?path_s_last:NAN,20,w.yaw);
-                path_s_id=w.lane->path_id;path_s_last=w.path_s;
-            }
-            // The game's speed limit now (0 none), unknown after 1 s without one.
-            w.speed_limit_mps=now-speed_limit_time<=1s && std::isfinite(speed_limit)?speed_limit:NAN;
-            w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
-            // A full list (64 entries) does not reach beyond its farthest entry (signal_stop.hpp).
-            w.semaphores_reach_m=semaphores_usable?planning::semaphore_reach(semaphores,w.x,w.y):0.0;
-            planning::join_semaphores(w.lights,semaphores);
-            planning::join_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m);
-            planning::add_gate_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m,c.barrier_settings.gate);
-            planning::join_conflict_signals(w.conflicts,semaphores);
-            // The policy's decision (once a second), before the tree that acts on it.
-            if(c.policy!="off") {
-                planning::policy::ObservationExtras extras;
-                const auto lanes=planning::policy::lane_numbers(lane_facts,w);
-                extras.lane_index=lanes.index;extras.lane_count=lanes.count;
-                extras.time_gap_s=policy_time_gap_s;
-                const double limit=now-speed_limit_time<=1s && std::isfinite(speed_limit) && speed_limit>0?speed_limit:0;
-                extras.speed_limit_mps=limit;
-                extras.set_speed_ceiling_mps=planning::policy::set_speed_ceiling(limit,policy_cruise_max_mps);
-                extras.lane_end_m=planning::policy::lane_end_distance(lane_facts,w);
-                decisions.before_tick(c,extras,run_model);
-            }
-            // MPPI's lever while its newest answer is fresh: in drive it takes the place of the tree's lane change
-            // command (planning::published_lever); in shadow it is recorded beside the tree's.
-            std::optional<int> mppi_lever,newest_lever;std::string mppi_branch;
-            if(mppi) {
-                std::lock_guard lock(lever_mutex);
-                mppi_lever=lever_watch.at(steady_ns(now),lever_settings);newest_lever=lever_watch.lever;mppi_branch=lever_watch.branch;
-            }
-            // MPPI chooses no lane while it cannot drive: its lever counts only while drive_speed is armed and LCC steers
-            // or searches, not while LCC yields to the driver's steering, with LCC off or in the standby (no AssistState).
-            // The tree's command then, and after the handback MPPI's scene starts from the lane drive_speed took.
-            // Nor in a barrier's plaza, where no lane change of the tree starts either (NotInBarrierPlaza).
-            const char* lever_held=!live?"the standby":assist->lcc_state==uint8_t(Lcc::Yield)?"the driver steers":assist->lcc_state==uint8_t(Lcc::Off)?"LCC off":
-                                   planning::barrier_plaza(c.w,c.zone_settings)?"a barrier's plaza":nullptr;
-            c.planner_lever=mppi_mode=="drive" && !lever_held?mppi_lever:std::nullopt;
-            c.begin();recorder.seen.clear();
-            tree.tickOnce();
-            c.end();
             if(auto record=decisions.after_tick(c)) {
                 std_msgs::msg::String text;text.data=planning::policy::record_json(*record,decisions).dump();
                 policy_record->publish(text);
@@ -773,9 +739,7 @@ int main(int argc,char** argv) {
             status->publish(message);
             // Its lane change's signal (-1, 1), else a junction's turn signal (-2, 2) with turn_blinkers, else 0; in mppi
             // drive MPPI's lever in place of the tree's lane change.
-            const int tree_command=planning::turn_signal_command(c);
-            const auto lever=planning::published_lever(c);
-            if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(lever.command);turn_signal->publish(wanted);}
+            if(command) turn_signal->publish(wanted);
             // Each change of the command, its source, MPPI's newest lever or the tree's command in the log.
             if(const auto said=std::make_tuple(lever.command,lever.by,newest_lever,tree_command,lever_held!=nullptr);said!=said_lever) {
                 std::cout<<"Lever: "<<(command?"":"(not commanded) ")<<lever.command<<" by "<<planning::lever_by_name(lever.by)<<"; the tree's command "<<tree_command
@@ -786,16 +750,8 @@ int main(int argc,char** argv) {
             // The manual booth's presses asked so far (only with toll_activate; it rises only with
             // barriers on too): drive_speed presses each new count while armed.
             if(c.toll_activate) {std_msgs::msg::UInt32 count;count.data=c.toll.presses;activate->publish(count);}
-            auto stop=planning::stop_output(c);
-            // All stop kinds off: for the first 3 s a cancel (s NaN), so that a stop a planner started
-            // before with them on (the launcher restarts it on a switch change) does not stay in
-            // force in drive_speed, which keeps a stop until a newer message cancels it.
-            if(!stop && w.t<3) stop=planning::StopOutput{};
-            if(stop) {
-                ets2_msgs::msg::StopPoint point;
+            if(plan.stop) {
                 point.header.stamp=message.header.stamp;point.header.frame_id="";
-                point.path_id=stop->path_id;point.s=stop->s;point.reason=stop->reason;point.prefab_uid=stop->prefab_uid;point.number=stop->number;
-                point.other_path_id=stop->other_path_id;point.other_s=stop->other_s;
                 stop_point->publish(point);
             }
             if(c.decision!=last_decision) {std::cout<<"Decision: "<<c.decision<<std::endl;last_decision=c.decision;}
@@ -876,7 +832,7 @@ int main(int argc,char** argv) {
             {
                 // The cap (NaN none): drive_speed takes a value for 0.5 s. The log: the yield's on a change over
                 // 0.25 m/s, the zone's when it starts (its approach changes every tick).
-                std_msgs::msg::Float64 cap;const double value=c.speed_cap();cap.data=std::isfinite(value)?value:NAN;speed_cap->publish(cap);
+                const double value=plan.speed_cap;speed_cap->publish(cap);
                 const auto zone=c.zone_cap();
                 const bool by_zone=std::isfinite(value) && value==zone.cap && !(c.yield_cap()<zone.cap);
                 if(std::isfinite(value)!=std::isfinite(said_cap) || by_zone!=said_zone_cap || (!by_zone && std::isfinite(value) && std::abs(value-said_cap)>.25)) {
@@ -907,81 +863,18 @@ int main(int argc,char** argv) {
                     frame.data=sample_pipe->take();
                     if(!frame.data.empty()) sample_topic->publish(frame);
                 }
-                const bool pose_fresh=now-pose_time<=500ms;
-                if(pose_fresh) {
-                    std::vector<planning::scene::Seen> seen;
-                    for(const auto& o:w.objects) seen.push_back({o.id,o.x,o.y,o.yaw,o.speed});
-                    mppi_past.emplace_back(w.t,std::move(seen));
-                    while(!mppi_past.empty() && mppi_past.front().first<w.t-2) mppi_past.pop_front();
-                }
-                std::string wait;
-                std::optional<KinematicAxles> axle;
-                if(!w.lane || w.lane->points.size()<2) wait="no lane file";
-                else if(!pose_fresh) wait="no GT pose";
-                else if(!std::isfinite(w.speed)) wait="no vehicle state (speed not finite)";
-                else if(!axles) wait="no axle geometry (/ets2/sensors/config)";
-                else try {axle=kinematic_axles(axles->wheels,grounded);} catch(const std::exception& e) {wait=e.what();}
-                if(!wait.empty()) {
-                    if(!said_mppi_wait) std::cout<<"MPPI waits: "<<wait<<std::endl;
+                if(!plan.wait.empty()) {
+                    if(!said_mppi_wait) std::cout<<"MPPI waits: "<<plan.wait<<std::endl;
                     said_mppi_wait=true;
                 } else {
                     said_mppi_wait=false;
-                    namespace S=planning::scene;
-                    S::Ego ego;
-                    ego.t=w.t;ego.yaw=w.yaw;ego.x=w.x+axle->rear_x*std::cos(w.yaw);ego.y=w.y+axle->rear_x*std::sin(w.yaw);
-                    ego.lift_axle_down=lift_axle_down(axles->wheels,grounded);
-                    ego.v=w.speed;ego.a=ego_accel;ego.yaw_rate=ego_yaw_rate;ego.z=w.z;ego.grade=w.grade;
-                    const bool armed=assist && now-assist_time<=500ms;
-                    ego.steer=armed && std::isfinite(assist->steering_applied)?lcc_mpc_angle_per_unit_rad*assist->steering_applied:0.0;
-                    // Without an armed session (no set speed) the game's limit, else 50 km/h, is the set speed.
-                    ego.set_speed=w.set_speed>0?w.set_speed:std::isfinite(w.speed_limit_mps) && w.speed_limit_mps>0?w.speed_limit_mps:50/3.6;
-                    ego.speed_limit=w.speed_limit_mps;ego.lever=w.signal;
-                    const bool trailer=coupled;
-                    if(trailer) {
-                        ego.hitch=std::remainder(w.yaw-trailer_yaw,2*std::numbers::pi);
-                        // Without the configuration: the simulator's rig (Scania S fifth wheel, its 13.6 m trailer).
-                        ego.trailer_c_m=.478;ego.trailer_l2_m=7.851;ego.trailer_length_m=13.6;
-                        if(vehicle_config && std::isfinite(vehicle_config->hook_base_m[0])) ego.trailer_c_m=axle->rear_x-vehicle_config->hook_base_m[0];
-                        if(two) {
-                            ego.hitch=chain.hitch_rad;ego.second_hitch=chain.following_hitches[0];
-                            ego.lead=trailer_geometry.trailer_link(0);ego.tail=trailer_geometry.trailer_link(1);
-                            ego.trailer_l2_m=ego.lead.wheelbase_m;ego.trailer_length_m=ego.lead.front_m+ego.lead.rear_m;
-                        } else if(vehicle_config && !vehicle_config->trailers.empty()) {
-                            const auto& k=vehicle_config->trailers.front();
-                            double sum=0;int n=0;
-                            for(size_t i=0;i<k.wheel_x_m.size();++i) if(!(i<k.wheel_steerable.size() && k.wheel_steerable[i]) && std::isfinite(k.wheel_x_m[i])) {sum+=k.wheel_x_m[i];++n;}
-                            if(n && std::isfinite(k.hook_position_m[0])) ego.trailer_l2_m=k.hook_position_m[0]-sum/n;
-                        }
+                    if(samples) plan.scene["show_samples"]=true;
+                    const bool grid=plan.scene.contains("near");
+                    if(mppi_near && grid!=said_near) {
+                        std::cout<<"근거리 점유 격자 "<<(grid?"사용":"최신 관측 없음")<<std::endl;
+                        said_near=grid;
                     }
-                    // The curve rule as drive_speed applies it: its published lateral acceleration (its rig mass, its
-                    // trailer), else the style at the ACC's mass estimate; the deceleration at that estimate.
-                    ego.rule=speed_rule();
-                    const auto style=driving_style::at_mass(*planner_style,armed?assist->mass_kg:NAN);
-                    ego.rule.curve_lateral_mps2=armed && assist->curve_lateral_acceleration_mps2>0?assist->curve_lateral_acceleration_mps2:driving_style::curve_lateral(style,trailer);
-                    ego.rule.curve_decel_mps2=style.curve_deceleration_mps2;
-                    const double route_s=w.lane->ego_projection(ego.x,ego.y,w.path_s-w.lane->start_s,std::abs(axle->rear_x),w.yaw).s;
-                    const double axle_s=w.lane->start_s+route_s;
-                    std::vector<S::Lane> lanes=S::lane_file_pieces(*w.lane,w.junctions,"f",0,true);
-                    if(w.left) for(auto& l:S::lane_file_pieces(*w.left,w.left_junctions,"l",-1,false)) lanes.push_back(std::move(l));
-                    if(w.right) for(auto& l:S::lane_file_pieces(*w.right,w.right_junctions,"r",1,false)) lanes.push_back(std::move(l));
-                    lanes.insert(lanes.end(),scene_lanes.begin(),scene_lanes.end());
-                    auto settings=S::policy_settings();settings.past_match_s=.06;
-                    auto scene=S::build(c,ego,*w.lane,route_s,axle_s,axle_s+w.gap_front_m-axle->rear_x,lanes,S::traffic_objects(w.objects),mppi_past,settings);
-                    scene["pose"]={ego.x,ego.y,ego.yaw};
-                    const bool paused=node->get_parameter("mppi_pause").as_bool();
-                    if(samples) scene["show_samples"]=true;
-                    if(mppi_near) {
-                        const double age=near_received?std::chrono::duration<double>(now-near_time).count():INFINITY;
-                        auto grid=S::near_if_fresh(near_map,w.t,age,ego,near_settings);
-                        if(grid.has_value()!=said_near) {
-                            std::cout<<"MPPI near grid: ";
-                            if(grid) std::cout<<"in the scene"<<std::endl;
-                            else std::cout<<"not in the scene (no grid within "<<near_settings.max_grid_age_s<<" s)"<<std::endl;
-                        }
-                        said_near=grid.has_value();
-                        if(grid) scene["near"]=std::move(*grid);
-                    }
-                    if(!paused) mppi->offer(std::move(scene),steady_ns(now));
+                    if(!node->get_parameter("mppi_pause").as_bool()) mppi->offer(std::move(plan.scene),input.stamp_ns);
                 }
             }
         });

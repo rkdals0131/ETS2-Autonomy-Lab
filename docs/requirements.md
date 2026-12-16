@@ -176,6 +176,8 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 게임과 도시 시뮬레이터는 [DriveCore](../ros2/src/ets2_autonomy/src/control/drive_core.cpp)에서 한 주기의 차로 선택, 선행차와 정지점 판단, [정책 제어권](../ros2/src/ets2_autonomy/src/control/policy_drive.hpp), 조향과 페달을 계산한다. 서로 다른 차량의 주기를 교차 실행해도 각 차량의 명령은 단독 실행과 비트 단위로 같아야 한다. 같은 관측, 응답 시각, 설정과 제어기 상태에서 제어권 판정과 조향, 가속 페달, 브레이크, 리타더 단계, 엔진 브레이크 명령이 같아야 한다. [ACC](../apps/control/matlab/acc/generated/ACC_Controller.cpp)가 비상 제동을 시작하는 주기부터 외부 가속 요청을 배제한다. 사용 차로가 없는 탐색 상태도 직접 제어를 허용하며, 차로 이탈 후 정책의 미래 궤적만으로 사용 차로를 교체하지 않는다.
 
+[PlannerCore](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)는 [실게임](../ros2/src/ets2_autonomy/src/planner/adapter.hpp)과 [도시 SIL](../apps/sim/src/city/planner_adapter.hpp)에서 같은 관측과 시각에 같은 행동 트리, 정지점, 방향지시등과 [정책 장면](../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)을 산출한다. 차로와 경로를 구분하고 차량별로 정책 응답과 교통 이력을 유지한다. [도시 교통](../apps/sim/src/city/city_traffic.cpp)의 방향지시등은 좌회전 1, 우회전 2, 꺼짐 0으로 전달하며 [V3 관측](../apps/learn/traj/v3_obs.py)은 이를 미관측 128과 구분한다.
+
 도시 SIL에서 [전진 플랜트](../apps/sim/src/longitudinal.hpp)는 제어기의 페달과 보조제동 출력을 사용한다. [가상 정책 시계](../apps/sim/src/city/policy_clock.hpp)는 진행 중인 응답을 완료 시각 이후에만 전달하고 대기 장면은 최신 하나만 유지한다. 10 Hz 장면, 50 Hz 제어, 처리 시간 48 ms가 일정하면 연속 구간에서 응답 나이는 60, 80, 100, 120, 140 ms 순으로 반복한다. 기본 허용 나이 300 ms를 넘긴 응답은 직접 제어에 사용하지 않는다.
 
 V3 규칙 병용 모드는 속력 2 m/s 이하로 관측한 차량의 등속 점유 영역과 트럭 또는 연결 차체가 겹치는 후보를 제외한다. 차체 전체보다 뒤에서 같은 방향으로 접근하고 8초간 중심이 자차 폭 안에 머무르는 뒤차는 현재 위치에서 충돌을 검사한다. 두 V3 모드 모두 모든 후보가 0점이면 현재 조향을 유지하고 4 m/s² 감속을 요청해 정지한다.

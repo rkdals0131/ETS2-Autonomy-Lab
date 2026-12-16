@@ -1,5 +1,6 @@
 #include "city/city_sim.hpp"
 #include "city/drive_adapter.hpp"
+#include "city/planner_adapter.hpp"
 #include "control/drive_files.hpp"
 #include "control/junction_speed.hpp"
 #include "planning/behavior.hpp"
@@ -44,11 +45,9 @@ namespace {
 constexpr double control_dt=.02;
 constexpr int planner_every=5;              // 10 Hz
 constexpr int provider_every=25;            // every 0.5 s on the 50 Hz control clock
-constexpr double planner_lane_period=1.0;   // planner_node reads the lane files once a second
 constexpr double ego_width=2.5,ego_trailer_front=1.2,ego_trailer_length=13.6,ego_trailer_width=2.55;
 // drive_speed's settings: their defaults.
 const DrivingParameters drive_defaults;
-const double limit_tolerance=drive_defaults.speed_limit_tolerance,limit_margin=drive_defaults.speed_limit_margin_mps;
 constexpr double front_axle=3.158;
 
 std::string read_file(const std::string& path) {
@@ -130,22 +129,17 @@ double round_to(double v,double step) {return std::round(v/step)*step;}
 
 // The planner and drive_speed's state.
 struct CitySim::Planner {
-    planning::Context c;
-    BT::BehaviorTreeFactory factory;BT::Tree tree;
+    planning::PlannerCore core;
+    planning::Context& c=core.context;
+    planning::PlanningInput obs;
+    nlohmann::json scene;
     std::vector<std::string> stubbed;
-    double next_lanes=0;
-    long long path_s_id=-1;double path_s_last=NAN;   // the followed lane's path_id and path_s of the last tick
     control::DriveCore drive;
     control::DriveOutput out;
     std::unique_ptr<control::DriveFiles> files;
-    driving_style::Values style{};
     int lever=0;                       // the turn signal lever the planner commands
     std::string last_decision;
-    std::string lane_stamp;            // sizes and times of the lane files last parsed
-    // The planner's three lane files as last parsed, whether parsed yet, drive_speed's lane in use they were last
-    // read for, and the file the world's lane comes from (planning/lane_files.hpp).
-    planning::LaneFiles lane_files;bool lanes_read=false;std::pair<long long,int> lanes_read_for{0,0};int lane_followed=0;
-    std::string ego_stamp;             // drive_speed's lane file, the same
+    std::string ego_stamp,lane_stamp;            // sizes and times of the lane files last parsed
     double change_start_t=-INFINITY;
     int game_lever=0,wanted=0,gear=1;
     uint32_t presses_left=0,presses_right=0,room_reverse=0,room_up=0;
@@ -159,14 +153,10 @@ struct CitySim::Planner {
 
 struct CitySim::Log {
     std::ofstream episode,decisions,planner_debug,branches;
-    double next=0,next_sample=0;
+    double next=0;
     struct Trace {double t,x,y,yaw,v,hitch;bool stack;};
     std::vector<Trace> trace;          // every control frame
     std::vector<std::pair<double,nlohmann::json>> scenes;
-    // The AI's past for the samples' objects_past: every 0.1 s, the vehicles' boxes by id.
-    using Seen=planning::scene::Seen;
-    planning::scene::Past past;
-    double next_past=0;
 };
 
 CitySim::CitySim(CityConfig config):cfg_(std::move(config)) {
@@ -209,9 +199,19 @@ void CitySim::reset() {
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
-    P.style=city_style(cfg_);
-    P.style.curve_lateral_mps2=driving_style::curve_lateral(P.style,cfg_.trailer);
-    planning::apply_style(c.yield_settings,P.style);
+    const auto style=driving_style::named(cfg_.driving_style);
+    if(!style) throw std::runtime_error("driving style must be brisk or relaxed");
+    P.obs.style=*style;
+    P.obs.graph_samples=!cfg_.direct_control;
+    auto& reach=P.obs.scene_settings;
+    if(cfg_.traj_policy.empty()) reach=planning::scene::Settings{};
+    reach.route_ahead_m=cfg_.sample_route_ahead_m;reach.lane_radius_m=cfg_.sample_lane_radius_m;
+    reach.object_radius_m=cfg_.sample_radius_m;reach.junction_m=cfg_.sample_junction_m;
+    reach.past_step_s=cfg_.sample_past_step_s;reach.past_s=cfg_.sample_past_s;
+    P.obs.pilot_rule=cfg_.direct_control;
+    auto& settings=P.obs.speed_settings;
+    settings.driving_style=cfg_.driving_style;settings.target_speed_mps=cfg_.set_speed_kmh/3.6;
+    settings.max_speed_kmh=settings.no_limit_speed_kmh=cfg_.set_speed_kmh;
     c.yield_settings.c9=cfg_.junction_c9;
     {
         const auto use=planning::intent_use_from(cfg_.yield_intent);
@@ -220,24 +220,26 @@ void CitySim::reset() {
         if(!match) throw std::runtime_error("intent match must be auto, uid or position");
         c.yield_settings.intent=*use;c.yield_settings.intent_match=*match;
     }
-    planning::register_nodes(P.factory,c);
     const auto tree_file=cfg_.behavior_tree.empty()?std::string(ETS2_BEHAVIOR_TREE):cfg_.behavior_tree;
-    const auto xml=read_file(tree_file);
-    // Nodes this build does not know become conditions that fail (as sim.cpp does).
-    static const std::set<std::string> structural{"root","BehaviorTree","TreeNodesModel","include","SubTree"};
-    const std::regex tag(R"(<\s*([A-Za-z_][A-Za-z0-9_]*)([^>]*)>)"),attribute(R"(([A-Za-z_][A-Za-z0-9_]*)\s*=)");
-    for(auto it=std::sregex_iterator(xml.begin(),xml.end(),tag);it!=std::sregex_iterator();++it) {
-        const std::string name=(*it)[1],attributes=(*it)[2];
-        if(structural.count(name) || P.factory.manifests().count(name)) continue;
-        BT::PortsList ports;
-        for(auto a=std::sregex_iterator(attributes.begin(),attributes.end(),attribute);a!=std::sregex_iterator();++a) {
-            const std::string port=(*a)[1];
-            if(port!="name" && port!="ID" && port[0]!='_') ports.insert(BT::InputPort<BT::AnyTypeAllowed>(port));
+    if(cfg_.direct_control) P.core.tree=P.core.factory.createTreeFromFile(tree_file);
+    else {
+        const auto xml=read_file(tree_file);
+        // Nodes this build does not know become conditions that fail (as sim.cpp does).
+        static const std::set<std::string> structural{"root","BehaviorTree","TreeNodesModel","include","SubTree"};
+        const std::regex tag(R"(<\s*([A-Za-z_][A-Za-z0-9_]*)([^>]*)>)"),attribute(R"(([A-Za-z_][A-Za-z0-9_]*)\s*=)");
+        for(auto it=std::sregex_iterator(xml.begin(),xml.end(),tag);it!=std::sregex_iterator();++it) {
+            const std::string name=(*it)[1],attributes=(*it)[2];
+            if(structural.count(name) || P.core.factory.manifests().count(name)) continue;
+            BT::PortsList ports;
+            for(auto a=std::sregex_iterator(attributes.begin(),attributes.end(),attribute);a!=std::sregex_iterator();++a) {
+                const std::string port=(*a)[1];
+                if(port!="name" && port!="ID" && port[0]!='_') ports.insert(BT::InputPort<BT::AnyTypeAllowed>(port));
+            }
+            P.core.factory.registerSimpleCondition(name,[](BT::TreeNode&) {return BT::NodeStatus::FAILURE;},ports);
+            P.stubbed.push_back(name);
         }
-        P.factory.registerSimpleCondition(name,[](BT::TreeNode&) {return BT::NodeStatus::FAILURE;},ports);
-        P.stubbed.push_back(name);
+        P.core.tree=P.core.factory.createTreeFromText(xml);
     }
-    P.tree=P.factory.createTreeFromText(xml);
     t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;free_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;standing_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
     c1_lane_=-1;exit_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;yaw_rate_=0;lcc_off_since_=-1;
     // The injections (ids from 900001, far above the traffic's own) and the measures' state.
@@ -268,7 +270,7 @@ void CitySim::reset() {
         o.out_file=(std::filesystem::path(cfg_.work_dir)/"lane"/"follow-lane.json").string();
         o.log_file=(std::filesystem::path(cfg_.work_dir)/"provider.log").string();
         // The wide turns plan in the provider's scene file (the game's default radius).
-        o.scene_radius_m=drive_ && cfg_.junction_paths?180:0;
+        o.scene_radius_m=drive_ && (cfg_.direct_control || cfg_.junction_paths)?180:0;
         lanes_=std::make_unique<ProviderLaneSource>(o);
     }
     P.drive.begin(v_);
@@ -295,8 +297,8 @@ void CitySim::reset() {
         lane_s_=P.drive.lane->project(x_,y_).s;
     }
     match_c1();
-    if(cfg_.route_goal) c.w.route_goal=file_destination(cfg_);
-    if(cfg_.route_goal && !c.w.route_goal) {
+    if(cfg_.route_goal) P.obs.nav_route=file_destination(cfg_);
+    if(cfg_.route_goal && !P.obs.nav_route) {
         planning::RouteGoal goal;
         // The route polyline: the ego's C1 plan walked to the strip's end.
         std::vector<int> chain=c1_plan_;
@@ -336,12 +338,12 @@ void CitySim::reset() {
             goal.goal=goal.polyline[i];
             goal.polyline.resize(i+1);
         }
-        if(goal.polyline.size()>=2) c.w.route_goal=goal;
+        if(goal.polyline.size()>=2) P.obs.nav_route=goal;
     }
     traffic_.reset(&graph_,&signals_,cfg_.traffic_params,cfg_.seed);
     if(cfg_.traffic) traffic_.populate(ego_movers());
     else {auto p=cfg_.traffic_params;p.spawn=false;traffic_.reset(&graph_,&signals_,p,cfg_.seed);}
-    objects_.clear();traffic_.objects(x_,y_,300,objects_);fill_objects();
+    objects_.clear();traffic_.objects(x_,y_,std::max(300.,cfg_.sample_radius_m+60),objects_);
     // Logs.
     log_.reset();
     if(!cfg_.out_dir.empty()) {
@@ -430,7 +432,7 @@ void CitySim::provider_update() {
     lanes_->update(x_,y_,z_,yaw_,t_);
     metrics_.provider_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.provider_calls;
-    // lateral "drive": drive_speed reads the files on its own clock (read_lanes, every 0.25 s).
+    // 주행 모드에서는 DriveCore가 차로를 갱신한다.
     if(!drive_) reload_ego_lane();
 }
 
@@ -907,25 +909,17 @@ planning::AiIntent CitySim::ai_intent(const Vehicle& v) const {
 void CitySim::plan_tick() {
     auto& P=*planner_;auto& c=P.c;auto& w=c.w;
     const auto t0=std::chrono::steady_clock::now();
-    w.t=t_;
-    w.acc=w.lcc=true;w.set_speed=cfg_.set_speed_kmh/3.6;w.grade=grade_;w.brake_factor=rig_brake_factor(cfg_.rig_mass_kg);
-    w.x=x_;w.y=y_;w.z=z_;w.yaw=yaw_;w.speed=v_;
-    const bool real_lead=P.out.lead.valid && P.out.lead.id!=stop_point_lead_id && P.out.lead.id!=lane_end_lead_id;
-    w.lead=real_lead;w.lead_gap=real_lead?P.out.lead.gap_m:0;w.lead_speed=real_lead?P.out.lead.speed_mps:0;w.lead_id=real_lead?P.out.lead.id:0;
-    if(drive_) {
-        // drive_speed's AssistState (lane change, who set the lever) and the game's lever (PowertrainState).
-        if(P.game_lever!=w.signal) c.signal_since=t_;
-        w.signal=P.game_lever;w.signal_by=P.drive.turn_signals.by;w.signal_cancelled=P.drive.turn_signals.cancelled;
-        w.change_request=P.drive.lane_change.request;w.change_active=P.drive.lane_change.changing;w.change_interrupted=P.drive.lane_change.interrupted;
-    } else {
-        w.change_interrupted=0;w.change_request=0;w.change_active=0;
-        w.signal=P.lever;w.signal_by=P.lever?2:0;w.signal_cancelled=false;
-    }
-    w.gap_front_m=ego_front;w.gap_rear_m=cfg_.trailer?lane_gap_rear_trailer_m:lane_gap_rear_cab_m;
-    w.body_rear_m=ego_length-ego_front;
-    w.objects=objects_;w.parked.clear();w.traffic_age_s=0;w.blocked_m=NAN;
+    auto& input=P.obs;
+    auto& ego=input.ego;
+    input.t=t_;input.stamp_ns=std::llround(t_*1e9);
+    input.policy_drives=policy_ && cfg_.direct_control && !stack_turn_;
+    input.comparison_lever=policy_ && !cfg_.direct_control && !stack_turn_?policy_lever_:std::nullopt;
+    observe_ego();
+    input.objects=objects_;
+    input.parked.clear();
+    for(const auto& o:objects_) if(o.parked) input.parked.push_back(o.id);
     // The AI's intent, as the core publishes it: the nearest intent_vehicles vehicles.
-    w.intents.clear();w.intents_known=false;
+    input.intents.clear();input.intents_known=false;
     if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off) {
         std::vector<std::pair<double,size_t>> order;
         for(size_t i=0;i<traffic_.vehicles.size();++i) {
@@ -934,24 +928,14 @@ void CitySim::plan_tick() {
         }
         const size_t n=std::min(order.size(),cfg_.intent_vehicles);
         std::partial_sort(order.begin(),order.begin()+ptrdiff_t(n),order.end());
-        for(size_t k=0;k<n;++k) w.intents.push_back(ai_intent(traffic_.vehicles[order[k].second]));
-        w.intents_known=true;
+        for(size_t k=0;k<n;++k) input.intents.push_back(ai_intent(traffic_.vehicles[order[k].second]));
+        input.intents_known=true;
     }
-    // drive_speed's lane in use (its path, file and the truck's offset from it); the world's lane is the file's that
-    // holds it, as planner_node (planning/lane_files.hpp).
-    std::optional<planning::LaneInUse> in_use;
+    auto& local=input.local_lanes;
+    auto& in_use=local.in_use;
+    in_use.reset();
     if(P.drive.lane) in_use=planning::LaneInUse{P.drive.lane->path_id,P.drive.lane_side,drive_?P.out.goal.offset:P.drive.lane->offset(x_,y_,lane_s_)};
-    // A lane in use under a path id none of the files read has: the files again at once, once per lane named.
-    if(in_use && P.lanes_read && std::make_pair(in_use->path_id,in_use->side)!=P.lanes_read_for) {
-        bool known=false;
-        for(const auto& f:P.lane_files) known=known || (f.lane && f.lane->path_id==in_use->path_id);
-        if(!known) P.next_lanes=t_;
-    }
-    // The lane files once a second, as planner_node; parsed again only when one of them changed (the
-    // same files as reading them anew).
-    bool read_now=false;
-    if(t_>=P.next_lanes) {
-        P.next_lanes=t_+planner_lane_period;
+    if(P.core.lanes_due(t_,in_use)) {
         const auto path=lanes_->path_file();
         std::string stamp;
         for(const auto& f:{path,side_file(path,"left"),side_file(path,"right")}) {
@@ -960,16 +944,16 @@ void CitySim::plan_tick() {
             const auto time=std::filesystem::last_write_time(f,e);
             stamp+=std::to_string(e?0:size)+":"+std::to_string(e?0:time.time_since_epoch().count())+";";
         }
-        if(stamp!=P.lane_stamp) {P.lane_stamp=stamp;P.lane_files=planning::read_lane_files(path);P.lanes_read=read_now=true;++metrics_.planner_lane_loads;}
-        if(in_use) P.lanes_read_for={in_use->path_id,in_use->side};
-    }
-    if(P.lanes_read) {
-        const int followed=planning::lane_in_use_file(P.lane_files,in_use,x_,y_);
-        if(read_now || followed!=P.lane_followed) {planning::load_world_lanes(w,P.lane_files,followed,c.junction_stop_settings);P.lane_followed=followed;}
-    }
-    if(w.lane) {
-        w.path_s=planning::lane_path_s(*w.lane,x_,y_,w.lane->path_id==P.path_s_id?P.path_s_last:NAN,20,yaw_);
-        P.path_s_id=w.lane->path_id;P.path_s_last=w.path_s;
+        if(stamp!=P.lane_stamp) {
+            P.lane_stamp=stamp;
+            local.files=std::make_shared<planning::LaneFiles>(planning::read_lane_files(path));
+            ++metrics_.planner_lane_loads;
+        }
+        if(cfg_.direct_control) {
+            local.extra.clear();
+            const auto& lane=planning::lane_file(*local.files,planning::lane_in_use_file(*local.files,in_use,ego.x,ego.y)).lane;
+            local.extra=planning::scene::scene_file_lanes(planning::read_map_json(side_file(path,"scene")),lane?lane->width:3.5);
+        }
     }
     // The game's limit now: the last speed_limit event the front bumper passed on drive_speed's lane,
     // else the file's limit at its first point.
@@ -978,21 +962,12 @@ void CitySim::plan_tick() {
         const double front_s=drive_?P.drive.junction_turns.provider_s(*P.drive.lane,P.drive.lane->progress+ego_front):P.drive.lane->start_s+P.drive.lane->progress+ego_front;
         for(const auto& e:P.drive.limits) if(e.s<=front_s) limit=e.limit_mps;
     }
-    w.speed_limit_mps=std::isfinite(limit)?limit:NAN;
-    const auto entries=signals_.entries(t_,x_,y_,700);
-    w.semaphores_age_s=0;w.semaphores_reach_m=INFINITY;
-    planning::join_semaphores(w.lights,entries);
-    planning::join_barriers(w.barriers,entries,w.lane,c.barrier_settings.match_m);
-    planning::join_conflict_signals(w.conflicts,entries);
-    // The policy's lever in place of the tree's lane change command (planning::published_lever).
-    c.planner_lever=drive_ && policy_ && !stack_turn_?policy_lever_:std::nullopt;
-    c.begin();
-    P.tree.tickOnce();
-    c.end();
-    // The speed cap drive_speed gets (/ets2/planning/speed_cap, NaN none) and C9's counts.
+    ego.speed_limit=std::isfinite(limit)?limit:NAN;
+    input.semaphores=signals_.entries(t_,x_,y_,700);
+    input.request_scene=cfg_.direct_control && frame_>0 && scene_due();
+    auto plan=plan_drive(P.core,input,P.drive,P.wanted);
+    P.scene=std::move(plan.scene);
     if(cfg_.junction_c9) {
-        const double cap=c.speed_cap();
-        P.drive.planner_cap.receive(t_,std::isfinite(cap)?cap:NAN);
         const auto& y=c.yield_stop;
         if(y.junction) {
             ++metrics_.c9_junction_ticks;
@@ -1018,18 +993,8 @@ void CitySim::plan_tick() {
         if(c.yield_stop.stop!=c.yield_other.stop) ++metrics_.intent_differs_ticks;
     }
     check_intents();
-    // The stop point drive_speed gets.
-    if(auto stop=planning::stop_output(c)) {
-        StopPointState::Stop m;
-        m.path_id=stop->path_id;m.s=stop->s;m.reason=stop->reason;m.prefab_uid=stop->prefab_uid;m.number=stop->number;
-        m.other_path_id=stop->other_path_id;m.other_s=stop->other_s;
-        P.drive.stop_points.receive(m,t_);
-    }
-    // The lever: the planner's command (-2/2 for a junction's turn press the lever too). drive: the
-    // request drive_speed's TurnSignalControl presses the lever for; snap: the lever itself.
-    const int command=planning::turn_signal_command(c);
-    if(drive_) P.wanted=c.planner_lever?planning::published_lever(c).command:policy_ && !stack_turn_ && !cfg_.traj_lever?0:command;
-    else P.lever=(command>0)-(command<0);
+    if(!drive_) P.lever=(plan.lever.command>0)-(plan.lever.command<0);
+    else if(!cfg_.direct_control && policy_ && !stack_turn_ && !cfg_.traj_lever && !c.planner_lever) P.wanted=0;
     ++metrics_.planner_ticks;
     // Red lights the front bumper crossed since the last tick.
     if(w.lane) {
@@ -1073,9 +1038,7 @@ void CitySim::control() {
     input.signal_t=input.t=t_;input.dt=control_dt;
     input.direct=cfg_.direct_control && policy_ && !stack_turn_;
     input.pilot_mode=cfg_.direct_control;
-    input.settings.driving_style=cfg_.driving_style;
-    input.settings.target_speed_mps=cfg_.set_speed_kmh/3.6;
-    input.settings.max_speed_kmh=input.settings.no_limit_speed_kmh=cfg_.set_speed_kmh;
+    input.settings=P.obs.speed_settings;
     input.map=P.files.get();input.planned=P.planned.get();
     input.cap_on=cfg_.junction_cap;input.paths_on=cfg_.junction_paths;input.conflicts_on=cfg_.turn_conflicts;
     input.turn_predictor=cfg_.turn_predictor;input.preview_on=cfg_.limit_preview;
@@ -1291,7 +1254,7 @@ bool CitySim::step() {
     metrics_.match_ms+=std::chrono::duration<double,std::milli>(t0-c1).count();
     inject_due();
     traffic_.step(control_dt,t_,ego_movers());
-    objects_.clear();traffic_.objects(x_,y_,300,objects_);fill_objects();
+    objects_.clear();traffic_.objects(x_,y_,std::max(300.,cfg_.sample_radius_m+60),objects_);
     metrics_.traffic_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     // The AI held by the ego, the deadlocks and the turns' measures (read only: the episode is the same).
     watch_ai_for_ego();
@@ -1452,14 +1415,6 @@ bool in_box(double x,double y,double bx,double by,double yaw,double half_l,doubl
 // watched from the front bumper 40 m before it until the trailer's rear is past it; its record closes 8 s
 // later (the AI after the truck). Each outline point counts for the watched span nearest it along the lane
 // (within 25 m of it).
-// The AI's acceleration and parked kind for C9's predictions (turn_conflicts only; objects() keeps the vehicles'
-// order). An injected standing vehicle is a parked one.
-void CitySim::fill_objects() {
-    if(!cfg_.turn_conflicts) return;
-    size_t k=0;
-    for(const auto& v:traffic_.vehicles) if(k<objects_.size() && objects_[k].id==v.id) {objects_[k].accel=v.a;objects_[k].parked=v.standing;++k;}
-}
-
 void CitySim::watch_turns() {
     auto& P=*planner_;
     if(!drive_ || !P.drive.lane) return;
@@ -1666,22 +1621,14 @@ void CitySim::close_turn(CityMetrics::Turn& u) {
     u.points.clear();u.points.shrink_to_fit();u.ai.clear();u.ai.shrink_to_fit();u.own.clear();u.own.shrink_to_fit();
 }
 
+bool CitySim::scene_due() const {
+    return (cfg_.samples || policy_) && frame_%std::max(1LL,std::llround(cfg_.sample_every_s/control_dt))==0;
+}
+
 void CitySim::write_log() {
     auto& L=*log_;auto& P=*planner_;
     L.trace.push_back({t_,x_,y_,yaw_,v_,hitch_,!policy_ || stack_turn_});
-    // The AI's boxes every 0.1 s (objects_past), as far back as the samples look.
-    const bool scenes=cfg_.samples || policy_;
-    if(scenes && int(std::lround(t_*100))%10==0) {
-        std::vector<Log::Seen> seen;
-        for(const auto& v:traffic_.vehicles) {
-            const auto b=traffic_.box(v);
-            if(std::hypot(b.x-x_,b.y-y_)<=cfg_.sample_radius_m+60) seen.push_back({v.id,b.x,b.y,b.yaw,v.v});
-        }
-        L.past.emplace_back(t_,std::move(seen));
-        while(!L.past.empty() && L.past.front().first<t_-cfg_.sample_past_s-.15) L.past.pop_front();
-    }
-    // A scene every sample_every_s (counted in 20 ms frames: on the episode's 0.5 s marks).
-    if(scenes && frame_%std::max(1LL,(long long)std::llround(cfg_.sample_every_s/control_dt))==0) {
+    if(scene_due()) {
         const auto s0=std::chrono::steady_clock::now();
         sample_scene();
         metrics_.scene_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-s0).count();
@@ -1732,26 +1679,41 @@ void CitySim::write_log() {
     L.episode<<r.dump()<<"\n";
 }
 
-// A training scene now (C7 v2: the ego frame, x forward from the drive axle, y left),
-// its future added at the end (finish).
+// 구동축 관측을 계획 코어에 공급한다. 실제 조향각 환산과 경로 투영은 코어에서 수행한다.
+void CitySim::observe_ego() {
+    auto& p=*planner_;
+    auto& e=p.obs.ego;
+    e.axles=KinematicAxles{front_axle,front_axle-control_wheelbase};
+    e.x=x_-e.axles->rear_x*std::cos(yaw_);e.y=y_-e.axles->rear_x*std::sin(yaw_);
+    e.yaw=yaw_;e.z=z_;e.speed=v_;e.accel=a_;e.yaw_rate=yaw_rate_;
+    e.front_m=front_axle+drive_defaults.front_overhang_m;e.rear_m=ego_rear_overhang-e.axles->rear_x;
+    e.trailer=cfg_.trailer;e.tag_down=cfg_.tag_down;e.hitch=hitch_;
+    e.hook_x=e.axles->rear_x-hitch_m_;e.trailer_l2_m=trailer_axle_m_;e.trailer_length_m=ego_trailer_length;
+    e.steering_applied=drive_?plant_.applied:v_>.5?std::atan(control_wheelbase*yaw_rate_/v_)/lcc_mpc_angle_per_unit_rad:0;
+    e.armed=e.acc=true;
+    e.lcc=drive_ && frame_?p.out.lcc:Lcc::Active;
+    e.set_speed=cfg_.direct_control && frame_?p.out.pilot.mps:cfg_.set_speed_kmh/3.6;
+    e.mass_kg=frame_?p.out.acc.mass_kg:cfg_.rig_mass_kg;e.grade=frame_?p.out.grade:grade_;
+    e.curve_lateral_mps2=p.out.style_lateral;
+    const auto& lead=p.out.lead;
+    e.lead_id=lead.valid && lead.id!=lane_end_lead_id && lead.id!=stop_point_lead_id &&
+              std::isfinite(p.out.lead_ahead) && p.out.lead_ahead<=150?lead.id:0;
+    e.lead_gap=lead.gap_m;e.lead_speed=lead.speed_mps;
+    e.signal=drive_?p.game_lever:p.lever;
+    e.signal_by=drive_?p.drive.turn_signals.by:p.lever?2:0;
+    e.signal_cancelled=drive_ && p.drive.turn_signals.cancelled;
+    e.change_requested=p.drive.lane_change.request;e.change_active=p.drive.lane_change.changing;
+    e.change_interrupted=p.drive.lane_change.interrupted;
+}
+
 void CitySim::sample_scene() {
-    auto& P=*planner_;const auto& c=P.c;const auto& w=c.w;auto& L=*log_;
-    const auto* route=P.drive.lane?&*P.drive.lane:nullptr;
-    if(cfg_.direct_control) route=w.lane?&*w.lane:nullptr;
-    if(!route) return;
+    auto& P=*planner_;auto& L=*log_;
     namespace S=planning::scene;
-    S::Ego ego;
-    ego.t=t_;ego.x=x_;ego.y=y_;ego.yaw=yaw_;ego.v=v_;ego.a=a_;ego.yaw_rate=yaw_rate_;ego.hitch=hitch_;
-    // The applied front wheel angle (snap: the one the kinematic yaw rate takes on the controller's wheelbase).
-    ego.steer=drive_?plant_.wheel_angle():v_>.5?std::atan(control_wheelbase*yaw_rate_/v_):0.0;
-    ego.set_speed=cfg_.set_speed_kmh/3.6;ego.speed_limit=w.speed_limit_mps;ego.lever=P.lever;
-    // The rule stack's speed rule here (speed_target and its curve speed below).
-    ego.rule.limit_tolerance=limit_tolerance;ego.rule.limit_margin_mps=limit_margin;ego.rule.limit_decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
-    ego.rule.curve_lateral_mps2=P.style.curve_lateral_mps2;ego.rule.curve_decel_mps2=P.style.curve_deceleration_mps2;
-    ego.trailer_c_m=hitch_m_;ego.trailer_l2_m=trailer_axle_m_;ego.trailer_length_m=cfg_.trailer?ego_trailer_length:0;ego.lift_axle_down=cfg_.tag_down;
-    // The C1 lanes within sample_lane_radius_m: the ego's chain (rel 0), the lanes left and right of it.
-    std::vector<S::Lane> lanes;
-    {
+    auto& obs=P.obs;
+    if(obs.t!=t_) {obs.t=t_;observe_ego();}
+    if(obs.graph_samples) {
+        auto& lanes=obs.local_lanes.extra;
+        lanes.clear();
         std::map<int,int> rel;
         std::vector<int> chain=c1_back_;chain.insert(chain.end(),c1_plan_.begin(),c1_plan_.end());
         for(const int l:chain) rel[l]=0;
@@ -1773,24 +1735,11 @@ void CitySim::sample_scene() {
             lanes.push_back(std::move(out));
         }
     }
-    // The AI within sample_radius_m: kind 0 car (cars and vans), 1 truck (buses and rigid trucks); the
-    // city's AI tows no trailers and parks nothing.
-    std::vector<S::Object> objects;
-    for(const auto& v:traffic_.vehicles) {
-        const auto b=traffic_.box(v);
-        objects.push_back({b.x,b.y,b.yaw,v.v,v.length,v.width,v.a,v.kind==2?1:0,v.id,b.z});
-    }
-    ego.z=z_;ego.grade=grade_;
-    auto settings=policy_?S::policy_settings():S::Settings{};
-    settings.route_ahead_m=cfg_.sample_route_ahead_m;settings.lane_radius_m=cfg_.sample_lane_radius_m;settings.object_radius_m=cfg_.sample_radius_m;
-    settings.junction_m=cfg_.sample_junction_m;settings.past_step_s=cfg_.sample_past_step_s;settings.past_s=cfg_.sample_past_s;
-    const double route_s=cfg_.direct_control?route->ego_projection(x_,y_,w.path_s-route->start_s,0,yaw_).s:lane_s_;
-    const double axle_s=cfg_.direct_control?route->start_s+route_s:w.path_s;
-    auto scene=S::build(c,ego,*route,route_s,axle_s,axle_s+ego_front,lanes,objects,L.past,settings);
-    scene["ego"]["size"]={{"front_m",ego_front},{"rear_m",ego_rear_overhang},{"width_m",ego_width}};
+    std::string wait;
+    auto scene=obs.request_scene && frame_%planner_every==0?std::move(P.scene):P.core.make_scene(obs,wait);
+    if(scene.is_null()) return;
     if(policy_) {
         auto input=cfg_.samples?scene:std::move(scene);
-        input["pose"]={x_,y_,yaw_};
         policy_clock_.offer({std::llround(t_*1e9),std::move(input)});
         advance_policy();
         if(!L.trace.empty()) L.trace.back().stack=stack_turn_;
@@ -2041,9 +1990,9 @@ void CitySim::receive_policy(PolicyClock::Answer answer) {
         policy_lever_=std::clamp(a.at("lever").get<int>(),-1,1);
     if(cfg_.direct_control) {
         auto& state=planner_->answers;
-        if(stack_turn_) {state={};return;}
+        if(stack_turn_) {state={};planner_->core.receive_policy(nullptr);return;}
         mppi::receive_policy(state,a,answer.pose,answer.stamp);
-        if(state.invalid) policy_lever_.reset();
+        planner_->core.receive_policy(state.invalid?nlohmann::json(nullptr):a);
         return;
     }
     if(stack_turn_) {traj_.clear();return;}
@@ -2270,7 +2219,7 @@ void CitySim::finish() {
     }
     m["stubbed_nodes"]=planner_->stubbed;
     m["seed"]=cfg_.seed;
-    if(const auto& route=planner_->c.w.route_goal) {
+    if(const auto& route=planner_->obs.nav_route) {
         const auto& goal=route->goal;
         m["goal_xy"]=goal;
         m["final_goal_distance_m"]=round_to(std::hypot(goal[0]-x_,goal[1]-y_),.1);

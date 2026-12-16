@@ -1,4 +1,5 @@
 #include "city/city_traffic.hpp"
+#include "planning/junction_yield.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -951,11 +952,38 @@ Pose CityTraffic::box(const Vehicle& v) const {
     return out;
 }
 
+// AI의 확정된 교차로 진행 방향을 나타낸다. 차로 안에서 잠깐 비키는 동작에는 켜지 않는다.
+// 진입 예고 거리는 자차와 같고, 같은 교차로를 이루는 여러 곡선은 한 번의 회전으로 센다.
+uint8_t CityTraffic::blinker_state(const Vehicle& v) const {
+    if(v.standing) return 0;
+    const planning::JunctionSignal timing;
+    const double lead=std::max(timing.before_m,timing.before_s*v.v);
+    double ahead=-v.s;
+    for(size_t i=0;i<v.plan.size() && ahead<=lead;++i) {
+        const auto& lane=g_->lanes[size_t(v.plan[i])];
+        if(!lane.junction) {ahead+=lane.length;continue;}
+        double turn=0;
+        if(i==0) for(int previous:v.back) {
+            const auto& part=g_->lanes[size_t(previous)];
+            if(!part.junction || part.item!=lane.item) break;
+            turn+=part.turn_deg;
+        }
+        for(size_t k=i;k<v.plan.size();++k) {
+            const auto& part=g_->lanes[size_t(v.plan[k])];
+            if(!part.junction || part.item!=lane.item) break;
+            turn+=part.turn_deg;
+        }
+        return turn>=planning::junction_straight_deg?1:turn<=-planning::junction_straight_deg?2:0;
+    }
+    return 0;
+}
+
 void CityTraffic::objects(double x,double y,double radius,std::vector<TrafficObject>& out) const {
     for(const auto& v:vehicles) {
         const auto b=box(v);
         if(std::hypot(b.x-x,b.y-y)>radius) continue;
-        out.push_back({v.id,b.x,b.y,b.yaw,v.v,v.length,v.width});
+        // 그래프의 z는 차체 아래 노면이다. 높이 차감 후에도 그 높이를 쓰도록 한다.
+        out.push_back({v.id,b.x,b.y,b.yaw,v.v,v.length,v.width,b.z,0,0,v.a,v.standing,blinker_state(v)});
     }
 }
 

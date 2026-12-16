@@ -1,0 +1,171 @@
+#include "planning/planner_core.hpp"
+
+namespace planning {
+
+PlannerCore::PlannerCore() {register_nodes(factory,context);}
+
+bool PlannerCore::lanes_due(double t,const std::optional<LaneInUse>& in_use) {
+    if(in_use && files_ && std::pair{in_use->path_id,in_use->side}!=read_for_) {
+        const bool known=std::any_of(files_->begin(),files_->end(),[&](const LaneFile& f) {
+            return f.lane && f.lane->path_id==in_use->path_id;
+        });
+        if(!known) next_lanes_=t;
+    }
+    if(t+1e-9<next_lanes_) return false;
+    next_lanes_=t+1;
+    if(in_use) read_for_={in_use->path_id,in_use->side};
+    return true;
+}
+
+void PlannerCore::receive_policy(const nlohmann::json& answer) {
+    std::lock_guard lock(lever_mutex_);
+    lever_watch_.receive(answer);
+}
+
+PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& before_tree) {
+    PlanningOutput out;
+    auto& c=context;
+    auto& w=c.w;
+    const auto& e=input.ego;
+    w.t=input.t;w.x=e.x;w.y=e.y;w.z=e.z;w.yaw=e.yaw;w.speed=e.speed;
+    w.acc=e.armed && e.acc;w.lcc=e.armed && e.lcc!=Lcc::Off;
+    w.driver_throttle=e.armed && e.driver_throttle;
+    w.set_speed=e.armed?e.set_speed:0;
+    w.grade=e.armed && std::isfinite(e.grade)?e.grade:0;
+    w.brake_factor=rig_brake_factor(e.armed?e.mass_kg:NAN);
+    apply_style(c.yield_settings,driving_style::at_mass(input.style,e.armed?e.mass_kg:NAN));
+    w.lead=e.armed && e.lead_id!=0;
+    w.lead_id=w.lead?e.lead_id:0;w.lead_gap=w.lead?e.lead_gap:0;w.lead_speed=w.lead?e.lead_speed:0;
+    w.change_interrupted=e.armed?e.change_interrupted:w.change_active;
+    w.change_request=e.armed?e.change_requested:0;w.change_active=e.armed?e.change_active:0;
+    if(e.signal!=w.signal) c.signal_since=w.t;
+    w.signal=e.signal;w.signal_by=e.armed?e.signal_by:(w.signal?1:0);
+    w.signal_cancelled=e.armed && e.signal_cancelled;
+    w.gap_front_m=e.armed && e.front_m>0?e.front_m:6;
+    w.gap_rear_m=e.trailer?lane_gap_rear_trailer_m+e.trailer_extension_m:lane_gap_rear_cab_m;
+    w.body_rear_m=e.trailer && e.tail.wheelbase_m>0?control::RigModel{}.trailer_rear_behind_base_m()+e.trailer_extension_m:body_rear_m(e.trailer);
+    w.traffic_age_s=input.traffic_age_s;
+    if(w.traffic_age_s<=.5) {
+        w.objects=input.objects;w.parked=input.parked;w.intents=input.intents;w.intents_known=input.intents_known;
+    } else {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
+    w.blocked_m=input.blocked_m;
+    w.speed_limit_mps=e.speed_limit;
+    w.route_goal=input.nav_route;
+    const auto& local=input.local_lanes;
+    if(local.files) {
+        const int followed=lane_in_use_file(*local.files,local.in_use,w.x,w.y);
+        if(local.files!=files_ || followed!=followed_) {
+            files_=local.files;followed_=followed;
+            load_world_lanes(w,*files_,followed_,c.junction_stop_settings);
+            out.lanes_changed=true;
+        }
+        out.followed=followed_;
+    } else if(files_) {
+        files_.reset();followed_=0;
+        load_world_lanes(w,{},0,c.junction_stop_settings);
+        out.lanes_changed=true;
+    }
+    if(!w.lane) {path_id_=-1;path_s_=w.path_s=NAN;}
+    if(w.lane && e.pose_fresh) {
+        w.path_s=lane_path_s(*w.lane,w.x,w.y,w.lane->path_id==path_id_?path_s_:NAN,20,w.yaw);
+        path_id_=w.lane->path_id;path_s_=w.path_s;
+    }
+    w.semaphores_age_s=input.semaphores_age_s;
+    w.semaphores_reach_m=input.semaphores_usable?semaphore_reach(input.semaphores,w.x,w.y):0;
+    join_semaphores(w.lights,input.semaphores);
+    join_barriers(w.barriers,input.semaphores,w.lane,c.barrier_settings.match_m);
+    add_gate_barriers(w.barriers,input.semaphores,w.lane,c.barrier_settings.match_m,c.barrier_settings.gate);
+    join_conflict_signals(w.conflicts,input.semaphores);
+    if(before_tree) before_tree(out);
+    {
+        std::lock_guard lock(lever_mutex_);
+        out.policy_lever=lever_watch_.at(input.stamp_ns,input.lever_settings);
+        out.newest_lever=lever_watch_.lever;out.branch=lever_watch_.branch;
+    }
+    out.lever_held=!e.armed?"the standby":e.lcc==Lcc::Yield?"the driver steers":e.lcc==Lcc::Off?"LCC off":
+                   barrier_plaza(w,c.zone_settings)?"a barrier's plaza":nullptr;
+    c.planner_lever=input.policy_drives?(out.lever_held?std::nullopt:out.policy_lever):input.comparison_lever;
+    c.begin();tree.tickOnce();c.end();
+    out.tree_command=turn_signal_command(c);
+    out.lever=published_lever(c);
+    out.speed_cap=c.speed_cap();
+    out.stop=stop_output(c);
+    // 플래너 재시작 직후 이전 정지 명령이 남지 않게 한다.
+    if(!out.stop && w.t<3) out.stop=StopOutput{};
+
+    if(e.pose_fresh) {
+        std::vector<scene::Seen> seen;
+        seen.reserve(w.objects.size());
+        for(const auto& o:w.objects) seen.push_back({o.id,o.x,o.y,o.yaw,o.speed});
+        past_.emplace_back(w.t,std::move(seen));
+        while(!past_.empty() && past_.front().first<w.t-input.scene_settings.past_s-.1) past_.pop_front();
+    }
+    if(input.request_scene) out.scene=make_scene(input,out.wait);
+    return out;
+}
+
+nlohmann::json PlannerCore::make_scene(const PlanningInput& input,std::string& wait) const {
+    const auto& e=input.ego;
+    const auto& w=context.w;
+    wait.clear();
+    if(!w.lane || w.lane->points.size()<2) wait="no lane file";
+    else if(!e.pose_fresh) wait="no GT pose";
+    else if(!std::isfinite(w.speed)) wait="no vehicle state (speed not finite)";
+    else if(!e.axles) wait="no axle geometry";
+    if(!wait.empty()) return nullptr;
+    const double rear=e.axles->rear_x;
+    scene::Ego ego;
+    ego.t=input.t;ego.yaw=e.yaw;ego.z=e.z;ego.grade=w.grade;
+    ego.x=e.x+rear*std::cos(e.yaw);ego.y=e.y+rear*std::sin(e.yaw);
+    ego.v=e.speed;ego.a=e.accel;ego.yaw_rate=e.yaw_rate;ego.lift_axle_down=e.tag_down;
+    ego.steer=e.armed && std::isfinite(e.steering_applied)?lcc_mpc_angle_per_unit_rad*e.steering_applied:0;
+    ego.set_speed=w.set_speed>0?w.set_speed:e.speed_limit>0?e.speed_limit:50/3.6;
+    ego.speed_limit=e.speed_limit;ego.lever=w.signal;
+    if(e.trailer) {
+        ego.hitch=e.hitch;ego.second_hitch=e.second_hitch;
+        ego.trailer_c_m=std::isfinite(e.hook_x)?rear-e.hook_x:.478;
+        ego.trailer_l2_m=e.trailer_l2_m;ego.trailer_length_m=e.trailer_length_m;
+        if(e.tail.wheelbase_m>0) {
+            ego.lead=e.lead;ego.tail=e.tail;
+            ego.trailer_l2_m=ego.lead.wheelbase_m;ego.trailer_length_m=ego.lead.front_m+ego.lead.rear_m;
+        }
+    }
+    const auto& speed=input.speed_settings;
+    if(input.pilot_rule) {
+        ego.rule.limit_tolerance=speed.speed_offset_percent/100;
+        ego.rule.limit_margin_mps=-speed.speed_offset_kmh/3.6;
+        ego.rule.limit_max_mps=speed.max_speed_kmh/3.6;
+    } else {
+        ego.rule.limit_tolerance=speed.speed_limit_tolerance;
+        ego.rule.limit_margin_mps=speed.speed_limit_margin_mps;
+    }
+    ego.rule.limit_decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
+    const auto style=driving_style::at_mass(input.style,e.armed?e.mass_kg:NAN);
+    ego.rule.curve_lateral_mps2=e.armed && e.curve_lateral_mps2>0?e.curve_lateral_mps2:driving_style::curve_lateral(style,e.trailer);
+    ego.rule.curve_decel_mps2=style.curve_deceleration_mps2;
+    const auto& route=*w.lane;
+    const double route_s=route.ego_projection(ego.x,ego.y,w.path_s-route.start_s,std::abs(rear),ego.yaw).s;
+    const double axle_s=route.start_s+route_s,front_s=axle_s+w.gap_front_m-rear;
+    std::vector<scene::Lane> lanes;
+    if(!input.graph_samples) {
+        lanes=scene::lane_file_pieces(route,w.junctions,"f",0,true);
+        if(w.left) for(auto& l:scene::lane_file_pieces(*w.left,w.left_junctions,"l",-1,false)) lanes.push_back(std::move(l));
+        if(w.right) for(auto& l:scene::lane_file_pieces(*w.right,w.right_junctions,"r",1,false)) lanes.push_back(std::move(l));
+    }
+    const auto& extra=input.local_lanes.extra;
+    lanes.insert(lanes.end(),extra.begin(),extra.end());
+    auto settings=input.scene_settings;
+    if(!input.graph_samples) settings.past_match_s=.06;
+    auto data=scene::build(context,ego,route,route_s,axle_s,front_s,lanes,scene::traffic_objects(w.objects),past_,settings);
+    data["pose"]={ego.x,ego.y,ego.yaw};
+    data["route_s"]=route_s;data["axle_s"]=axle_s;data["front_s"]=front_s;
+    data["ego"]["grade"]=ego.grade;
+    if(e.rear_m>0) data["ego"]["size"]={{"front_m",w.gap_front_m-rear},{"rear_m",e.rear_m+rear},{"width_m",2.5}};
+    if(input.near_map) {
+        auto grid=scene::near_if_fresh(*input.near_map,w.t,input.near_age_s,ego,input.near_settings);
+        if(grid) data["near"]=std::move(*grid);
+    }
+    return data;
+}
+
+} // namespace planning

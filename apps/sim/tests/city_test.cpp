@@ -5,6 +5,8 @@
 // south-north road through it (curve 1), crossing at the origin; roads 290 m long each side.
 #include "city/city_sim.hpp"
 #include "city/drive_adapter.hpp"
+#include "city/planner_adapter.hpp"
+#include "planner/adapter.hpp"
 #include "drive_speed/drive_adapter.hpp"
 #include <bit>
 #include "control/policy_drive.hpp"
@@ -1404,6 +1406,110 @@ void CityTrajFollow() {
 }
 
 // A policy's controls from t 5 every 0.1 s: steering 0, 0.1, 0.3 (linear between, the slope the rate), requests 1, -2.
+// 곡선 둘과 직진 경로의 실제 교통 객체를 계획 입력으로 쓴다.
+std::vector<TrafficObject> turning_traffic() {
+    auto doc=json::parse(turn_crossing());
+    auto left=doc["lanes"][6];
+    left["id"]="j:abc:4";left["rank"]=4;
+    for(auto& p:left["points"]) p[0]=-p[0].get<double>();
+    left["next"]=json::array();
+    doc["lanes"][3]["next"].push_back("j:abc:4");
+    doc["lanes"].push_back(left);
+    const auto graph=city::Graph::from_json(doc.dump());
+    city::Signals signals;
+    signals.reset(graph,1,"");
+    city::CityTraffic ai;
+    ai.reset(&graph,&signals,{},1);
+    int number=0;
+    for(const auto* id:{"j:abc:4","j:abc:3","j:abc:1"}) {
+        ++number;
+        auto vehicle=car(number,graph.find("r:c:f:0"),290-5*number,5);
+        vehicle.plan.push_back(graph.find(id));
+        ai.vehicles.push_back(vehicle);
+    }
+    std::vector<TrafficObject> objects;
+    ai.objects(0,0,100,objects);
+    return objects;
+}
+
+struct PlanTrace {
+    int command;
+    StopPointState::Stop stop;
+    double cap;
+    std::vector<uint8_t> scene;
+    bool operator==(const PlanTrace& other) const {
+        const auto bits=[](double x) {return std::bit_cast<uint64_t>(x);};
+        return command==other.command && bits(cap)==bits(other.cap) && scene==other.scene &&
+               stop.path_id==other.stop.path_id && bits(stop.s)==bits(other.stop.s) && stop.reason==other.stop.reason &&
+               stop.prefab_uid==other.stop.prefab_uid && stop.number==other.stop.number &&
+               stop.other_path_id==other.stop.other_path_id && stop.other_s==other.stop.other_s;
+    }
+};
+
+struct PlanScenario {
+    planning::PlannerCore planner;
+    planning::PlanningInput in;
+    control::DriveCore drive;
+    int side;
+    explicit PlanScenario(int direction):side(direction) {
+        auto& c=planner.context;
+        c.signals=true;c.commands_signal=true;
+        planner.tree=planner.factory.createTreeFromFile(std::string(ETS2_REPO)+"/ros2/src/ets2_autonomy/config/behavior.xml");
+        auto lanes=std::make_shared<planning::LaneFiles>();
+        auto& lane=lanes->at(1);
+        lane.data=json::parse(we_lane_file(json::array({{{"type","traffic_light"},{"s",290.},{"prefab",prefab},
+                                                        {"semaphore",0},{"semaphore_type","TrafficLightMajor"}}})));
+        lane.lane=LanePath::of_data(lane.data);
+        in.local_lanes.files=lanes;
+        in.nav_route=planning::RouteGoal{{200.,0.},{{-300.,0.},{200.,0.}}};
+        in.policy_drives=in.request_scene=true;
+        in.objects=turning_traffic();
+        in.semaphores.push_back({city::parse_uid(prefab),0,0,2,30,30,3,30,1,64,0});
+        auto& e=in.ego;
+        e.armed=e.acc=true;e.lcc=Lcc::Active;
+        e.tag_down=e.trailer=side<0;
+        e.axles=KinematicAxles{3.158,e.tag_down?-.5:0};
+        e.speed=7;e.front_m=4.658;e.rear_m=2.295;e.grade=.01;e.set_speed=14;e.steering_applied=side*.03;
+        planner.receive_policy({{"kind","answer"},{"branch","v3-hybrid"},{"lever",side},{"stamp_ns",0}});
+    }
+    PlanTrace step(int k,bool game) {
+        in.t=k*.1;in.stamp_ns=int64_t(k)*100000000;
+        in.ego.x=-60+in.ego.speed*in.t;
+        in.ego.lcc=k==3?Lcc::Yield:Lcc::Active;
+        in.semaphores[0].state=k<8?2:8;
+        int command=0;
+        struct Signal {int8_t data=0;} signal;
+        struct Cap {double data=NAN;} cap;
+        StopPointState::Stop point;
+        auto out=game?planning::publish_plan(planner,in,point,signal,cap):city::plan_drive(planner,in,drive,command);
+        if(game) command=signal.data;
+        else {point=drive.stop_points.stop();cap.data=drive.planner_cap.value;}
+        CHECK(out.wait.empty() && out.stop);
+        const auto& scene=out.scene;
+        CHECK(scene["blinker_state"].at("1")==1 && scene["blinker_state"].at("2")==2 && scene["blinker_state"].at("3")==0);
+        CHECK(scene["goal"].is_object() && !scene["route"].empty() && scene["objects"].size()==3);
+        CHECK_NEAR(scene["front_s"].get<double>()-scene["axle_s"].get<double>(),4.658-in.ego.axles->rear_x,1e-10);
+        if(k==1) CHECK(command==side && point.reason==stop_reason::traffic_light);
+        if(k==3 || k==12) CHECK(!planner.context.planner_lever);
+        if(k==6) CHECK(!scene["objects_past"].empty());
+        if(k==12) CHECK(!std::isfinite(point.s));
+        return {command,point,cap.data,json::to_cbor(scene)};
+    }
+};
+
+// 같은 관측에서 신호와 정지점, 전체 장면이 일치하고 교차 실행으로 정책 레버·객체 이력이 섞이지 않아야 한다.
+void CityPlannerParity() {
+    constexpr int frames=15;
+    std::vector<PlanTrace> left,right;
+    {PlanScenario a(-1);for(int k=0;k<frames;++k) left.push_back(a.step(k,true));}
+    {PlanScenario b(1);for(int k=0;k<frames;++k) right.push_back(b.step(k,true));}
+    PlanScenario a(-1),b(1);
+    for(int k=0;k<frames;++k) {
+        CHECK(a.step(k,false)==left[k]);
+        CHECK(b.step(k,false)==right[k]);
+    }
+}
+
 // 게임 메시지와 SIL 플랜트로 나간 명령을 비교한다. 각 차량은 별도의 차로와 응답 이력을 유지한다.
 struct TwoLanes : control::DriveMap {
     std::unique_ptr<LanePath> load(int side) override {
@@ -2149,7 +2255,7 @@ int main(int argc,char** argv) {
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
-        {"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
+        {"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},

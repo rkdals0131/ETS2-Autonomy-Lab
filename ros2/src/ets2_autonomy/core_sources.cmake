@@ -19,6 +19,7 @@ set(ETS2_AUTONOMY_CORE_SOURCES
   ${ETS2_AUTONOMY_SRC}/planning/zone_planner.cpp ${ETS2_AUTONOMY_SRC}/planning/line_process.cpp)
 # The behavior tree's nodes and the planner's debug record (BehaviorTree.CPP).
 set(ETS2_AUTONOMY_BEHAVIOR_SOURCES
+  ${ETS2_AUTONOMY_SRC}/planning/planner_core.cpp
   ${ETS2_AUTONOMY_SRC}/planning/behavior.cpp ${ETS2_AUTONOMY_SRC}/planning/planner_debug.cpp)
 
 # ets2_autonomy_add_libraries(<core> [BEHAVIOR <behavior>] [ACC <generated ACC library>])

@@ -165,6 +165,7 @@ public:
     // One step: the ego's movers this step (empty without an ego), time t (signals).
     void step(double dt,double t,const std::vector<Mover>& ego);
     // Boxes as the game's traffic ground truth gives them (control/lane_gap.hpp), within radius.
+    uint8_t blinker_state(const Vehicle& v) const;
     void objects(double x,double y,double radius,std::vector<TrafficObject>& out) const;
     // Box of one vehicle: centre (its in-lane shift included), yaw, z of its front.
     Pose box(const Vehicle& v) const;

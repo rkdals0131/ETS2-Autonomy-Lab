@@ -158,6 +158,19 @@ class InteractionTest(unittest.TestCase):
             self.assertLess(max(answer["controls"]["accel"]), 0.)
             self.assertEqual(answer["traj"][-1][-1], 0.)
 
+    def test_v3_blinker_state(self):
+        """차량 정렬 후에도 좌회전, 우회전, 꺼짐, 미관측을 ID별로 구분한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from mppi.planner import warm_scenes
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["objects"] = [[30 - i*4, 0, 0, 5, 4.5, 1.9, 0, 0, i] for i in (1, 2, 3, 4)]
+        scene["blinker_state"] = {"1": 1, "2": 2, "3": 0}
+        obs, ids = observe(scene)
+        for key, channel in {"1": 2, "2": 3, "3": 1, "4": 0}.items():
+            np.testing.assert_array_equal(obs["agent_attr"][ids.index(key), 8:], np.eye(4)[channel])
+
     def test_v3_game_scene(self):
         """실게임의 빈 연결부와 정지·후진·시간 단절 입력에서도 같은 단독 트랙터 제어열을 반환한다.
         [실게임 장면](../../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)
