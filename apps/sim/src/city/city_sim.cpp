@@ -9,6 +9,7 @@
 #include "control/junction_turn.hpp"
 #include "control/lane_change_request.hpp"
 #include "control/lane_gap.hpp"
+#include "control/kinematic_axles.hpp"
 #include "control/lane_merge.hpp"
 #include "control/lane_source.hpp"
 #include "control/lateral_controller.hpp"
@@ -65,11 +66,7 @@ constexpr double control_dt=.02;
 constexpr int planner_every=5;              // 10 Hz
 constexpr int provider_every=25;            // every 0.5 s on the 50 Hz control clock
 constexpr double planner_lane_period=1.0;   // planner_node reads the lane files once a second
-// The ego (sim.hpp's EgoGeometry): drive axle reference point, front bumper 5.2 m ahead, a 13.6 m
-// semitrailer behind the hitch (the fifth wheel and the trailer's axle: CitySim::hitch_m_, trailer_axle_m_).
-constexpr double ego_front=5.2,ego_rear_overhang=1.0,ego_width=2.5;
-constexpr double ego_hitch=.478,ego_trailer_front=1.2,ego_trailer_length=13.6,ego_trailer_width=2.55;
-constexpr double ego_length=ego_front+ego_hitch+ego_trailer_length-ego_trailer_front;   // front bumper to trailer rear
+constexpr double ego_width=2.5,ego_trailer_front=1.2,ego_trailer_length=13.6,ego_trailer_width=2.55;
 // drive_speed's settings: their defaults.
 const DrivingParameters drive_defaults;
 const double time_gap=drive_defaults.following_time_s,stop_margin=drive_defaults.stop_margin_m,
@@ -78,7 +75,7 @@ const double time_gap=drive_defaults.following_time_s,stop_margin=drive_defaults
 // The wheel angle per steering unit the generated LCC MPC has built in. The controller's wheelbase:
 // kinematic_axles.hpp with the tag axle raised, the steering axle 3.158 m ahead of the drive axle
 // (base_link, the rear point: rear_x 0).
-constexpr double steering_per_unit=lcc_mpc_angle_per_unit_rad,control_wheelbase=3.158,gap_rear_trailer=lane_gap_rear_trailer_m;
+constexpr double steering_per_unit=lcc_mpc_angle_per_unit_rad,front_axle=3.158;
 constexpr double lane_read_period=.25;      // drive_speed reads the lane files every 0.25 s
 LaneChangeRequest::Clock::time_point time_point(double t) {
     using Clock=LaneChangeRequest::Clock;
@@ -218,6 +215,8 @@ struct CitySim::Planner {
     bool reference_on=false;
     double request=NAN;
     std::map<mppi::Why,int> gates;
+    std::map<int,int> age_ms;
+    double last_age=NAN;
     // Making room at a turn (control/make_room.hpp): the reverse as drive_speed's maneuver, the gear the game shows.
     control::MakeRoom make_room{make_room_settings()};std::unique_ptr<control::Maneuver> room;
     int gear=1;std::vector<std::pair<double,int>> gear_due;uint32_t room_reverse=0,room_up=0;
@@ -248,6 +247,13 @@ struct CitySim::Log {
 };
 
 CitySim::CitySim(CityConfig config):cfg_(std::move(config)) {
+    if(cfg_.rig_mass_kg==0) cfg_.rig_mass_kg=cfg_.trailer?20300:11967;
+    if(!(cfg_.rig_mass_kg>0 && std::isfinite(cfg_.rig_mass_kg)) ||
+       (cfg_.start_gear && (cfg_.start_gear<2 || cfg_.start_gear>13)))
+        throw std::invalid_argument("차량 질량은 양수, 시작 기어는 자동 선택 0 또는 SDK 2~13이어야 합니다.");
+    for(double delay:{cfg_.actuation_delay_ms,cfg_.policy_latency_ms})
+        if(!(delay>=0 && delay<=cfg_.episode_s*1000 && std::isfinite(delay)))
+            throw std::invalid_argument("지연은 0 이상이며 주행 시간 이내여야 합니다.");
     const auto t0=std::chrono::steady_clock::now();
     graph_=Graph::load(cfg_.graph_file,cfg_.junction_dump,cfg_.complete_prefabs);
     graph_load_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
@@ -271,11 +277,17 @@ void CitySim::reset() {
     drive_=cfg_.lateral=="drive";
     // The snap model has no lane change executor: the planner only proposes.
     c.overtake_policy=drive_?cfg_.overtake_policy:"confirm";
-    hitch_m_=drive_?plant_.hitch_m:.478;trailer_axle_m_=drive_?plant_.trailer_axle_m:7.851;
+    plant_.configure(cfg_.trailer,cfg_.tag_down,cfg_.actuation_delay_ms/1000,control_dt);
+    control_wheelbase=front_axle+(cfg_.tag_down?1.295*kLiftAxleWeight/(1+kLiftAxleWeight):0);
+    ego_front=control_wheelbase+drive_defaults.front_overhang_m;
+    ego_rear_overhang=2.295-(control_wheelbase-front_axle);
+    hitch_m_=plant_.hitch_m;trailer_axle_m_=plant_.trailer_axle_m;
+    ego_length=ego_front+(cfg_.trailer?hitch_m_+ego_trailer_length-ego_trailer_front:ego_rear_overhang);
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
     P.style=city_style(cfg_);
+    P.style.curve_lateral_mps2=driving_style::curve_lateral(P.style,cfg_.trailer);
     planning::apply_style(c.yield_settings,P.style);
     c.yield_settings.c9=cfg_.junction_c9;
     {
@@ -311,7 +323,9 @@ void CitySim::reset() {
     held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
-    road_grade_.reset();
+    road_grade_.reset();grade_=0;
+    powertrain_.reset(v_,cfg_.start_gear,cfg_.rig_mass_kg,cfg_.trailer,cfg_.tag_down,cfg_.actuation_delay_ms/1000,control_dt);
+    policy_clock_={};policy_clock_.latency=std::llround(cfg_.policy_latency_ms*1e6);
     policy_.reset();traj_=TrajFollow{};stack_turn_=v3_=false;policy_lever_.reset();
     if(!cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
@@ -581,7 +595,7 @@ void CitySim::lateral_frame() {
             return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_),
                                              to.heading_error,lane_change_max_heading,entered};
         },
-        [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
+        [&] {return lane_gap(objects_,*target,to.s,ego_front,cfg_.trailer?lane_gap_rear_trailer_m:lane_gap_rear_cab_m,std::max(0.0,v_),z_,grade_);});
     if(log_ && change.wait_changed)
         log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change waits"},{"side",P.lane_change.request},{"why",P.lane_change.waiting}}.dump()<<"\n";
     if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"},{"why",change.withdrawn_waiting}}.dump()<<"\n";
@@ -610,13 +624,13 @@ void CitySim::lateral_frame() {
         }
         junction_turn::Inputs in;
         in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=P.style.curve_deceleration_mps2;in.cap=cfg_.junction_cap;in.paths=cfg_.junction_paths;
-        in.actors=&objects_;in.ego_z=z_;in.stop_s=P.last_stop_s;
+        in.actors=&objects_;in.ego_z=z_;in.grade=grade_;in.stop_s=P.last_stop_s;
         in.scene=[&P] {return P.scene->scene();};
         // Turn conflicts as drive_speed (gt_drive_node.cpp): the truck's acceleration and hitch angle, its cap before the
         // curve and junction caps (set speed and road limit), a planner stop it keeps within 150 m (not a yield).
         in.conflicts=cfg_.turn_conflicts;
         if(cfg_.turn_conflicts) {
-            in.accel=a_;in.trailer=true;in.hitch=std::remainder(hitch_,2*std::numbers::pi);
+            in.accel=a_;in.trailer=cfg_.trailer;in.hitch=std::remainder(hitch_,2*std::numbers::pi);
             double vset=cfg_.set_speed_kmh/3.6;
             const double road=P.c.w.speed_limit_mps;
             if(std::isfinite(road) && road>0) vset=std::min(vset,road*(1+limit_tolerance)-limit_margin);
@@ -741,7 +755,7 @@ void CitySim::lateral_frame() {
             }
         }
         in.wheel_angle_rad=steering_per_unit*plant_.applied;in.wheelbase_m=control_wheelbase;
-        in.trailer_connected=true;in.hitch_angle_rad=std::remainder(hitch_,2*std::numbers::pi);
+        in.trailer_connected=cfg_.trailer;in.hitch_angle_rad=std::remainder(hitch_,2*std::numbers::pi);
         const auto m0=std::chrono::steady_clock::now();
         const auto& out=P.lcc_mpc->update(in);
         metrics_.lateral.mpc_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-m0).count();
@@ -760,7 +774,11 @@ void CitySim::lateral_frame() {
     f.steering_feedback=std::isfinite(plant_.applied);
     f.acc_emergency=P.acc.output().mode==AccMpc::Emergency;
     P.direct.select(f,P.answers,std::llround(t_*1e9),{});
-    if(cfg_.direct_control) ++P.gates[P.direct.why];
+    if(cfg_.direct_control) {
+        ++P.gates[P.direct.why];
+        P.last_age=f.answer_age_s;
+        if(P.direct.now) ++P.age_ms[int(std::lround(1000*f.answer_age_s))];
+    }
     P.direct.steer(P.steer,P.answers,v_,plant_.applied,P.style.accel_mps2);
     if(P.lane) lane_s_=P.lane->progress;
     // Nobody steering while moving: the episode ends (lane_departure).
@@ -794,7 +812,7 @@ bool CitySim::make_room_step() {
         say(d.text);
         if(d.call==control::MakeRoomCall::Stuck) {++metrics_.make_room_stuck;return false;}
         control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
-        P.room=std::make_unique<control::Maneuver>(control::RigModel{},ms);
+        P.room=std::make_unique<control::Maneuver>(control::rig_model_for_tag_axle(cfg_.tag_down),ms);
         if(const auto problem=P.room->set(d.reverse);!problem.empty()) {
             say("reverse refused: "+problem);++metrics_.make_room_failed;R.finished(x_,y_);P.room.reset();return false;
         }
@@ -803,7 +821,7 @@ bool CitySim::make_room_step() {
     if(const auto who=R.behind_now(x_,y_,objects_)) P.room->cancel("vehicle "+std::to_string(who)+" behind");
     control::ManeuverInput in;
     in.t_s=t_;in.x_m=x_;in.y_m=y_;in.yaw_rad=yaw_;in.speed_mps=v_;in.steer_applied=plant_.applied;
-    in.gear_known=true;in.gear_displayed=P.gear;in.hitch_rad=hitch_;in.parking_brake=false;in.engine_rpm=700;
+    in.gear_known=true;in.gear_displayed=P.gear;in.hitch_rad=hitch_;in.parking_brake=false;in.engine_rpm=powertrain_.rpm;
     const auto o=P.room->update(in);
     for(const auto& l:o.log) say(l);
     constexpr double gear_delay_s=.25;
@@ -829,6 +847,7 @@ bool CitySim::make_room_step() {
         if(P.room->state()==control::ManeuverState::Cancelled) ++metrics_.make_room_cancelled;
         else if(P.room->state()!=control::ManeuverState::Done) ++metrics_.make_room_failed;
         v_=std::abs(v_)<.05?0.0:v_;a_=0;
+        powertrain_.reset(std::max(0.,v_),0,cfg_.rig_mass_kg,cfg_.trailer,cfg_.tag_down,cfg_.actuation_delay_ms/1000,control_dt);
     }
     return true;
 }
@@ -899,6 +918,7 @@ void CitySim::lateral_measures() {
         if(worst>over) m.tractor_out_s+=dt;
         lat_tick_.tractor=worst;
     }
+    if(!cfg_.trailer) return;
     // The trailer's sides: front, middle, its axle and rear, both sides.
     const double ty=yaw_-hitch_,tc=std::cos(ty),tn=std::sin(ty);
     const double kx=x_-hitch_m_*c,ky=y_-hitch_m_*n;
@@ -1057,12 +1077,14 @@ void CitySim::match_c1() {
     }
 }
 
-std::array<std::array<double,5>,2> CitySim::ego_boxes_at(double x,double y,double yaw,double hitch) const {
+BodyBoxes CitySim::ego_boxes_at(double x,double y,double yaw,double hitch) const {
     const double c=std::cos(yaw),n=std::sin(yaw),ty=yaw-hitch;
     const double mid=(ego_front-ego_rear_overhang)/2;
     const double kx=x-hitch_m_*c,ky=y-hitch_m_*n,back=ego_trailer_length/2-ego_trailer_front;
-    return {{{x+mid*c,y+mid*n,yaw,ego_front+ego_rear_overhang,ego_width},
-             {kx-back*std::cos(ty),ky-back*std::sin(ty),ty,ego_trailer_length,ego_trailer_width}}};
+    BodyBoxes result;
+    result.parts[0]={x+mid*c,y+mid*n,yaw,ego_front+ego_rear_overhang,ego_width};
+    if(cfg_.trailer) result.parts[result.count++]={kx-back*std::cos(ty),ky-back*std::sin(ty),ty,ego_trailer_length,ego_trailer_width};
+    return result;
 }
 
 // The area the truck sweeps in the next 3 s, every 0.5 s: its drive axle steered at the C1 plan ahead
@@ -1098,7 +1120,7 @@ void CitySim::predict_sweep(Mover& m) const {
         }
         const double turn=rate*dt;
         x+=v*std::cos(yaw+turn/2)*dt;y+=v*std::sin(yaw+turn/2)*dt;
-        hitch+=(rate-(v*std::sin(hitch)-hitch_m_*rate*std::cos(hitch))/trailer_axle_m_)*dt;
+        if(cfg_.trailer) hitch+=(rate-(v*std::sin(hitch)-hitch_m_*rate*std::cos(hitch))/trailer_axle_m_)*dt;
         yaw+=turn;
         v=std::clamp(v+a_*dt,0.0,vcap);
         if(k%5==0) for(const auto& b:ego_boxes_at(x,y,yaw,hitch)) m.swept.push_back({b[0],b[1],b[2],b[3],b[4],k*dt});
@@ -1125,7 +1147,7 @@ void CitySim::predict_path(Mover& m) const {
     const auto put=[&](int k,double x,double y,double yaw) {
         const double kappa=std::isfinite(prev_yaw)?std::remainder(yaw-prev_yaw,2*std::numbers::pi)/ds:0;
         prev_yaw=yaw;
-        hitch+=(kappa-(std::sin(hitch)-hitch_m_*kappa*std::cos(hitch))/trailer_axle_m_)*ds;
+        if(cfg_.trailer) hitch+=(kappa-(std::sin(hitch)-hitch_m_*kappa*std::cos(hitch))/trailer_axle_m_)*ds;
         if(k>0 && k%per==0) for(const auto& b:ego_boxes_at(x,y,yaw,hitch)) path_cache_.push_back(b);
     };
     if(const auto* L=planner_ && planner_->lane?&*planner_->lane:nullptr;L && L->points.size()>=2) {
@@ -1166,7 +1188,7 @@ void CitySim::predict_path(Mover& m) const {
 // count (de-city's ego left the C1 lanes inside a prefab and the bus behind ran into its trailer).
 std::vector<Mover> CitySim::ego_movers() const {
     std::vector<Mover> out;
-    Mover m;m.id=0;m.ego=true;m.v=std::max(0.0,v_);m.a=a_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;m.z=z_;
+    Mover m;m.id=0;m.ego=true;m.v=std::max(0.0,v_);m.a=a_;m.length=ego_length;m.width=cfg_.trailer?ego_trailer_width:ego_width;m.back=c1_back_;m.z=z_;
     if(c1_lane_>=0) {m.plan=c1_plan_;m.s=c1_s_;}
     else if(exit_lane_>=0) {m.plan={exit_lane_};m.s=graph_.lanes[size_t(exit_lane_)].length;}
     else m.back.clear();
@@ -1182,18 +1204,18 @@ std::vector<Mover> CitySim::ego_movers() const {
 // local road the truck was on), and the collision's record kept.
 bool CitySim::collides() {
     const auto eb=ego_boxes_at(x_,y_,yaw_,hitch_);
-    const Box part[2]{{eb[0][0],eb[0][1],eb[0][2],eb[0][3],eb[0][4]},{eb[1][0],eb[1][1],eb[1][2],eb[1][3],eb[1][4]}};
     for(const auto& v:traffic_.vehicles) {
         const auto b=traffic_.box(v);
         if(std::hypot(b.x-x_,b.y-y_)>40) continue;
         if(std::abs(b.z-z_)>cfg_.traffic_params.level_dz_m) continue;
         const Box o{b.x,b.y,b.yaw,v.length,v.width};
-        for(int k=0;k<2;++k) {
-            if(!overlap(part[k],o)) continue;
+        for(size_t k=0;k<eb.count;++k) {
+            const auto& p=eb.parts[k];
+            if(!overlap({p[0],p[1],p[2],p[3],p[4]},o)) continue;
             const auto& lane=graph_.lanes[size_t(v.plan[0])];
             metrics_.collision={{"t",round_to(t_,.01)},{"ai",v.id},{"ai_kind",v.kind},{"ai_lane",lane.id},{"ai_junction",lane.junction},
                                 {"ai_why",v.why},{"ai_waiting",v.waiting},{"ai_speed",round_to(v.v,.01)},{"ai_shift",round_to(v.shift,.01)},
-                                {"part",k==0?"tractor":"trailer"},{"relative_heading_deg",round_to(std::remainder(b.yaw-part[k].yaw,2*std::numbers::pi)*180/std::numbers::pi,.1)},
+                                {"part",k==0?"tractor":"trailer"},{"relative_heading_deg",round_to(std::remainder(b.yaw-p[2],2*std::numbers::pi)*180/std::numbers::pi,.1)},
                                 {"dz",round_to(b.z-z_,.01)},{"ego_lane",c1_lane_>=0?graph_.lanes[size_t(c1_lane_)].id:std::string()},
                                 {"ego_speed",round_to(v_,.01)},{"hitch_deg",round_to(hitch_*180/std::numbers::pi,.1)}};
             return true;
@@ -1258,7 +1280,7 @@ void CitySim::plan_tick() {
     auto& P=*planner_;auto& c=P.c;auto& w=c.w;
     const auto t0=std::chrono::steady_clock::now();
     w.t=t_;
-    w.acc=w.lcc=true;w.set_speed=cfg_.set_speed_kmh/3.6;w.grade=0;
+    w.acc=w.lcc=true;w.set_speed=cfg_.set_speed_kmh/3.6;w.grade=grade_;w.brake_factor=rig_brake_factor(cfg_.rig_mass_kg);
     w.x=x_;w.y=y_;w.z=z_;w.yaw=yaw_;w.speed=v_;
     const bool real_lead=P.lead.valid && P.lead.id!=stop_point_lead_id && P.lead.id!=lane_end_lead_id;
     w.lead=real_lead;w.lead_gap=real_lead?P.lead.gap_m:0;w.lead_speed=real_lead?P.lead.speed_mps:0;w.lead_id=real_lead?P.lead.id:0;
@@ -1271,8 +1293,8 @@ void CitySim::plan_tick() {
         w.change_interrupted=0;w.change_request=0;w.change_active=0;
         w.signal=P.lever;w.signal_by=P.lever?2:0;w.signal_cancelled=false;
     }
-    w.gap_front_m=ego_front;w.gap_rear_m=15;
-    w.body_rear_m=planning::body_rear_m(true);   // the sim's truck always tows its trailer
+    w.gap_front_m=ego_front;w.gap_rear_m=cfg_.trailer?lane_gap_rear_trailer_m:lane_gap_rear_cab_m;
+    w.body_rear_m=ego_length-ego_front;
     w.objects=objects_;w.parked.clear();w.traffic_age_s=0;w.blocked_m=NAN;
     // The AI's intent, as the core publishes it: the nearest intent_vehicles vehicles.
     w.intents.clear();w.intents_known=false;
@@ -1509,8 +1531,8 @@ void CitySim::control() {
     if(lead_id && !acc_leads::lead_given(lead_gap,0,v_,P.acc_mode,time_gap)) {lead_id.reset();lead_gap=lead_ahead=INFINITY;}
     // The nearest vehicle (a stopped one by the same rules), then that or the virtual lead, whichever
     // asks for the lower speed.
-    const LeadFollowing follow{true,front_offset,v_,3.7,drive_defaults.standstill_gap_m,time_gap,drive_defaults.following_gain};
-    auto found=select_lead(objects_,{lane,lane_frame,drive_?P.goal.offset:lane->offset(x_,y_,lane_s_),x_,y_,yaw_,z_,P.c.w.grade},follow,{speed_target,std::nullopt,INFINITY,INFINITY,0});
+    const LeadFollowing follow{true,front_offset,v_,front_axle,drive_defaults.standstill_gap_m,time_gap,drive_defaults.following_gain};
+    auto found=select_lead(objects_,{lane,lane_frame,drive_?P.goal.offset:lane->offset(x_,y_,lane_s_),x_,y_,yaw_,z_,grade_},follow,{speed_target,std::nullopt,INFINITY,INFINITY,0});
     const bool followed=found.id && P.lead.valid && P.lead.id==*found.id;
     if(found.id && !acc_leads::lead_given(found.gap,found.speed,v_,P.acc_mode,time_gap,followed)) {found.id.reset();found.gap=found.ahead=INFINITY;found.combination=0;}
     const double vehicle_accel=found.id && P.lead.valid && P.lead.id==*found.id?P.lead.accel_mps2:0;
@@ -1562,24 +1584,23 @@ void CitySim::control() {
     in.enable=true;in.set_speed_mps=cruise_target;in.time_gap_s=time_gap;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
     in.lead_valid=P.lead.valid;in.lead_gap_m=P.lead.gap_m;in.lead_speed_mps=P.lead.speed_mps;in.lead_accel_mps2=P.lead.id==curve_lead_id?0.0:P.lead.accel_mps2;
     in.accel_max_mps2=P.style.accel_mps2;in.set_speed_down_mps2=P.style.set_speed_down_mps2;
-    sim::gearbox(in);
+    powertrain_.feedback(in,grade_);
     in.resume=stop_frame.resume || release.resume || tap;
     // Counted when the ACC has no lead at all now: drive_speed's far virtual lead would be its lead.
     if(in.resume && dropped_far && P.acc_mode==AccMpc::Hold && !found.id && t_>=launch_block_until_) {
         ++metrics_.launch_blocks;launch_block_until_=t_+1;
     }
-    in.mass_prior_kg=0;
     if(P.direct.now) {
         const bool arrival=found.id==lane_end_lead_id ||
             (found.id==stop_point_lead_id && !turn_wait && P.stops.active() && P.stops.stop().reason==3);
         mppi::request(in,*P.direct.now,P.acc_mode,found.vehicle_gap,found.vehicle_speed,arrival,
-                      clead_active?&clead:nullptr,drive_defaults.curve_early_s,AccMpc::comfort_decel_mps2);
+                      clead_active?&clead:nullptr,drive_defaults.curve_early_s,AccMpc::comfort_decel_mps2*rig_brake_factor(cfg_.rig_mass_kg));
     } else if(policy_ && !cfg_.direct_control && traj_.ready() && P.acc_mode!=AccMpc::Emergency) {
         in.accel_request_mps2=acc_leads::protect_stopped_vehicle(traj_.accel(t_,x_,y_,v_,P.style.accel_mps2),
                                                                 found.vehicle_gap,found.vehicle_speed,v_);
     } else {
         in.accel_request_mps2=P.stop_brake.update(P.lead.valid && P.lead.id==stop_point_lead_id,P.lead.gap_m,v_,stop_margin,
-                                                P.acc.output().a_des_mps2,P.acc_mode==AccMpc::Emergency,AccMpc::comfort_decel_mps2);
+                                                P.acc.output().a_des_mps2,P.acc_mode==AccMpc::Emergency,AccMpc::comfort_decel_mps2*rig_brake_factor(cfg_.rig_mass_kg));
     }
     P.request=in.accel_request_mps2;
     const auto a0=std::chrono::steady_clock::now();
@@ -1587,6 +1608,7 @@ void CitySim::control() {
     metrics_.acc_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-a0).count();
     if(out.mode==AccMpc::Emergency && P.acc_mode!=AccMpc::Emergency) ++metrics_.acc_emergencies;
     P.acc_mode=out.mode;
+    metrics_.max_acc_request=std::max(metrics_.max_acc_request,out.a_des_mps2);
     P.stops.holding(out.mode==AccMpc::Hold && found.id && *found.id==stop_point_lead_id && !turn_wait);
     if(out.status==AccMpc::NonFinite) throw std::runtime_error("ACC MPC output not finite");
     auto command=mppi::actuators(out,true,true);
@@ -1614,7 +1636,7 @@ void CitySim::control() {
         creeping=creeping || planner_creeping;
     }
     if(creeping) {command.throttle=creep_throttle;command.brake=creep_brake;command.retarder_step=0;command.engine_brake=false;}
-    sim::advance(v_,a_,command,control_dt,creeping);
+    powertrain_.advance(v_,a_,{command.throttle,command.brake,command.retarder_step,command.engine_brake},grade_,control_dt);
     metrics_.min_accel_mps2=std::min(metrics_.min_accel_mps2,a_);
     const double ds=v_*control_dt;
     travelled_+=ds;metrics_.distance_m+=ds;
@@ -1633,7 +1655,7 @@ void CitySim::control() {
         lane_s_+=ds;
         const auto l=lane->local(lane_s_);
         const double yaw_rate=std::remainder(l.heading-yaw_,2*std::numbers::pi)/control_dt;
-        hitch_+=(yaw_rate-(v_*std::sin(hitch_)-hitch_m_*yaw_rate*std::cos(hitch_))/trailer_axle_m_)*control_dt;
+        if(cfg_.trailer) hitch_+=(yaw_rate-(v_*std::sin(hitch_)-hitch_m_*yaw_rate*std::cos(hitch_))/trailer_axle_m_)*control_dt;
         x_=l.x;y_=l.y;yaw_=yaw_+yaw_rate*control_dt;yaw_rate_=yaw_rate;
         lane->progress=lane_s_;
     }
@@ -1683,6 +1705,8 @@ bool CitySim::step() {
     // The accumulated seconds drift across the modulo boundary on long drives.
     if(frame_>0 && frame_%provider_every==0) provider_update();
     const auto c0=std::chrono::steady_clock::now();
+    const auto slope=road_grade_.update(x_,y_,z_);
+    grade_=std::isfinite(slope)?slope:0;
     control();
     const auto c1=std::chrono::steady_clock::now();
     match_c1();
@@ -1698,6 +1722,7 @@ bool CitySim::step() {
     if(int(std::lround(t_*100))%10==0) watch_turns();
     t_+=control_dt;++frame_;++metrics_.control_steps;metrics_.sim_s=t_;
     if(collides()) {++metrics_.collisions;done_=true;metrics_.end_reason="collision";}
+    if(policy_) advance_policy();
     if(frame_%planner_every==0) plan_tick();
     measure_stops();
     if(log_) {
@@ -1864,7 +1889,7 @@ void CitySim::watch_turns() {
     if(!drive_ || !P.lane || !P.turns) return;
     const auto& lane=*P.lane;
     const double ref=P.turns->provider_s(lane,lane_s_);
-    const double front=ref+ego_front,rear=ref-(hitch_m_+ego_trailer_length-ego_trailer_front);
+    const double front=ref+ego_front,rear=front-ego_length;
     auto& turns=metrics_.turns;
     std::vector<size_t> reach;
     for(const auto& sp:P.spans) {
@@ -1980,7 +2005,7 @@ void CitySim::watch_turns() {
     const double mid=(ego_front-ego_rear_overhang)/2;
     for(const double along:{ego_front,mid,-ego_rear_overhang})
         for(const double side:{ego_width/2,-ego_width/2}) pts.push_back({x_+along*c-side*n,y_+along*n+side*c,true});
-    for(int i=0;i<=6;++i) {
+    if(cfg_.trailer) for(int i=0;i<=6;++i) {
         const double along=ego_trailer_front-ego_trailer_length*i/6;   // 2.3 m apart, front to rear
         for(const double side:{ego_trailer_width/2,-ego_trailer_width/2}) pts.push_back({kx+along*tc-side*tn,ky+along*tn+side*tc,false});
     }
@@ -2097,9 +2122,11 @@ void CitySim::write_log() {
     // lateral "drive": the applied steering, the offset from the lane in use and the merge's there, LCC
     // (0 off, 1 steering, 3 searching), the lane's file (0 followed, -1/1 beside), the lane change under way.
     if(drive_) r["lat"]={round_to(plant_.applied,.0001),round_to(P.goal.offset,.01),round_to(P.reference.offset,.01),int(P.lcc.state),P.lane_side,P.lane_change.changing,int(P.mpc_status)};
+    r["powertrain"]={powertrain_.gear,powertrain_.rpm,powertrain_.applied.throttle,powertrain_.applied.brake,
+                     powertrain_.applied.retarder,powertrain_.applied.engine_brake,grade_};
     r["acc"]={P.acc_mode,round_to(P.acc.output().throttle,.001),round_to(P.acc.output().brake,.001),round_to(P.acc.output().a_des_mps2,.01)};
     // An external trajectory: its speed now, its arc length ahead of the truck's, the request.
-    if(cfg_.direct_control) r["direct"]={{"gate",mppi::why_name(P.direct.why)},{"request",P.request},{"steer",P.input},
+    if(cfg_.direct_control) r["direct"]={{"age_s",P.last_age},{"gate",mppi::why_name(P.direct.why)},{"request",P.request},{"steer",P.input},
                                         {"target",P.direct.join.target().steer},{"held",P.direct.was_held}};
     else if(policy_) r["traj"]={traj_.ready(),round_to(traj_.last.v_ref,.01),round_to(traj_.last.s_error,.01),round_to(traj_.last.accel,.01)};
     // turn_conflicts only: the turn decision in use (plan, the wait line from the reference point in provider s,
@@ -2145,7 +2172,7 @@ void CitySim::sample_scene() {
     // The rule stack's speed rule here (speed_target and its curve speed below).
     ego.rule.limit_tolerance=limit_tolerance;ego.rule.limit_margin_mps=limit_margin;ego.rule.limit_decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
     ego.rule.curve_lateral_mps2=P.style.curve_lateral_mps2;ego.rule.curve_decel_mps2=P.style.curve_deceleration_mps2;
-    ego.trailer_c_m=hitch_m_;ego.trailer_l2_m=trailer_axle_m_;ego.trailer_length_m=ego_trailer_length;
+    ego.trailer_c_m=hitch_m_;ego.trailer_l2_m=trailer_axle_m_;ego.trailer_length_m=cfg_.trailer?ego_trailer_length:0;ego.lift_axle_down=cfg_.tag_down;
     // The C1 lanes within sample_lane_radius_m: the ego's chain (rel 0), the lanes left and right of it.
     std::vector<S::Lane> lanes;
     {
@@ -2177,24 +2204,25 @@ void CitySim::sample_scene() {
         const auto b=traffic_.box(v);
         objects.push_back({b.x,b.y,b.yaw,v.v,v.length,v.width,v.a,v.kind==2?1:0,v.id,b.z});
     }
-    ego.z=z_;ego.grade=road_grade_.update(x_,y_,z_);
+    ego.z=z_;ego.grade=grade_;
     auto settings=policy_?S::policy_settings():S::Settings{};
     settings.route_ahead_m=cfg_.sample_route_ahead_m;settings.lane_radius_m=cfg_.sample_lane_radius_m;settings.object_radius_m=cfg_.sample_radius_m;
     settings.junction_m=cfg_.sample_junction_m;settings.past_step_s=cfg_.sample_past_step_s;settings.past_s=cfg_.sample_past_s;
     const double route_s=cfg_.direct_control?route->ego_projection(x_,y_,w.path_s-route->start_s,0,yaw_).s:lane_s_;
     const double axle_s=cfg_.direct_control?route->start_s+route_s:w.path_s;
     auto scene=S::build(c,ego,*route,route_s,axle_s,axle_s+ego_front,lanes,objects,L.past,settings);
+    scene["ego"]["size"]={{"front_m",ego_front},{"rear_m",ego_rear_overhang},{"width_m",ego_width}};
     if(policy_) {
-        scene["pose"]={x_,y_,yaw_};
-        ask_policy(scene);
-        scene.erase("pose");
+        auto input=cfg_.samples?scene:std::move(scene);
+        input["pose"]={x_,y_,yaw_};
+        policy_clock_.offer({std::llround(t_*1e9),std::move(input)});
+        advance_policy();
         if(!L.trace.empty()) L.trace.back().stack=stack_turn_;
     }
     if(cfg_.samples) L.scenes.push_back({t_,std::move(scene)});
 }
 
 namespace {
-using BodyBoxes=std::array<std::array<double,5>,2>;
 struct BranchFrame {
     double x,y,yaw,v,a,hitch,z;
     BodyBoxes boxes{};
@@ -2203,7 +2231,7 @@ struct BranchFrame {
 };
 
 // Match the front bumper without advancing the provider, LCC or the rule stack.
-void match_branch(const Graph& graph,const BranchFrame& prev,BranchFrame& f) {
+void match_branch(const Graph& graph,const BranchFrame& prev,BranchFrame& f,double ego_front) {
     const double x=f.x+ego_front*std::cos(f.yaw),y=f.y+ego_front*std::sin(f.yaw);
     const auto accept=[&](const Graph::Hit& h) {
         return std::abs(std::remainder(h.heading-f.yaw,2*std::numbers::pi))<=.6 &&
@@ -2313,10 +2341,10 @@ nlohmann::json CitySim::run_branches(const nlohmann::json& branches,double durat
                               start.yaw+u*wrap(end.yaw-start.yaw),std::lerp(start.v,end.v,u),0,0,prev.z};
                 f.a=(f.v-prev.v)/control_dt;
                 const double dyaw=wrap(f.yaw-prev.yaw);
-                f.hitch=cols==6?start.hitch+u*wrap(end.hitch-start.hitch):
+                f.hitch=!cfg_.trailer?0:cols==6?start.hitch+u*wrap(end.hitch-start.hitch):
                     prev.hitch+dyaw-(f.v*control_dt*std::sin(prev.hitch)-hitch_m_*dyaw*std::cos(prev.hitch))/trailer_axle_m_;
                 f.boxes=ego_boxes_at(f.x,f.y,f.yaw,f.hitch);
-                match_branch(graph_,prev,f);
+                match_branch(graph_,prev,f,ego_front);
                 path.push_back(f);
             }
             start=end;prev_t=t;
@@ -2343,7 +2371,7 @@ nlohmann::json CitySim::run_branches(const nlohmann::json& branches,double durat
         std::vector<Mover> movers;
         if(present) {
             auto& m=movers.emplace_back();
-            m.ego=true;m.length=ego_length;m.width=ego_trailer_width;m.back=back;
+            m.ego=true;m.length=ego_length;m.width=cfg_.trailer?ego_trailer_width:ego_width;m.back=back;
         }
         Json frames=Json::array();
         double induced=0,min_sep=INFINITY,first_col=-1;
@@ -2399,7 +2427,12 @@ nlohmann::json CitySim::run_branches(const nlohmann::json& branches,double durat
     return result;
 }
 
-void CitySim::ask_policy(nlohmann::json& scene) {
+void CitySim::advance_policy() {
+    policy_clock_.advance(std::llround(t_*1e9),[this](const auto& scene){return ask_policy(scene);},
+                          [this](auto answer){receive_policy(std::move(answer));});
+}
+
+nlohmann::json CitySim::ask_policy(const nlohmann::json& scene) {
     const auto t0=std::chrono::steady_clock::now();
     auto a=nlohmann::json::parse(policy_->ask(scene.dump()),nullptr,!cfg_.direct_control);
     if(cfg_.direct_control && !a.is_object()) a=nlohmann::json::object();
@@ -2419,6 +2452,11 @@ void CitySim::ask_policy(nlohmann::json& scene) {
         snapshot["branch_ms"]=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         stream<<snapshot.dump()<<'\n';
     }
+    return a;
+}
+
+void CitySim::receive_policy(PolicyClock::Answer answer) {
+    auto& a=answer.reply;
     stack_turn_=a.value("stack",false);
     const auto branch=a.value("branch","");
     v3_=branch=="v3-hybrid" || branch=="v3-raw";
@@ -2428,19 +2466,21 @@ void CitySim::ask_policy(nlohmann::json& scene) {
     if(cfg_.direct_control) {
         auto& state=planner_->answers;
         if(stack_turn_) {state={};return;}
-        mppi::receive_policy(state,a,scene.at("pose"),std::llround(t_*1e9));
+        mppi::receive_policy(state,a,answer.pose,answer.stamp);
         if(state.invalid) policy_lever_.reset();
         return;
     }
     if(stack_turn_) {traj_.clear();return;}
     std::vector<TrajFollow::Point> pts;
-    const double c=std::cos(yaw_),s=std::sin(yaw_);
+    const double stamp=double(answer.stamp)/1e9;
+    const double x=answer.pose.at(0),y=answer.pose.at(1),yaw=answer.pose.at(2);
+    const double c=std::cos(yaw),s=std::sin(yaw);
     if(a.contains("traj")) {
         const auto& rows=a.at("traj");
-        if(!rows.empty() && rows.front().at(0).get<double>()>1e-6) pts.push_back({t_,x_,y_,v_,yaw_});
+        if(!rows.empty() && rows.front().at(0).get<double>()>1e-6) pts.push_back({stamp,x,y,answer.speed,yaw});
         for(const auto& r:rows) {
             const double dt=r.at(0).get<double>(),px=r.at(1).get<double>(),py=r.at(2).get<double>();
-            pts.push_back({t_+dt,x_+px*c-py*s,y_+px*s+py*c,r.at(4).get<double>(),yaw_+r.at(3).get<double>()});
+            pts.push_back({stamp+dt,x+px*c-py*s,y+px*s+py*c,r.at(4).get<double>(),yaw+r.at(3).get<double>()});
         }
     } else if(a.contains("world")) {
         for(const auto& r:a.at("world")) pts.push_back({r.at(0).get<double>(),r.at(1).get<double>(),r.at(2).get<double>(),r.at(4).get<double>(),r.at(3).get<double>()});
@@ -2513,10 +2553,12 @@ void CitySim::finish() {
     nlohmann::json m;
     m["end_reason"]=metrics_.end_reason;
     if(!metrics_.collision.is_null()) m["collision"]=metrics_.collision;
+    m["rig"]={{"trailer",cfg_.trailer},{"tag_down",cfg_.tag_down},{"mass_kg",cfg_.rig_mass_kg},{"start_gear",cfg_.start_gear}};
     m["sim_s"]=round_to(metrics_.sim_s,.01);m["wall_s"]=round_to(metrics_.wall_s,.01);m["realtime_factor"]=round_to(metrics_.realtime_factor(),.01);
     m["distance_m"]=round_to(metrics_.distance_m,.1);m["mean_speed_kmh"]=round_to(metrics_.sim_s>0?metrics_.distance_m/metrics_.sim_s*3.6:0,.1);
     m["max_speed_kmh"]=round_to(metrics_.max_speed_mps*3.6,.1);m["min_accel_mps2"]=round_to(metrics_.min_accel_mps2,.01);
     m["collisions"]=metrics_.collisions;m["red_violations"]=metrics_.red_violations;m["driver_taps"]=metrics_.driver_taps;
+    m["max_acc_request_mps2"]=metrics_.max_acc_request;
     m["launch_blocks"]=metrics_.launch_blocks;m["acc_emergencies"]=metrics_.acc_emergencies;m["virtual_lead_range_m"]=cfg_.virtual_lead_range_m;
     m["stack_resumes"]=metrics_.stack_resumes;
     std::map<std::string,int> by_cause;double stopped_s=0;
@@ -2663,6 +2705,12 @@ void CitySim::finish() {
         m["policy"]={{"control",cfg_.direct_control?"direct":"tracking"},{"command",cmd.starts_with("pipe:")?cmd.substr(cmd.find(' ')+1):cmd},{"calls",metrics_.policy_calls},
                      {"ms",round_to(metrics_.policy_ms,.1)},{"max_ms",round_to(metrics_.policy_max_ms,.1)}};
     }
+    m["actuation_delay_ms"]=cfg_.actuation_delay_ms;
+    if(policy_) {
+        m["policy"]["latency_ms"]=cfg_.policy_latency_ms;
+        m["policy"]["dropped"]=policy_clock_.dropped;
+        for(const auto& [age,count]:planner_->age_ms) m["policy"]["age_ms"][std::to_string(age)]=count;
+    }
     for(const auto& [why,count]:planner_->gates) m["policy"]["gate_frames"][mppi::why_name(why)]=count;
     std::ofstream((std::filesystem::path(cfg_.out_dir)/"metrics.json").string(),std::ios::binary)<<m.dump(2)<<"\n";
     if(L.branches.is_open()) L.branches.close();
@@ -2718,11 +2766,12 @@ void CitySim::write_samples_meta() const {
     if(drive_) {
         lateral="drive: drive_speed's lateral chain in gt_drive_node.cpp's order (the lane in use from the provider's three files every 0.25 s, "
                 "the turn signal lane change with LaneMerge 0.9 m/s^2 and 4 s, junction turns with the speed cap"+std::string(cfg_.junction_paths?" and the wide turns":", no wide turns")+
-                ", LateralController 6 m + 0.7 s at the drive axle, LCC's state and merge, the LCC MPC (lateral=mpc), VirtualEps 6.5 rad/s; controller wheelbase 3.158 m, "
-                "0.70 rad per unit) on the measured plant (steering first order a(v), c(v), rate at most 0.83 /s, applied within 1.0, wheel 0.707 rad per unit, no delay; "
-                "tractor L1 = 3.126 + 0.276 delta^2 m about the drive axle; fifth wheel 0.513 m behind it, trailer axle 7.937 m behind the kingpin); overtake "+c.overtake_policy;
-    } else lateral="snap: the drive axle on the smoothed followed lane (LanePath::local), the trailer kinematic (fifth wheel 0.478 m, trailer axle 7.851 m); no lane change executor";
+                ", LCC MPC, VirtualEps, TruckPlant; overtake "+c.overtake_policy;
+    } else lateral="snap: 차로 중심선을 따라 이동";
     nlohmann::json m;
+    m["rig"]={{"trailer",cfg_.trailer},{"tag_down",cfg_.tag_down},{"mass_kg",cfg_.rig_mass_kg},
+              {"front_m",ego_front},{"wheelbase_m",control_wheelbase},{"hitch_m",hitch_m_},{"l2_m",trailer_axle_m_}};
+    m["actuation_delay_ms"]=cfg_.actuation_delay_ms;m["policy_latency_ms"]=cfg_.policy_latency_ms;
     m["format"]="ets2-scene-samples";m["version"]=2;
     m["map"]=cfg_.map_name.empty()?std::filesystem::path(cfg_.graph_file).stem().string():cfg_.map_name;
     m["seed"]=cfg_.seed;m["commit"]=commit;m["commit_dirty"]=dirty;

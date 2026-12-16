@@ -14,8 +14,7 @@
 //             cap only), the lane end and the planner's stop point as virtual leads
 //             (control/stop_point.hpp), the limit preview (control/speed_limit_preview.hpp), the lead
 //             from the traffic (control/lead_selection.hpp, control/lead_tracker.hpp) and the
-//             generated ACC MPC (control/acc_mpc.hpp) on the highway simulator's plant (acceleration
-//             follows the request with a 0.4 s lag)
+//             generated ACC MPC (control/acc_mpc.hpp) and pedal-driven powertrain
 //   lateral   lateral "drive" (the default): drive_speed's lateral chain in gt_drive_node.cpp's
 //             order on the measured plant (city/truck_plant.hpp): the lane in use read from the
 //             provider's three files every 0.25 s (the followed file, a lane beside after a lane
@@ -36,6 +35,7 @@
 #include "city/signals.hpp"
 #include "city/traj_follow.hpp"
 #include "city/truck_plant.hpp"
+#include "city/policy_clock.hpp"
 #include "control/road_grade.hpp"
 #include "planning/junction_yield.hpp"
 #include <nlohmann/json.hpp>
@@ -67,7 +67,10 @@ struct CityConfig {
     double set_speed_kmh=60;                   // the cruise set speed (the limit caps it)
     // drive_speed's and the planner's driving_style (control/driving_style.hpp) at the rig's mass.
     std::string driving_style="brisk";
-    double rig_mass_kg=20300;
+    double rig_mass_kg=0;  // 0이면 현재 차량의 공차 질량
+    bool trailer=true,tag_down=false;
+    int start_gear=0;
+    double actuation_delay_ms=0,policy_latency_ms=0;
     double episode_s=900;
     uint64_t seed=1;
     bool traffic=true;TrafficParams traffic_params;
@@ -160,6 +163,7 @@ struct CityMetrics {
     double sim_s=0,wall_s=0,distance_m=0,max_speed_mps=0,min_accel_mps2=0;
     int collisions=0,red_violations=0,driver_taps=0;
     int launch_blocks=0;                       // starts out of HOLD a far virtual lead (drive_speed's) would have stopped
+    double max_acc_request=0;
     int acc_emergencies=0;                     // entries into the ACC's EMERGENCY mode
     int stack_resumes=0;                       // resumes out of HOLD by drive_speed's rule (acc_leads.hpp's HoldRelease)
     long long planner_ticks=0,provider_calls=0,lane_reloads=0,control_steps=0,planner_lane_loads=0;
@@ -255,6 +259,13 @@ struct CityMetrics {
     double realtime_factor() const {return wall_s>0?sim_s/wall_s:0;}
 };
 
+struct BodyBoxes {
+    std::array<std::array<double,5>,2> parts{};
+    size_t count=1;
+    auto begin() const {return parts.begin();}
+    auto end() const {return begin()+count;}
+};
+
 class CitySim {
 public:
     explicit CitySim(CityConfig config);
@@ -302,12 +313,12 @@ private:
     double t_=0;long long frame_=0;bool done_=false;
     // Ego.
     double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0,yaw_rate_=0;
+    sim::Powertrain powertrain_;
+    double grade_=0,ego_front=0,ego_rear_overhang=0,ego_length=0,control_wheelbase=0;
     RoadGrade road_grade_;             // the scenes' ego grade, from the path driven as the game's
     bool drive_=true;                 // lateral "drive" (else "snap")
     TruckPlant plant_;                 // lateral "drive": the steering and the articulated kinematics
-    // The trailer: fifth wheel behind the drive axle and the trailer's no-slip point behind it
-    // (drive: the measured 0.513 and 7.937 m; snap: 0.478 and 7.851 m).
-    double hitch_m_=.478,trailer_axle_m_=7.851;
+    double hitch_m_=0,trailer_axle_m_=0;
     double lcc_off_since_=-1;
     double hold_since_=-1,free_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,standing_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
     // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
@@ -340,7 +351,7 @@ private:
     void match_c1();
     std::vector<Mover> ego_movers() const;
     // The truck's boxes (tractor, trailer: x, y, yaw, length, width) at a pose with a hitch angle.
-    std::array<std::array<double,5>,2> ego_boxes_at(double x,double y,double yaw,double hitch) const;
+    BodyBoxes ego_boxes_at(double x,double y,double yaw,double hitch) const;
     // The boxes the truck sweeps in the next 3 s (Mover::swept).
     void predict_sweep(Mover& m) const;
     // The truck's boxes along its plan ahead (Mover::path), made every 0.1 s.
@@ -370,7 +381,10 @@ private:
     void sample_scene();
     void write_samples_meta() const;
     std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;
-    void ask_policy(nlohmann::json& scene);
+    PolicyClock policy_clock_;
+    void advance_policy();
+    nlohmann::json ask_policy(const nlohmann::json& scene);
+    void receive_policy(PolicyClock::Answer answer);
 };
 
 // SHA-256 of a byte string as 64 hex digits (samples.meta.json's behavior_xml_sha256).

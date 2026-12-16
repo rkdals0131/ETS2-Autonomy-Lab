@@ -7,6 +7,7 @@
 //            [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
 //            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
+//            [--rig solo|single|single-lowered] [--mass-kg kg] [--start-gear SDK] [--actuation-delay-ms 0] [--policy-latency-ms 0]
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
 //             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
@@ -87,6 +88,13 @@ int main(int argc,char** argv) {
         cfg.episode_s=std::stod(get("--seconds","900"));
         cfg.seed=std::stoull(get("--seed","1"));
         cfg.set_speed_kmh=std::stod(get("--set-speed","60"));
+        const auto rig=get("--rig","single");
+        if(rig!="solo" && rig!="single" && rig!="single-lowered") throw std::runtime_error("--rig solo|single|single-lowered");
+        cfg.trailer=rig!="solo";cfg.tag_down=rig=="single-lowered";
+        cfg.start_gear=std::stoi(get("--start-gear","0"));
+        cfg.rig_mass_kg=std::stod(get("--mass-kg","0"));
+        cfg.actuation_delay_ms=std::stod(get("--actuation-delay-ms","0"));
+        cfg.policy_latency_ms=std::stod(get("--policy-latency-ms","0"));
         cfg.start_speed_kmh=std::stod(get("--start-speed","30"));
         cfg.start_offset_m=std::stod(get("--start-offset-m","0"));
         if(opt.count("--start")) {const auto v=numbers(opt["--start"]);cfg.start_x=v.at(0);cfg.start_y=v.at(1);if(v.size()>2) cfg.start_heading_deg=v[2];}
