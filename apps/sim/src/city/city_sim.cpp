@@ -631,8 +631,7 @@ void CitySim::reload_ego_lane() {
     P.drive.lane_problem.clear();
 }
 
-// The C1 lanes under the ego's front bumper and its plan ahead: the lanes whose centre lines follow
-// the ego's lane file (the provider's path is made of the same lanes).
+// 앞범퍼가 놓인 교통 차로와 앞으로 움직일 경로를 구한다.
 void CitySim::match_c1() {
     const auto& lane=planner_->drive.lane;
     const double fx=x_+ego_front*std::cos(yaw_),fy=y_+ego_front*std::sin(yaw_);
@@ -674,13 +673,16 @@ void CitySim::match_c1() {
         }
     }
     if(!found) {
-        int best=-1;double best_sc=1e9,best_s=0;
-        for(const auto& h:graph_.near(fx,fy,4)) {
-            if(std::abs(std::remainder(h.heading-yaw_,2*std::numbers::pi))>.6) continue;
-            const double sc=score(h.lane,h.s)+h.d;
-            if(sc<best_sc) {best_sc=sc;best=h.lane;best_s=h.s;}
+        // 교통 차량이 보는 현재 위치는 앞범퍼로 결정한다. 제어 중인 차로는 갈림길 예측에만 쓴다.
+        // 이웃 차로로 넘어가는 동안에도 실제 차로 중심까지 3 m, 방향 차이 0.6 rad 한계는 유지한다.
+        int best=-1;double best_s=0;
+        for(const auto& h:graph_.near(fx,fy,3)) {
+            if(h.d>=3 || std::abs(std::remainder(h.heading-yaw_,2*std::numbers::pi))>.6) continue;
+            if(std::abs(graph_.at(h.lane,h.s).z-z_)>cfg_.traffic_params.level_dz_m) continue;
+            best=h.lane;best_s=h.s;
+            break;  // near는 거리가 가까운 순서로 반환한다.
         }
-        if(best>=0 && best_sc<3) {
+        if(best>=0) {
             if(best!=c1_lane_) {c1_back_.clear();for(const int p:graph_.lanes[size_t(best)].prev) {c1_back_.push_back(p);break;}}
             c1_lane_=best;c1_s_=best_s;found=true;
         } else {

@@ -1744,6 +1744,27 @@ city::CityConfig trajectory_road(const std::filesystem::path& dir,const json& ev
     return cfg;
 }
 
+// 제어 차로에서 한 차로만큼 벗어난 트럭도 이웃 차로 위에 있으면 교통 차량이 볼 수 있어야 한다.
+// 차로 파일과 경로 선택은 유지하며 도로 전체를 벗어났을 때만 위치를 잃는다.
+void CityStripMatch() {
+    const auto dir=folder("strip");
+    auto cfg=trajectory_road(dir,json::array());
+    cfg.direct_control=true;cfg.driver_taps=false;
+    city::CitySim sim(cfg);
+    sim.reset();
+    const auto initial=sim.ego_lane();
+    CHECK(initial>=0);
+    const auto next=sim.graph().lanes.at(initial).left;
+    CHECK(next>=0);
+    sim.place(-240,3.8,0);
+    CHECK(sim.step());
+    CHECK(sim.ego_lane()==next);
+    CHECK(sim.lateral_now().path_id==1 && sim.metrics().lateral.policy_refinds==0);
+    sim.place(-230,8,0);
+    sim.step();
+    CHECK(sim.ego_lane()==-1);
+}
+
 // 실측 기준은 docs/vehicle/31_plant_parameters.md의 공차 타력, 리타더, 서비스 제동이다.
 // 고정 속도에서 응답이 안정된 뒤의 값과 감속 중 구간 평균을 구분한다.
 void CityPowertrain() {
@@ -2264,7 +2285,7 @@ int main(int argc,char** argv) {
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
-        {"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
+        {"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},
