@@ -32691,11 +32691,11 @@ namespace ets2
       ACC_Controller_DW.kb_n++;
     }
 
+    // 이번 주기에 비상 제동으로 전환하면 외부 요청을 배제하고 MPC 제동을 사용한다.
+    request = ACC_Controller_Y.mode != 6 && ACC_Controller_U.enable &&
+      ACC_Controller_U.accel_request && std::isfinite(ACC_Controller_U.accel_request_mps2);
     if (ACC_Controller_DW.kb_n > 0.0) {
-      const bool request_in = ACC_Controller_U.enable &&
-        ACC_Controller_U.accel_request && std::isfinite
-        (ACC_Controller_U.accel_request_mps2);
-      ttc = request_in ? ACC_Controller_DW.kb_req : ACC_Controller_DW.kb_tot;
+      ttc = request ? ACC_Controller_DW.kb_req : ACC_Controller_DW.kb_tot;
     }
 
     ACC_Controller_Y.brake_scale = ttc;
@@ -33093,8 +33093,6 @@ namespace ets2
       ACC_Controller_DW.gear_t = std::fmin(ACC_Controller_DW.gear_t + 0.05, 10.0);
     }
 
-    request = ACC_Controller_U.enable && ACC_Controller_U.accel_request &&
-      std::isfinite(ACC_Controller_U.accel_request_mps2);
     if (request) {
       a_ok = ((ACC_Controller_U.accel_request_mps2 <= 0.0) &&
               (ACC_Controller_DW.v < 0.1));

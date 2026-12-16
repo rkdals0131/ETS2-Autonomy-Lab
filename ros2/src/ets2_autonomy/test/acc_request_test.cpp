@@ -43,3 +43,27 @@ TEST(AccRequest,HoldsAtStandstill) {
     const auto moving=steps(acc,in,5,20);
     EXPECT_DOUBLE_EQ(moving.a_des_mps2,.5);EXPECT_GT(moving.throttle,0);EXPECT_EQ(moving.brake,0);
 }
+
+/// 비상 진입 주기부터 외부 가속 요청보다 선행차에 대한 긴급 제동이 우선한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
+TEST(AccRequest,EmergencyOverridesPolicyOnEntry) {
+    AccMpc acc,reference;
+    auto in=cruising(NAN);
+    steps(acc,in,20);steps(reference,in,20);
+    in.lead_valid=true;in.lead_gap_m=14;in.lead_speed_mps=1;
+    const auto expected=steps(reference,in,1,20);
+    in.accel_request_mps2=1;
+    const auto entry=steps(acc,in,1,20);
+    ASSERT_EQ(entry.mode,AccMpc::Emergency);
+    EXPECT_LT(entry.a_des_mps2,0);
+    EXPECT_DOUBLE_EQ(entry.a_des_mps2,expected.a_des_mps2);
+    EXPECT_DOUBLE_EQ(entry.brake,expected.brake);
+    EXPECT_EQ(entry.retarder_step,expected.retarder_step);
+    EXPECT_EQ(entry.engine_brake,expected.engine_brake);
+    EXPECT_EQ(entry.throttle,0);
+    const auto held=steps(acc,in,5,21);
+    EXPECT_EQ(held.mode,AccMpc::Emergency);
+    EXPECT_GT(held.brake,0);
+    in.lead_valid=false;in.accel_request_mps2=NAN;
+    EXPECT_EQ(steps(acc,in,24,26).mode,AccMpc::Cruise);
+}
