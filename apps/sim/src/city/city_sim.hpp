@@ -145,7 +145,7 @@ struct CityConfig {
     bool traj_lever=true;
     // An answer's "controls" {"dt": s, "steer": [applied steering at 0, dt, ...], "accel": [request per step]}
     // drive the truck through the steering loop and the plant in place of the trajectory's follower; the
-    // trajectory still sets the lane in use. Answers without them: the follower.
+    // trajectory supplies the lateral reference. Missing controls return to ACC and LCC.
     bool direct_control=false;
     bool traj_yaw=false;
 };
@@ -369,10 +369,7 @@ private:
     void write_log();
     void sample_scene();
     void write_samples_meta() const;
-    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;DirectControl direct_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;
-    // The ACC's mode of the last frame was EMERGENCY: its brake drives, not the policy's request (drive_speed's MPPI gate).
-    bool acc_emergency_=false;
-    bool direct_now() const {return policy_ && !stack_turn_ && direct_.ready() && !acc_emergency_;}
+    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;
     void ask_policy(nlohmann::json& scene);
 };
 

@@ -21,4 +21,11 @@ inline double acc_target(double v,const AccMpc::Output& out) {
         return pedal_accel(v,out.throttle,out.brake);
     return out.a_des_mps2;
 }
+// The road plant receives only the selected actuator output. CrawlSpeed owns the pedals during a creep.
+inline void advance(double& speed,double& accel,const AccMpc::Output& command,double dt,bool crawl=false) {
+    const double target=crawl?pedal_accel(speed,command.throttle,command.brake):acc_target(speed,command);
+    accel+=(target-accel)*dt/.4;
+    speed=std::max(0.0,speed+accel*dt);
+    if(speed==0) accel=std::max(0.0,accel);
+}
 } // namespace sim

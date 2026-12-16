@@ -1529,6 +1529,80 @@ city::CityConfig trajectory_road(const std::filesystem::path& dir,const json& ev
     return cfg;
 }
 
+// 경로 7이 오른쪽으로 벗어나도 직진 정책은 경로 6의 정차 차량 앞에 멈춰야 한다.
+// 가속 요청은 공회전 접근 당시의 값이다. 앞차 보호가 페달에 반영되는지 확인한다.
+void CityDirectStoppedCar() {
+#ifdef ETS2_PYTHON
+    const auto dir=folder("direct_stop");
+    auto cfg=trajectory_road(dir,json::array());
+    write(dir/"lane.json",lane_file({{-300,0},{-244,0},{-237,-4.5},{300,-4.5}},4.5,json::array(),7));
+    write(dir/"lane.left.json",lane_file({{-300,4.5},{-244,4.5},{-237,0},{300,0}},4.5,json::array(),6));
+    cfg.direct_control=true;cfg.driver_taps=false;cfg.sample_every_s=.1;cfg.log_dt=.02;
+    cfg.start_speed_kmh=5.3;cfg.episode_s=20;
+    cfg.injections.push_back(city::parse_injection("pos=-222,0,0;at=0;stand=1"));
+    write(dir/"policy.py",R"(import sys, json
+for line in sys.stdin:
+    print(json.dumps(dict(branch='v3-hybrid', lever=0, traj=[[0,0,0,0,1.48],[8,60,0,0,1.48]],
+                          controls=dict(dt=.1,steer=[0,0],accel=[-.064]))), flush=True)
+)");
+    cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote((dir/"policy.py").string());
+    city::CitySim sim(cfg);
+    sim.reset();
+    while(sim.step()) {}
+    sim.finish();
+    const auto& m=sim.metrics();
+    CHECK(m.end_reason=="timeout" && m.collisions==0 && m.lateral.policy_refinds==0);
+    CHECK(sim.lateral_now().path_id==7 && sim.lateral_now().offset>4);
+    CHECK(sim.ego().v<.01 && sim.ego().x< -222-5.2);
+    bool protected_stop=false;
+    std::ifstream log(std::filesystem::path(cfg.out_dir)/"episode.jsonl");
+    for(std::string line;std::getline(log,line);) {
+        const auto r=json::parse(line);
+        if(r["direct"]["gate"]=="drives" && r["lat"][1]>4 && r["lead"].is_array() &&
+           r["lead"][0]>0 && r["direct"]["request"].is_number() && r["direct"]["request"]<=-1.25 &&
+           r["acc"][2]>0 && r["ego"][3]>.1) protected_stop=true;
+    }
+    CHECK(protected_stop);
+    std::printf("path %lld, offset %.2f m, x %.2f m, v %.3f m/s, brake %d\n",sim.lateral_now().path_id,
+                sim.lateral_now().offset,sim.ego().x,sim.ego().v,int(protected_stop));
+#else
+    throw std::runtime_error("CityDirectStoppedCar needs Python");
+#endif
+}
+
+// 주행 차로로 채택하기에는 짧은 목적지 경로에서도 정책을 실행하고, 전 후보 탈락 응답으로 정지한다.
+void CityDirectSearchStop() {
+#ifdef ETS2_PYTHON
+    const auto dir=folder("direct_search");
+    auto cfg=trajectory_road(dir,json::array());
+    write(dir/"lane.json",lane_file({{-300,0},{-219,0}},3.75,json::array(),7));
+    cfg.direct_control=true;cfg.driver_taps=false;cfg.sample_every_s=.1;cfg.log_dt=.02;
+    cfg.start_speed_kmh=5.3;cfg.episode_s=7;
+    write(dir/"policy.py",R"(import sys, json
+for line in sys.stdin:
+    stop=json.loads(line)['t']>=2
+    print(json.dumps(dict(branch='v3-hybrid', choice=-1 if stop else 0, lever=0,
+                          controls=dict(dt=.1,steer=[0,0],accel=[-4 if stop else 0]))),flush=True)
+)");
+    cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote((dir/"policy.py").string());
+    city::CitySim sim(cfg);
+    sim.reset();
+    while(sim.step()) {}
+    sim.finish();
+    CHECK(sim.metrics().end_reason=="timeout" && sim.lateral_now().path_id==0);
+    CHECK(sim.metrics().lateral.lcc_search_s>1.5 && sim.ego().v<.01);
+    std::ifstream log(std::filesystem::path(cfg.out_dir)/"episode.jsonl");
+    bool braked=false;
+    for(std::string line;std::getline(log,line);) {
+        const auto r=json::parse(line);
+        if(r["direct"]["gate"]=="drives" && r["direct"]["request"]==-4 && r["acc"][2]>0 && r["ego"][3]>.1) braked=true;
+    }
+    CHECK(braked);
+#else
+    throw std::runtime_error("CityDirectSearchStop needs Python");
+#endif
+}
+
 // A planner-initiated change keeps its target even while the truck is on the starting side.
 void CityTrajKeepsTheTargetLane() {
 #ifndef ETS2_PYTHON
@@ -1762,7 +1836,8 @@ int main(int argc,char** argv) {
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
-        {"CityDirectControl",CityDirectControl},
+        {"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
+        {"CityDirectSearchStop",CityDirectSearchStop},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},

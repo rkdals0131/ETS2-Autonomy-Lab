@@ -143,7 +143,7 @@ foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySign
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
              CityAiKeepsOffNoVehicleRoads CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow CityTrajFollowStandAndStart
-             CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl)
+             CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSearchStop)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 set_property(TEST CityGraphLinks APPEND PROPERTY LABELS "지도에서 차로 연결과 신호 및 통행 제한 해석")
@@ -182,6 +182,8 @@ set_property(TEST CityAiStyleAssertiveIgnoresSweep APPEND PROPERTY LABELS "운�
 set_property(TEST CityAiStyleMixedDistribution APPEND PROPERTY LABELS "차량의 운전 성향은 설정한 비율로 배정하고 관측 데이터에서는 제외" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CitySnapshotBitExact APPEND PROPERTY LABELS "분기 후 본 주행 보존과 정차 감속 및 접촉 판정" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityBranchesDivergeOnAction APPEND PROPERTY LABELS "합류와 양보에 따른 후속 차량 반응" "통합 시험" REQ-ETS-TRAFFIC)
+set_property(TEST CityDirectSearchStop APPEND PROPERTY LABELS "차로 탐색 중 전 후보 탈락 응답으로 정지" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityDirectStoppedCar APPEND PROPERTY LABELS "사용 차로 이탈 후 실제 진행 방향의 정차 차량 제동" "통합 시험" REQ-ETS-FOLLOW)
 set_property(TEST CityTrajKeepsTheTargetLane APPEND PROPERTY LABELS "차로 변경 중 목표 차로 유지" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityTrajAdoptsParallelLane APPEND PROPERTY LABELS "방향지시등 없이 옆 차로로 이동하는 궤적 추종" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityTrajDeclinesRuleLaneChange APPEND PROPERTY LABELS "차로 변경 요청과 직진 궤적이 겹칠 때 직진 유지" "통합 시험" REQ-ETS-TRAJECTORY)
