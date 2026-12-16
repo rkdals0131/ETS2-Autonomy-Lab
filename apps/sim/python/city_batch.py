@@ -180,6 +180,8 @@ def record_run(history, args, run, started, code, failed=False):
                                   'acc_emergencies','driver_taps','seed') if k in m}
     if 'gate_frames' in m.get('policy', {}):
         metrics['gate_frames'] = m['policy']['gate_frames']
+        metrics['age_ms'] = m['policy'].get('age_ms', {})
+        metrics['dropped'] = m['policy'].get('dropped', 0)
         metrics['policy_refinds'] = m['lateral']['policy_refinds']
     error = ''
     if code or failed or not metrics.get('end_reason') or m.get('end_reason','').startswith(('policy_error:', 'provider_error:')):
