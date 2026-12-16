@@ -365,6 +365,35 @@ def footprints(paths, rig):
     return centers, yaw
 
 
+def box_separation(delta, a, b, half, rig):
+    """Signed separation on both rectangles' axes, minimum over attached bodies."""
+    c, s = (a-b).cos().abs(), (a-b).sin().abs()
+    length, width = rig[:, None, None, None, None, :, 4:6].unbind(-1)
+    l, w = half.unbind(-1)
+    ax, ay = local(delta, a).abs().unbind(-1)
+    bx, by = local(delta, b).abs().unbind(-1)
+    sep = torch.maximum(torch.maximum(ax-length-c*l-s*w, ay-width-s*l-c*w),
+                        torch.maximum(bx-l-c*length-s*width, by-w-s*length-c*width))
+    sep = sep.masked_fill(~rig[:, None, None, None, None, :, 9].bool(), 200.).amin(-1)
+    return sep
+
+
+@torch.no_grad()
+def slow_contact(o, paths):
+    """Use all observed boxes, independent of learned relevance and predicted lane changes."""
+    rig = o["rig_bodies"]
+    centers, yaw = footprints(paths, rig)
+    now = o["agents"][:, :, -1]
+    moving_slowly = now[..., 6].bool() & (now[..., 4].abs() <= 2.)
+    t = torch.arange(1, paths.size(2)+1, device=paths.device) * .1
+    xy = now[:, :, None, :2] + now[:, :, None, 7:9]*t[:, None]
+    delta = xy[:, None, :, None, :, None] - centers[:, :, None, None]
+    angle = o["poses"][:, None, 5:37, None, None, None, 2]
+    half = o["agent_attr"][:, None, :, None, None, None, :2]/2
+    sep = box_separation(delta, yaw[:, :, None, None], angle, half, rig)
+    return ((sep.amin((-1, -2)) <= 0) & moving_slowly[:, None]).any(-1)
+
+
 @torch.no_grad()
 def interactions(o, ids, centers, yaw, world, paths):
     """Separating axes of both boxes. Reduce only after testing every body at every time."""
@@ -380,14 +409,7 @@ def interactions(o, ids, centers, yaw, world, paths):
                           initial[:, None, :, None, None])
     a = yaw[:, :, None, None]
     b = heading[..., None]
-    c, s = (a-b).cos().abs(), (a-b).sin().abs()
-    length, width = rig[:, None, None, None, None, :, 4:6].unbind(-1)
-    l, w = half.unbind(-1)
-    ax, ay = local(delta, a).abs().unbind(-1)
-    bx, by = local(delta, b).abs().unbind(-1)
-    sep = torch.maximum(torch.maximum(ax-length-c*l-s*w, ay-width-s*l-c*w),
-                        torch.maximum(bx-l-c*length-s*width, by-w-s*length-c*width))
-    sep = sep.masked_fill(~rig[:, None, None, None, None, :, 9].bool(), 200.).amin(-1)
+    sep = box_separation(delta, a, b, half, rig)
     sep = sep.masked_fill(~active[:, None, :, None, None], 200.)
     # Evaluate whole trajectories per mode. A broad positional sigma alone is not contact.
     keep = (prob >= .05) | (prob == prob.amax(-1, keepdim=True))
@@ -395,7 +417,7 @@ def interactions(o, ids, centers, yaw, world, paths):
     h = paths[:, :, None, None, :, 2]
     x, y = local(other[..., :2]-paths[:, :, None, None, :, :2], h).unbind(-1)
     c, s = (heading-h).cos().abs(), (heading-h).sin().abs()
-    l, w = l.squeeze(-1), w.squeeze(-1)
+    l, w = half.squeeze(-2).unbind(-1)
     gap = x-c*l-s*w-scorer.EGO_FRONT_M
     ahead = (x > 0) & (y.abs() < scorer.EGO_WIDTH_M/2+s*l+c*w) & active[:, None, :, None, None]
     need = scorer.GAP_M + scorer.GAP_S*paths[:, :, None, None, :, 3]
@@ -548,7 +570,7 @@ class Scorer(nn.Module):
         nn.init.zeros_(self.value_head[-1].weight)
         nn.init.zeros_(self.value_head[-1].bias)
 
-    def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=None, terminal=None):
+    def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=None, terminal=None, contact=None):
         x, y, yaw, speed = paths[..., 4::5, :4].unbind(-1)
         sample = torch.stack((x/50, y/50, yaw, speed/20, accel_req[..., 4::5]), -1)
         h = self.cross(self.query(sample.flatten(-2).to(self.query[0].weight.dtype)), *enc)
@@ -584,8 +606,10 @@ class Scorer(nn.Module):
         y = torch.cat((y[..., :6], court[..., None], y[..., 7:]), -1)
         safety = y[..., :4]
         if hybrid:
-            bound = torch.stack((torch.ones_like(edge), drivable, signal, speed_cap), -1)
+            clear = torch.ones_like(edge) if contact is None else (~contact).float()
+            bound = torch.stack((clear, drivable, signal, speed_cap), -1)
             safety = torch.minimum(safety, bound)
+            y = torch.cat((safety, y[..., 4:]), -1)
         # torch.prod's backward synchronizes with the host. Keep the teacher's
         # quality term and multiply the four factors explicitly for CUDA graphs.
         a, b, c, d = safety.unbind(-1)
@@ -640,7 +664,7 @@ class V3(Forecast):
             world = self.world(o, enc, ids, queries, present)
         features = physics(o, paths, controls, ids, world)
         heads, scores = self.scorer(paths, controls[..., 1], enc, features, hybrid, value_weight,
-                                    terminal_features(o, paths))
+                                    terminal_features(o, paths), slow_contact(o, paths) if hybrid else None)
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, controls[..., 1]), -1)
         result = dict(knots=knots, paths=paths, controls=controls, features=features, heads=heads,

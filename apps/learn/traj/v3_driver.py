@@ -8,7 +8,7 @@ import torch
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3_teacher as teacher
 from .integrated import tracking_answer
-from .v3 import K, V3, load_stage12_r0
+from .v3 import K, RIG, V3, load_stage12_r0
 from .v3_road_data import decision_metrics
 from .v3_obs import SHAPES, observe
 
@@ -26,7 +26,7 @@ def measured_edge(scene, w):
     return float(np.maximum(offset-w.st.edge_left[idx], w.st.edge_right[idx]-offset).max(initial=0.))
 
 
-def lane_lever(traj, corridor):
+def lane_lever(traj, corridor, previous=0):
     """Signal the first sustained entry into an adjacent lane in the next five seconds."""
     xy = traj[:50, :2]
     delta = xy[:, None] - corridor[None, :, :2]
@@ -36,6 +36,11 @@ def lane_lever(traj, corridor):
     width = at[:, 5]
     # After drive_speed switches the reference lane the truck is still in the old lane.
     if abs(offset[0]) >= width[0] / 2:
+        # Keep an existing request across the boundary until the new lane
+        # becomes the reference or the truck reaches its centre region.
+        target = at[0, 8 if previous < 0 else 9]
+        if previous*offset[0] < 0 and previous*target < 0 and abs(offset[0]) < abs(target)-width[0]/4:
+            return previous
         return 0
     target = np.where(offset > 0, at[:, 8], at[:, 9])
     inside = (abs(offset) > width / 2) & (abs(offset - target) < width / 4)
@@ -62,6 +67,7 @@ class V3Driver:
         self.history = deque(maxlen=21)
         self.plan = self.previous = None
         self.last = {}
+        self.intent = 0
         self.rng = np.random.default_rng(seed)
         if self.expert:
             self.expert.reset_episode(seed)
@@ -98,7 +104,8 @@ class V3Driver:
             self.result = result
             self.out = torch.cat((result["choice"].float(), result["scores"].flatten(),
                                   result["traj"][..., :4].flatten(), result["selected_controls"].flatten(),
-                                  result["controls"].flatten()))
+                                  result["controls"].flatten(), result["heads"].flatten(),
+                                  result["ids"].masked_fill(~result["active"], -1).float().flatten()))
         self.graph.replay()
         torch.cuda.synchronize()
 
@@ -114,7 +121,11 @@ class V3Driver:
         values = self.out.cpu().numpy()
         if not np.isfinite(values).all():
             raise ArithmeticError("Nonfinite GPU prediction")
-        choice, scores, traj, applied, controls = np.split(values, [1, K+1, K+321, K+481])
+        end = K+481+K*160
+        choice, scores, traj, applied, controls, heads, ids = np.split(
+            values, [1, K+1, K+321, K+481, end, end+9*K])
+        self.heads = heads.reshape(K, 9)
+        self.indices = ids.tolist()
         return int(choice[0]), scores, traj.reshape(80, 4), applied.reshape(80, 2), controls.reshape(K, 80, 2)
 
     @torch.inference_mode()
@@ -131,13 +142,46 @@ class V3Driver:
         if self.history and not 0 < scene["t"] - self.history[-1]["t"] <= 2.:
             self.history.clear()
             self.plan = self.previous = None
-        obs, _ = observe(scene, self.history, self.plan)
+            self.last = {}
+            self.intent = 0
+        obs, keys = observe(scene, self.history, self.plan)
+        observed = time.perf_counter()
         choice, scores, traj, applied, commands = self.infer(obs)
+        inferred = time.perf_counter()
+        all_zero = not scores.any()
+        if all_zero:
+            # No admissible proposal. Hold measured steering and brake, including
+            # at standstill. The tracking path is a constant-curvature stop.
+            choice = -1
+            speed = max(0., float(scene["ego"]["v"]))
+            wheel = float(scene["ego"].get("steer", 0.))
+            brake = 4.
+            t = np.minimum(np.arange(1, 81)*.1, speed/brake)
+            distance = t*(speed-.5*brake*t)
+            yaw = distance*np.tan(wheel)/RIG.wheelbase_m
+            arc = distance*np.sinc(yaw/(2*np.pi))
+            traj = np.stack((arc*np.cos(yaw/2), arc*np.sin(yaw/2), yaw, np.maximum(0., speed-brake*t)), -1)
+            applied[:] = wheel/P.WHEEL_PER_APPLIED, -brake
+            if self.decoder:
+                # Audit the executed stop in the last slot, never proposal zero.
+                commands[-1] = 0., -brake
         answer = tracking_answer(scene, traj)
-        answer["lever"] = lane_lever(traj, obs["corridor"])
+        # Reject single-cycle requests and dropouts. Never carry an indication
+        # across an invalid plan, a direction reversal or a long answer gap.
+        previous = self.last.get("lever", 0)
+        if self.history and scene["t"]-self.history[-1]["t"] > .3:
+            previous = self.intent = 0
+        intent = 0 if all_zero else lane_lever(traj, obs["corridor"], previous)
+        lever = intent if intent == self.intent else previous
+        answer["lever"] = 0 if all_zero or previous*intent < 0 else lever
+        self.intent = intent
         steer = applied[:, 0]
         answer["controls"] = dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=applied[:, 1].tolist())
-        self.last = dict(branch="v3-hybrid" if self.hybrid else "v3-raw", choice=choice, scores=scores.tolist(),
+        terms = [] if all_zero else self.heads[choice].tolist()
+        self.last = dict(observe_ms=(observed-start)*1000, infer_ms=(inferred-observed)*1000,
+                         relevant_ids=[keys[int(i)] for i in self.indices if i >= 0],
+                         choice_terms=dict(safety=terms[:4], quality=terms[4:], all_zero=all_zero),
+                         branch="v3-hybrid" if self.hybrid else "v3-raw", choice=choice, scores=scores.tolist(),
                          lever=answer["lever"], inference_ms=(time.perf_counter()-start)*1000)
         if self.decoder:
             w = teacher.observe(self.decoder, scene)

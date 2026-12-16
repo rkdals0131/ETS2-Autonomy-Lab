@@ -49,6 +49,74 @@ class InteractionTest(unittest.TestCase):
         corridor[:, 9] = 0.
         self.assertEqual(lane_lever(path, corridor), 0)
 
+        path[:, 1] = 2.
+        self.assertEqual(lane_lever(path, corridor, -1), -1)
+        self.assertEqual(lane_lever(path, corridor, 0), 0)
+        path[:, 1] = 3.4
+        self.assertEqual(lane_lever(path, corridor, -1), 0)
+
+    def test_slow_contact(self):
+        """앞차가 1 m/s로 움직이면 같은 속도로 따라갈 수 있고 더 빠르게 접근할 때만 겹친다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from mppi.planner import warm_scenes
+        from traj.v3 import slow_contact
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["ego"].update(trailer=None, size=dict(front_m=4.658, rear_m=2.295, width_m=2.5))
+        scene["objects"] = [[9.8, 0., 0., 1., 4.27, 1.78, 0., 0, 77]]
+        obs, _ = observe(scene)
+        batch = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
+        paths = torch.zeros(1, 2, 80, 6)
+        paths[0, :, :, 0] = torch.arange(1, 81)*.1*torch.tensor([[1.], [2.]])
+        self.assertEqual(slow_contact(batch, paths).tolist(), [[False, True]])
+
+    def test_v3_stopped_vehicle(self):
+        """5단 공회전 중 앞차와 겹치는 후보만 차단하고 빈 경로의 목적지에서도 정지한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from pathlib import Path
+        from mppi.planner import warm_scenes
+        from traj.v3_driver import V3Driver
+        from traj.v3_obs import observe
+        checkpoint = Path(__file__).parent / "runs/v3-stage5/v3/r0_s5/best.pt"
+        if not checkpoint.is_file() or not torch.cuda.is_available():
+            self.skipTest("Stage 5A 모델과 CUDA 필요")
+        driver = V3Driver(checkpoint, hybrid=True)
+        driver.warm()
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=5.3/3.6, trailer=None, size=dict(front_m=4.658, rear_m=2.295, width_m=2.5))
+        beside = [8., -4.6, 0., 0., 12.1, 2.7, 0., 1, 66]
+        for x in (12.77, 9.8, 8.31, 7.30):
+            driver.reset_episode(0)
+            scene["objects"] = [[x, -.2, 0., 0., 4.27, 1.78, 0., 0, 77], beside]
+            answer = driver.solve(scene)
+            gap = x-4.658-4.27/2
+            paths = driver.diagnostics(observe(scene)[0])["paths"][0].cpu().numpy()
+            crosses = (paths[..., 0] > gap) & (abs(paths[..., 1]+.2) < .8)
+            self.assertTrue(crosses.any())
+            self.assertFalse(np.any(crosses.any(1) & (np.array(driver.last["scores"]) > 0)))
+            self.assertLess(max(p[1] for p in answer["traj"]), gap)
+            self.assertLess(answer["controls"]["accel"][0], 0.)
+            self.assertEqual(answer["traj"][-1][-1], 0.)
+            self.assertIn("77", driver.last["relevant_ids"])
+        self.assertTrue(driver.last["choice_terms"]["all_zero"])
+        self.assertEqual(driver.last["choice"], -1)
+        scene["objects"] = [beside]
+        driver.reset_episode(0)
+        self.assertGreater(driver.solve(scene)["controls"]["accel"][0], 0.)
+        self.assertTrue(all(driver.last["scores"]))
+        scene.update(lanes=[], route=[], objects=[], goal={"d_m": 5.6})
+        for v in (5.3/3.6, 0.):
+            driver.reset_episode(0)
+            scene["ego"]["v"] = v
+            answer = driver.solve(scene)
+            self.assertTrue(driver.last["choice_terms"]["all_zero"])
+            self.assertEqual(driver.last["choice"], -1)
+            self.assertEqual(answer["lever"], 0)
+            self.assertLess(max(answer["controls"]["accel"]), 0.)
+            self.assertEqual(answer["traj"][-1][-1], 0.)
+
     def test_v3_game_scene(self):
         """실게임의 빈 연결부와 정지·후진·시간 단절 입력에서도 같은 단독 트랙터 제어열을 반환한다.
         [실게임 장면](../../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)
