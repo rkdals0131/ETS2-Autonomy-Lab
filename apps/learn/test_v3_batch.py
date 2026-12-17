@@ -3,11 +3,12 @@
 검증 수준: 통합 시험
 [배치 추론](traj/v3_batch.py) [기존 관측](traj/v3_obs.py) [단건 추론](traj/v3_driver.py)
 [관측 배열](../sim/src/v3_observation.hpp) [관측 계산](../sim/src/v3_observation.cpp)
-[정책 요청](../sim/src/city/vector_pool.cpp) [래퍼](../sim/python/city_vec.py)
+[정책 요청](../sim/src/city/vector_pool.cpp) [래퍼](../sim/python/city_vec.py) [계획 실행](../sim/python/vec_eval.py)
 """
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
 
@@ -23,6 +24,7 @@ CHECKPOINT = ROOT/"apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
 sys.path.insert(0, str(ROOT/"apps/sim/python"))
 from city_strips import DEFAULT_GAME  # noqa: E402
 from city_vec import CityVec  # noqa: E402
+from vec_eval import groups  # noqa: E402
 
 
 @unittest.skipUnless(torch.cuda.is_available() and CHECKPOINT.is_file(), "CUDA와 Stage 5A 가중치가 필요합니다.")
@@ -41,18 +43,26 @@ class BatchDriver(unittest.TestCase):
                     self.skipTest("개발 장면의 도로 파일이 필요합니다.")
         self.addCleanup(torch.set_num_threads, torch.get_num_threads())
         torch.set_num_threads(1)
-        batch = v3_batch.V3Batch(CHECKPOINT, 16, hybrid=True)
+        # 실제 계획의 궤적 추종과 이전 모델 설정을 CLI의 Stage 5A 직접 제어 옵션으로 바꾼다.
+        args = SimpleNamespace(ets2_parity=True, model=str(CHECKPOINT), mode="hybrid")
+        ((model, hybrid, weight, audit), selected), = groups(args, runs).items()
+        runs = list(selected)
+        batch = v3_batch.V3Batch(model, 16, hybrid, weight, audit)
         ref = v3_driver.V3Driver(CHECKPOINT, hybrid=True)
         ref.warm()
         # 추론은 직렬이다. 가중치와 입출력 버퍼만 공유하고 재시작할 때 이력을 각자 만든다.
         drivers = [copy.copy(ref) for _ in range(batch.size)]
         inputs = v3_batch.views(batch.rows)
         traffic = next(r for r in runs if r["case"] == "city")
-        cases = runs + [traffic]*(batch.size-len(runs))
+        # 칼레 빈 도로 254.7초 부근의 직선. 목표까지 남은 거리의 미세한 차이가
+        # 지도 입력의 FP16 반올림과 그 뒤의 정책 선택을 바꾸던 구간이다.
+        approach = dict(traffic, args=[*traffic["args"], "--no-traffic", "--start",
+                                       "-30886.559,-4279.495,16.2065", "--start-speed", "34.16"])
+        cases = runs + [traffic]*(batch.size-len(runs)-1) + [approach]
         with CityVec(batch.size) as pool:
             for i, run in enumerate(cases):
                 seed = run["seed"] if i < len(runs) else 760100+i
-                pool.configure(i, [*run["args"], "--seed", seed, "--ets2-parity"])
+                pool.configure(i, [*run["args"], "--seed", seed], hybrid=hybrid)
                 drivers[i].reset_episode(seed)
             for _ in range(23):
                 slots = pool.step_until_policy()
@@ -72,6 +82,8 @@ class BatchDriver(unittest.TestCase):
                                          ("ego_hist", 9), ("map_attr", slice(0, 9)), ("map", 9),
                                          ("corridor", [10, 11, 12, 14])):
                         np.testing.assert_array_equal(inputs[key][row][..., channel], driver.views[key][..., channel])
+                    np.testing.assert_array_equal(inputs["map"][row, ..., 10].astype(np.float16),
+                                                  driver.views["map"][..., 10].astype(np.float16))
                     det = pool.details[row]
                     ids = [str(det.ids[k]) for k in actions.ids[row] if k >= 0]
                     self.assertEqual(ids, driver.last["relevant_ids"])

@@ -306,7 +306,10 @@ void tokens(const Json& scene,const Roads& data,Observation& out) {
             for(const auto& [d,v]:data.limits) if(s>=d) row[5]=float(std::max(0.,v));
             for(const auto& [d,k]:data.curves) if(std::abs(s-d)<=2.5) row[6]=std::min(row[6],float(std::sqrt(1.5/k)));
             for(const auto& jct:data.caps) if(s>=jct.start && s<=jct.end) row[7]=float(jct.cap);
-            if(std::isfinite(goal)) row[10]=float(std::clamp((goal-s)/260,0.,1.));
+            // 진행 거리 배열은 경로에 투영하면 double, 직선거리이면 float32다.
+            // 빼기 전에 자료형이 달라지면 FP16 반올림 경계에서 다른 후보를 고를 수 있다.
+            if(std::isfinite(goal)) row[10]=along?float(std::clamp((goal-s)/260,0.,1.)):
+                                               std::clamp((float(goal)-float(s))/260.f,0.f,1.f);
         }
     }
 }
