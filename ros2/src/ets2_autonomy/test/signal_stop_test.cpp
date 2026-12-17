@@ -1,5 +1,6 @@
 /// 검증 수준: 구성요소 시험
 /// @covers ../src/planning/signal_stop.hpp
+/// @covers ../src/planning/signal_stop.cpp
 /// @covers ../src/planning/behavior.hpp
 // Traffic lights in the planner without ROS: the lane event joined to the game's semaphore by key,
 // the stop decision's rules (planning/signal_stop.hpp) and the behavior tree with them
@@ -156,6 +157,34 @@ TEST(SignalStop,AmberHasTheReactionDistanceRedHasNot) {
     d=decide(w);EXPECT_TRUE(d.stop);EXPECT_NEAR(d.reaction_decel_mps2,2.5,1e-9);
     w.lights[0].s=6+9.9;EXPECT_FALSE(decide(w).stop);
     w.lights[0].state=st::red;EXPECT_TRUE(decide(w).stop);                    // 25 / 15.8 = 1.58
+}
+
+/// @brief 녹색에서 황색으로 바뀔 때 적색 전에 선에 도달할 수 없으면 제동 가능 거리를 확인한다.
+/// [구성요소 시험](../../../../docs/learning/56_interactive_policy.md#req-ets-stop)
+TEST(SignalStop,AmberOnsetCannotReachLineBeforeRed) {
+    auto w=world(st::green,0,15.37);
+    w.t=182.7;w.lights[0].s=w.gap_front_m+56;
+    const auto green=decide(w);
+    w.t=182.8;w.lights[0].s=w.gap_front_m+54.4;
+    w.lights[0].state=st::amber_to_red;
+    w.lights[0].time_remaining_s=NAN;  // 실시간 잔여 신호 시간은 필요하지 않다.
+    const auto stop=decide(w,green);
+    EXPECT_TRUE(stop.stop);
+    EXPECT_NEAR(stop.reaction_decel_mps2,2.74,.01);
+    w.t+=.1;w.lights[0].s-=1.5;
+    EXPECT_TRUE(decide(w,stop).stop);
+    // 같은 거리에서 제동 여력이 부족하거나, 황색 동안 통과할 수 있으면 급정지하지 않는다.
+    w.brake_factor=rig_brake_factor(112000);
+    EXPECT_FALSE(decide(w,green).stop);
+    w.brake_factor=rig_brake_factor(20300);
+    w.lights[0].amber_s=4;
+    EXPECT_FALSE(decide(w,green).stop);
+    w.lights[0].amber_s=3;
+    w.t=184.;
+    EXPECT_FALSE(decide(w,green).stop);
+    w.t=182.8;
+    w.lights[0].number++;
+    EXPECT_FALSE(decide(w,green).stop);
 }
 
 // Below 1 m/s there is no reaction distance (the ACC stops within centimetres there), as for the yields:

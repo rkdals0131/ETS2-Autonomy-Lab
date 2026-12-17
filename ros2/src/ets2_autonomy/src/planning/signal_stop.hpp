@@ -8,7 +8,9 @@
 // the reaction distance (reaction_s at v; none below stop_line_precise_mps, control/stop_point.hpp):
 //   red (2), amber to green (4): stop if v^2 / (2 d) <= red_decel_mps2, else go ("red, too close
 //     to stop", "red-amber, too close to stop").
-//   amber to red (1): stop if v^2 / (2 d') <= amber_decel_mps2, else go.
+//   amber to red (1): stop if v^2 / (2 d') <= amber_decel_mps2.
+//   같은 신호가 녹색에서 황색으로 바뀐 순간에는 현 속도로 황색 전체를 써도
+//   정지선에 못 미치면 반응 거리까지 포함해 적색 제동 한계 안에서 정지한다.
 //   green (8): go.
 //   asleep (32), off (0): no stop.
 //   not in the game: a fresh topic (not older than stale_s) without an entry with the key, the stop
@@ -99,6 +101,7 @@ struct SignalStopDecision {
     // The game listed this light (a fresh entry with its key) on this approach: its absence later is
     // an unknown state, not a light the game does not have.
     bool listed=false;
+    double green_at_s=NAN;         // 직전 판단이 신선한 녹색 관측이었을 때만 유효하다.
 };
 
 namespace signal_state {

@@ -46,13 +46,21 @@ SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s,const 
         if(out.distance_m>s.unknown_wait_far_m && after<unknown_wait_decel) return decide(false,"state unknown, not needed yet");
         return after<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
     }
-    const auto amber=[&](const char* can,const char* cannot) {return after<=amber_decel?decide(true,can):decide(false,cannot);};
     const auto red_rule=[&](const char* stop,const char* cannot) {return out.decel_mps2<=red_decel?decide(true,stop):decide(false,cannot);};
     switch(light.state) {
     case red: return red_rule("red","red, too close to stop");
     case amber_to_green: return red_rule("red-amber","red-amber, too close to stop");
-    case amber_to_red: return amber("amber, can stop","amber, too close to stop");
-    case green: return decide(false,"green");
+    case amber_to_red: {
+        if(after<=amber_decel) return decide(true,"amber, can stop");
+        // 황색이 막 시작돼도 현 속도로 선에 닿지 못하면 적색을 본 뒤에는 늦을 수 있다.
+        // 잔여 시간에 의존하지 않고, 반응 거리와 차량별 제동 한계는 그대로 적용한다.
+        const double elapsed=w.t-previous.green_at_s;
+        if(same && elapsed>0 && elapsed<=s.stale_s && light.amber_s>0 &&
+           out.distance_m>v*light.amber_s && after<=red_decel)
+            return decide(true,"황색 동안 정지선에 도달할 수 없음");
+        return decide(false,"amber, too close to stop");
+    }
+    case green: out.green_at_s=w.t;return decide(false,"green");
     case asleep: return decide(false,"asleep");
     case off: return decide(false,"off");
     default: return after<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
