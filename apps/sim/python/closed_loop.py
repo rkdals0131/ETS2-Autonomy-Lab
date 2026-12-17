@@ -50,7 +50,7 @@ from catalog.development import development, new_observation  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
-WORKERS = ("mppi", "tracking", "learned", "refined", "rescored", "v2", "v3-teacher", "v3")
+WORKERS = ("mppi", "v3-teacher", "v3")
 DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
@@ -100,8 +100,6 @@ def policy_command(r, out, python):
     script = ROOT / "apps/sim/python/traj_policy.py"
     head = f'"{python}" -E "{script}"'
     p = r["policy"]
-    if p == "branch":
-        return f'"{python}" -E "{ROOT / "apps/learn/traj/branches.py"}" play "{r["prefix"]}" "{r["branch"]}"'
     dump = f' --dump "{(out / r["name"] / "policy_scenes.jsonl.gz").resolve()}"' if r.get("dump") else ""
     if p == "replay":
         return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
@@ -113,7 +111,7 @@ def policy_command(r, out, python):
         return f"{head} rule_stop --ignore-lights{dump}"
     if p in WORKERS:
         option = " --v3-teacher" if p == "v3-teacher" else ""
-        if p in ("learned", "refined", "rescored", "v2", "v3"):
+        if p == "v3":
             if not r.get("model"):
                 raise ValueError(f"{p} requires a checkpoint")
             option = f' --{p} "{r["model"]}"'

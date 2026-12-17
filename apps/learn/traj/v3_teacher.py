@@ -6,8 +6,31 @@ import torch
 
 from mppi import planner as P, road
 from . import road_teacher, scorer
-from .scene import tracking_answer
-from .v2_data import CoupledDecoder, GRID
+from .scene import Grid, tracking_answer
+
+GRID = Grid(route_chunks=16, obj_route=True, past=2.)
+
+
+class CoupledDecoder:
+    """교사와 수집기가 같은 RoadMppi 차량으로 후보 제어열을 전개한다."""
+    def __init__(self):
+        self.cfg = P.Config()
+        self.road = P.RoadMppi(self.cfg, graph=False)
+        self.t = np.arange(self.cfg.horizon) * self.cfg.dt
+
+    def states(self, scene, u):
+        ego = scene["ego"]
+        trailer = ego.get("trailer") or {}
+        start = [0., 0., 0., float(ego.get("hitch", 0.))]
+        if trailer.get("second"):
+            start.append(float(trailer["second"]["hitch"]))
+        init = [float(ego.get(k, 0.)) for k in ("steer", "v", "a")]
+        return P.rollout(self.cfg, self.road.m, torch.tensor(start), torch.tensor(init),
+                         torch.as_tensor(u, dtype=torch.float32), bool(trailer))
+
+    @staticmethod
+    def paths(poses, speeds):
+        return torch.cat((poses[..., :3], speeds[..., None]), -1).numpy()
 
 
 def total_score(safety, quality, value=0., value_weight=0.):
@@ -28,11 +51,7 @@ def speed_profile(scene, pf, stations, line, cfg):
     """Strict posted limits, including zone exits, and approach speeds at metre stations."""
     s = pf.s
     ego = scene["ego"]
-    rows = sorted((d - road.LIMIT_SDK_LEAD_M, limit) for d, limit, *_ in scene.get("speed_limits", []))
-    posted = np.array([ego.get("speed_limit", -1.)] + [v for _, v in rows])
-    posted = posted[np.searchsorted([d for d, _ in rows], s, side="right")]
-    cap = np.minimum(ego["set_speed"], np.where(posted > 0, posted, np.inf))
-    cap = np.minimum(cap, stations.v_ref)
+    cap = np.minimum(road_teacher.limits(scene, s), stations.v_ref)
     for d, k in scene.get("curves", []):
         if 0 <= d <= s[-1] and k > 0:
             i = int(round((d - s[0]) / road.STATION_M))

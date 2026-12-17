@@ -226,8 +226,7 @@ class Mppi:
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
     def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
-                 learned=None, refined=None, rescored=None, v2=None, empty_road_filter=False, carry_plan=False,
-                 transition_cost=False, v3_teacher=False, collect_rig=None, v3=None, v3_hybrid=False, v3_audit=False,
+                 v3_teacher=False, collect_rig=None, v3=None, v3_hybrid=False, v3_audit=False,
                  v3_value_weight=None):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
@@ -240,31 +239,21 @@ class Mppi:
         cfg = P.Config(samples=samples)
         for key, value in (overrides or {}).items():
             setattr(cfg, key, type(getattr(cfg, key))(value))
-        learned = learned or rescored
         if v3:
             if device != "cuda":
                 raise RuntimeError("V3Driver requires CUDA")
             from traj.v3_driver import V3Driver
             expert = P.RoadMppi(cfg, device=device, seed=seed) if collect_rig else None
-            driver = V3Driver(v3, v3_hybrid, v3_audit, expert, value_weight=v3_value_weight)
-            driver.reset_episode(seed)
-            learned = v3
-        elif v2:
-            from traj.v2 import Driver
-            driver = Driver(v2, empty_road_filter=empty_road_filter, carry_plan=carry_plan, explicit_cost=transition_cost)
-            learned = v2
-        elif learned or refined:
-            from traj.integrated import Driver
-            driver = Driver(learned or refined, rescore=bool(rescored), device=device)
-        self.planner = driver if learned else P.RoadMppi(cfg, device=device, seed=seed)
+            self.planner = V3Driver(v3, v3_hybrid, v3_audit, expert, value_weight=v3_value_weight)
+            self.planner.reset_episode(seed)
+        else:
+            self.planner = P.RoadMppi(cfg, device=device, seed=seed)
         self.collect_rig = collect_rig
         if v3_teacher:
             from traj.v3_teacher import Teacher
             self.planner = Teacher(self.planner, seed)
         if collect_rig:
             self.start_writer(log)
-        if learned and not rescored and not v3:
-            device = "cpu"
         self.device = device
         self.ms = []
         self.open_log(log)
@@ -274,8 +263,6 @@ class Mppi:
             from mppi.preview import Preview
             self.preview = Preview(sample_pipe, sample_log)
         self.warm_s = self.planner.warm()
-        if refined:
-            self.planner.providers.append(driver)
         TIMES["mppi_warm"] += self.warm_s
         if __name__ == "__main__" and device == "cuda":
             # Only in this dedicated worker. Scanning the long-lived Torch/compiler
@@ -422,16 +409,6 @@ def main(argv=None):
     mp.add_argument("--v3-value-weight", type=float)
     mp.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
     mp.add_argument("--collect-rig", choices=("solo", "single", "double", "traffic", "traffic-solo", "traffic-single", "traffic-double"), help="write offline v3 supervision next to --log")
-    policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
-    policy.add_argument("--v2", type=Path, help="candidate queries with plan-conditioned traffic response")
-    mp.add_argument("--empty-road-filter", action="store_true",
-                    help="compare v2 rankings with road constraints in simulations without traffic")
-    mp.add_argument("--carry-plan", action="store_true",
-                    help="re-evaluate the time-shifted previous v2 proposal with empty-road constraints")
-    mp.add_argument("--transition-cost", action="store_true",
-                    help="subtract the temporal training penalty from frozen v2 scores on empty roads")
-    policy.add_argument("--rescored", type=Path, help="rank learned proposals by physical costs, no sampling")
-    policy.add_argument("--refined", type=Path, help="add the selected learned trajectory to MPPI seeds")
     mp.add_argument("--device", default="cuda")
     mp.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     mp.add_argument("--sample-pipe", help=argparse.SUPPRESS)
@@ -449,8 +426,6 @@ def main(argv=None):
     if args.cmd == "mppi" and args.collect_rig and (not (args.v3_teacher or args.v3) or args.v3_hybrid
                                                   or not (args.log or args.serve)):
         p.error("--collect-rig requires --v3-teacher or RAW --v3 and --log or --serve")
-    if args.cmd == "mppi" and (args.empty_road_filter or args.carry_plan or args.transition_cost) and not args.v2:
-        p.error("--empty-road-filter, --carry-plan and --transition-cost require --v2")
     if getattr(args, "view", None):
         if not args.v3 or not args.log:
             p.error("--view requires --v3 and --log")
@@ -471,8 +446,7 @@ def make_policy(args):
     if args.cmd == "mppi":
         overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
         return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
-                    args.learned, args.refined, args.rescored, args.v2, args.empty_road_filter, args.carry_plan,
-                    args.transition_cost, args.v3_teacher, args.collect_rig, args.v3, args.v3_hybrid, args.v3_audit,
+                    args.v3_teacher, args.collect_rig, args.v3, args.v3_hybrid, args.v3_audit,
                     args.v3_value_weight)
     if args.cmd == "replay":
         return Replay(args.teacher)

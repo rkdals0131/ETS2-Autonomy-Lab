@@ -934,58 +934,6 @@ class InteractionTest(unittest.TestCase):
         empty, count = loss_terms(p, logits, target, valid & False)
         self.assertEqual((empty.item(), count.item()), (0, 0))
 
-    def test_same_physical_interval_for_previous_and_new_plan(self):
-        """이전 계획과 새 계획을 같은 물리 시간 구간에서 비교"""
-        from traj.v2_data import plan_history
-        from traj.v2 import transition_cost
-        from traj import scene as S
-
-        old = (2., [[0., 0., 0., 0., 8.], [.1, 0., 0., 0., 9.], [.6, 0., 0., 0., 10.]])
-        scene = dict(t=2.1, ego=dict(v=8.5))
-        prior = plan_history(old, scene)
-        np.testing.assert_allclose(prior, [-.5, 2., .1])
-        d = dict(ego=torch.tensor([[8.5/S.SPEED, 2./S.ACC]]), previous_plan=torch.tensor(prior)[None])
-        paths = torch.zeros(1, 2, 1, 4)
-        paths[0, :, 0, 3] = torch.tensor([9.5, 8.5])
-        cost = transition_cost(d, paths)
-        self.assertAlmostEqual(float(cost[0, 0]), 0.)
-        self.assertGreater(float(cost[0, 1]), 0.)
-        d["previous_plan"] = torch.tensor(plan_history(None, scene))[None]
-        self.assertTrue((transition_cost(d, paths) == 0).all())
-
-    def test_over_limit_progress_cannot_win_a_road_target(self):
-        """제한속도 초과로 얻은 진행량이 경로 선택을 지배하지 않음"""
-        from traj.v2_data import CoupledDecoder
-        from traj import road_teacher
-        from traj.train_integrated import targets
-        from traj.v2 import Policy
-
-        scene = dict(ego=dict(v=15., speed_limit=15., set_speed=25., a=0., steer=0.),
-                     route=[[-30., 0.], [250., 0.]])
-        scene["lanes"] = [dict(pts=scene["route"], width_m=3.6)]
-        actions = np.zeros((2, 8, 2))
-        actions[1, :, 1] = 1.
-        decoder = CoupledDecoder()
-        paths, checks = road_teacher.inspect_plans(decoder, scene, actions)
-        outcome = np.zeros((2, 8))
-        outcome[:, 0] = paths[:, -1, 0]
-        self.assertGreater(outcome[1, 0], outcome[0, 0])
-        allowed = road_teacher.eligible(checks, *outcome[:, 1:3].T)
-        self.assertEqual(allowed.tolist(), [True, False])
-        net = Policy(modes=2)
-        net.anchors.copy_(torch.tensor(actions))
-        batch = dict(action=torch.tensor(actions[None]), eligible=torch.tensor(allowed[None]),
-                     outcome=torch.tensor(outcome[None]))
-        targets(net, batch)
-        self.assertEqual(batch["valid"].tolist(), [[True, False]])
-        self.assertEqual(batch["score"].softmax(1).tolist(), [[1., 0.]])
-
-        scene["ego"]["v"] = 18.
-        actions[0, :, 1] = -1.5
-        _, checks = road_teacher.inspect_plans(decoder, scene, actions)
-        self.assertGreater(checks["over_m"][0], 0)
-        self.assertEqual(road_teacher.eligible(checks, *outcome[:, 1:3].T).tolist(), [True, False])
-
     def test_route_limit_events_can_lower_and_raise_the_cap(self):
         """제한속도 이벤트에 따라 속도 상한 증감"""
         from traj.road_teacher import limits
@@ -1086,25 +1034,6 @@ class InteractionTest(unittest.TestCase):
         offset = np.array([[0., 0.], [0., -3.5]])
         keep, exit_right = teacher.route_progress(world, progress, offset)
         self.assertGreater(exit_right, keep)
-
-    def test_v2_preserves_tail_pose_and_future_plan_cannot_change_earlier_reaction(self):
-        """트레일러 자세 유지와 미래 계획 변경의 과거 반응 영향 차단"""
-        from traj.v2_data import GRID, INPUTS, observations
-        from traj.v2 import Policy
-        second = dict(c_m=1., l2_m=6., front_m=1., rear_m=9., half_width_m=1.2, hitch=-math.pi/2)
-        first = dict(c_m=1., l2_m=8., front_m=1., rear_m=9., half_width_m=1.2, length_m=10., second=second)
-        scene = dict(v=2, t=1., pose=[0., 0., 0.], route=[[-10., 0.], [200., 0.]],
-                     ego=dict(v=5., trailer=first, hitch=math.pi/2),
-                     objects=[[-20., 0., 0., 6., 4., 2., 0., 0, 1]])
-        obs = observations(scene, [])
-        np.testing.assert_allclose(obs["bodies"][2, :3], [-.5, .9, 0.], atol=1e-6)
-        model = Policy().eval()
-        inputs = {k: torch.as_tensor(obs[k])[None] for k in INPUTS}
-        paths = torch.zeros(1, 2, GRID.steps, 4)
-        paths[:, 1, 4:, 0] = 12.
-        with torch.no_grad():
-            _, _, _, shift = model.traffic(model.encode(inputs), inputs, paths)
-        torch.testing.assert_close(shift[0, 0, :4], shift[0, 1, :4])
 
     def test_follower_cannot_react_to_a_later_change_of_plan(self):
         """뒤차가 미래의 자차 계획 변경에 미리 반응하지 않음"""
