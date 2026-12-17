@@ -26,7 +26,8 @@ public:
     // camera_enabled / lidar_enabled as the demand last applied them.
     json sensors_enabled() const;
     // Sender-stamp age of forwarded commands (p50/p95/p99/max ms) and drops.
-    json diagnostics();
+    // Only the ROS diagnostic publisher drains per-command events.
+    json diagnostics(bool drain_trace=true);
     // Count and newest records of publishes that took 50 ms or more.
     json publish_stats();
 private:

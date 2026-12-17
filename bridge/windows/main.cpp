@@ -244,7 +244,7 @@ int main(int argc,char** argv) {
                     {"last_reason",[&]{std::lock_guard lock(overlay_mutex);return overlay_reason;}()}}},
                 {"encoded_bundles",encoded.load()},{"encoded_bytes",encoded_bytes.load()},
                 {"camera_hz",camera_hz},{"lidar_hz",lidar_hz},{"preview_hz",preview_hz},{"preview_still_hz",preview_still_hz},
-                {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
+                {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"drive_commands",ros.diagnostics(false)},{"slow_publishes",ros.publish_stats()},
                 {"copy_elapsed",copy_time.snapshot()},{"encode_wait",encode_wait.snapshot()},{"encode_elapsed",encode_time.snapshot()},
                 {"send_wait",send_wait.snapshot()},{"send_elapsed",send_time.snapshot()}}.dump()<<std::endl;report=ticks();}
             std::this_thread::sleep_for(20ms);

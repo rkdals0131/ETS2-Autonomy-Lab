@@ -64,6 +64,16 @@ struct RosEndpoint::Impl {
     std::atomic<bool> capture{true};
     std::atomic<bool> camera_enabled{true},lidar_enabled{true};
     std::chrono::nanoseconds max_age{};
+    // Per-second diagnostics. The forwarding thread can be blocked inside the IPC call.
+    struct Event {uint64_t epoch,seq,sent,at;const char* stage;};
+    std::mutex trace_mutex;
+    std::deque<Event> trace;
+    void mark(uint64_t epoch,uint64_t seq,uint64_t sent,const char* stage) {
+        const auto at=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch());
+        std::lock_guard lock(trace_mutex);
+        if(trace.size()>=512) trace.pop_front();
+        trace.push_back({epoch,seq,sent,static_cast<uint64_t>(at.count()),stage});
+    }
     // Newest validated command; older ones are superseded, like the old TCP slot.
     std::mutex drive_mutex;std::condition_variable drive_ready;
     // Sender stamp and receipt (steady ns): the forward thread ages the command again and
@@ -129,18 +139,21 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
         });
     m.drive_commands=m.node->create_subscription<ets2_msgs::msg::DriveCommand>("/ets2/drive/command",rclcpp::QoS(1).best_effort(),
         [&m](const ets2_msgs::msg::DriveCommand::SharedPtr command) {
+            const auto mark=[&](const char* stage){m.mark(command->epoch,command->sequence,command->sent_steady_ns,stage);};
+            mark("received");
             if(!valid_owner(command->owner) || !std::isfinite(command->steering) || !std::isfinite(command->throttle) || !std::isfinite(command->brake) ||
                std::abs(command->steering)>1 || command->throttle<0 || command->throttle>1 || command->brake<0 || command->brake>1 || command->axes>7 ||
-               ((command->axes&4) && (!(command->axes&2) || command->retarder_step<0 || command->retarder_step>5))) {++m.rejected;return;}
+               ((command->axes&4) && (!(command->axes&2) || command->retarder_step<0 || command->retarder_step>5))) {mark("invalid");++m.rejected;return;}
             const auto received=std::chrono::steady_clock::now().time_since_epoch();
             const auto age=received-std::chrono::nanoseconds(command->sent_steady_ns);
             if(!command->sent_steady_ns || age<0ns || age>m.max_age) {
-                ++m.stale;
+                mark("stale_rx");++m.stale;
                 RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Dropped stale drive command: age %.1f ms",age.count()*1e-6);
                 return;
             }
             {
                 std::lock_guard lock(m.drive_mutex);
+                if(m.drive_request) m.mark(m.drive_request->at("epoch"),m.drive_request->at("sequence"),m.drive_sent_ns,"superseded");
                 m.drive_request=json{{"cmd","drive"},{"action","command"},{"drive_owner",command->owner},{"epoch",command->epoch},
                     {"sequence",command->sequence},{"steering",command->steering},{"throttle",command->throttle},{"brake",command->brake},
                     {"axes",command->axes?command->axes:3}};
@@ -274,16 +287,21 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
             const auto now=std::chrono::steady_clock::now().time_since_epoch();
             const auto age=now-std::chrono::nanoseconds(sent);
             const auto waited=std::chrono::ceil<std::chrono::milliseconds>(now-std::chrono::nanoseconds(received)).count();
+            const uint64_t cmd_epoch=request.at("epoch"),seq=request.at("sequence");
             if(age>m.max_age || waited>=200) {
+                m.mark(cmd_epoch,seq,sent,"stale_queue");
                 ++m.stale;
                 RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Dropped drive command that aged before forwarding: age %.1f ms",age.count()*1e-6);
             } else {
                 request["deadline_ms"]=ticks()+200-static_cast<uint64_t>(std::max<int64_t>(0,waited));
                 try {
-                    if(m.control(std::move(request)).value("accepted",false)) {m.command_age.add(sent/1000);++m.forwarded;}
+                    m.mark(cmd_epoch,seq,sent,"ipc_send");
+                    const bool accepted=m.control(std::move(request)).value("accepted",false);
+                    m.mark(cmd_epoch,seq,sent,accepted?"accepted":"rejected");
+                    if(accepted) {m.command_age.add(sent/1000);++m.forwarded;}
                     else ++m.rejected;
                 } catch(const std::exception& e) {
-                    ++m.rejected;
+                    m.mark(cmd_epoch,seq,sent,"ipc_error");++m.rejected;
                     RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Drive command failed: %s",e.what());
                 }
             }
@@ -377,7 +395,7 @@ std::shared_ptr<const Demand> RosEndpoint::demand() const {return impl_->demand.
 bool RosEndpoint::capture_wanted() const {return impl_->capture.load();}
 bool RosEndpoint::overlay_wanted() const {return impl_->overlay.load();}
 json RosEndpoint::sensors_enabled() const {return {{"camera",impl_->camera_enabled.load()},{"lidar",impl_->lidar_enabled.load()}};}
-json RosEndpoint::diagnostics() {
+json RosEndpoint::diagnostics(bool drain_trace) {
     // Game control presses: totals, and per control only those with any press.
     uint64_t sent=0,refused=0;json by_control=json::object();
     for(size_t i=0;i<kControls;++i) {
@@ -385,7 +403,11 @@ json RosEndpoint::diagnostics() {
         sent+=s;refused+=r;
         if(s || r) by_control[control_fields[i].control]={{"pressed",s},{"rejected",r}};
     }
-    return {{"command_age",impl_->command_age.snapshot()},{"forwarded_commands",impl_->forwarded.load()},
+    std::deque<Impl::Event> events;
+    if(drain_trace) {std::lock_guard lock(impl_->trace_mutex);events.swap(impl_->trace);}
+    json commands=json::array();
+    for(const auto& e:events) commands.push_back(json::array({e.epoch,e.seq,e.sent,e.at,e.stage}));
+    return {{"trace_epoch_seq_sent_ns_at_ns_stage",std::move(commands)},{"command_age",impl_->command_age.snapshot()},{"forwarded_commands",impl_->forwarded.load()},
         {"stale_commands",impl_->stale.load()},{"rejected_commands",impl_->rejected.load()},
         {"signal_presses",impl_->signals.load()},{"rejected_signal_presses",impl_->signals_rejected.load()},
         {"activate_presses",impl_->activations.load()},{"rejected_activate_presses",impl_->activations_rejected.load()},

@@ -60,7 +60,9 @@ apps/learn/.venv-cuda/Scripts/python.exe apps/sim/python/bag_parity.py --screen
 - `summary.json`의 연결률은 차로 폭 안 거리 대비 지도 검사에 통과한 구간 거리다. `--pre-546c216 녹화폴더명`은 해당 구버전 녹화에만 당시 차로 채택 규칙을 쓴다.
 - 새 V3 녹화는 `bridge/recordings/logs/mppi`의 gzip 로그와 원본 체크포인트를 함께 보관한다. 응답별 입력을 복원해 `local.policy_replay`에 선택 일치율을 남긴다.
 - `--check-high-speed`는 8초 고속 속도와 관절각 RMSE가 각각 0.694 m/s, 0.0044 rad 이내인지 검사한다. 비교할 때 녹화 구성을 고정한다.
-  워크벤치 시뮬레이션에서 `plant.b3`를 열면 속도대·지평별 최대 오차 시점에 표시가 있다.
+- 실주행 로그의 `wall_infer_ms`는 전송과 대기를 포함한다. `cuda_ms`는 그래프 실행 구간이며 `upload_ms`, `download_ms`는 별도다. `vram_alloc_mb`와 `vram_reserved_mb`는 PyTorch 할당기의 MiB 값이다. Windows 공유 메모리 사용량은 별도로 확인한다.
+- 명령 만료 시 `/diagnostics`의 `drive_commands.trace_epoch_seq_sent_ns_at_ns_stage`에서 에포크, 명령 번호, 발행·사건 시각(steady ns), 처리 단계를 읽는다. 최근 최대 512개 사건을 발행 주기마다 비운다. 수신 전 유실과 진단 자체의 누락은 구분할 수 없다.
+- 워크벤치 시뮬레이션에서 `plant.b3`를 열면 속도대·지평별 최대 오차 시점에 표시가 있다.
 
 ## 주행 기록 재생
 

@@ -8,6 +8,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <ets2_msgs/msg/drive_command.hpp>
+#include <set>
 #include <ets2_msgs/srv/drive_control.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
@@ -142,7 +143,20 @@ TEST(RosEndpoint,PublishesDemandsAndForwardsDrive) {
     spin_until(node,[]{return false;},200ms);
     EXPECT_EQ(activations(),4);EXPECT_EQ(presses(-1),3);
     command.epoch=7;
+    const auto console=endpoint.diagnostics(false);
+    EXPECT_TRUE(console.at("trace_epoch_seq_sent_ns_at_ns_stage").empty());
     const auto diagnostics=endpoint.diagnostics();
+    // A received sequence can be distinguished from an IPC-accepted command.
+    std::set<uint64_t> received_seq;bool accepted=false;
+    for(const auto& e:diagnostics.at("trace_epoch_seq_sent_ns_at_ns_stage")) {
+        if(e.at(4)=="received") received_seq.insert(e.at(1).get<uint64_t>());
+        if(e.at(4)=="accepted") {
+            EXPECT_TRUE(received_seq.contains(e.at(1).get<uint64_t>()));
+            EXPECT_GE(e.at(3).get<uint64_t>(),e.at(2).get<uint64_t>());
+            accepted=true;
+        }
+    }
+    EXPECT_TRUE(accepted);
     EXPECT_GE(diagnostics.at("stale_commands").get<uint64_t>(),1u);
     EXPECT_GE(diagnostics.at("forwarded_commands").get<uint64_t>(),1u);
     EXPECT_LT(diagnostics.at("command_age").at("max_ms").get<double>(),50.0);
