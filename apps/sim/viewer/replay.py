@@ -6,8 +6,8 @@ import math
 from pathlib import Path
 import zlib
 
-EVENTS = ('충돌', '적색 위반', '긴급 제동', '경계 5cm', '전부 탈락', '차로 요청', '저크')
-COLORS = ('#ce164c', '#f54524', '#d97100', '#9b46c5', '#253453', '#00887e', '#306cdb')
+EVENTS = ('충돌', '적색 위반', '긴급 제동', '경계 5cm', '전부 탈락', '차로 요청', '저크', '차량 응답 차이')
+COLORS = ('#ce164c', '#f54524', '#d97100', '#9b46c5', '#253453', '#00887e', '#306cdb', '#934223')
 
 
 def annotate(frame, previous):
@@ -21,6 +21,7 @@ def annotate(frame, previous):
             frame.get('zero') or frame.get('choice') == -1,
             frame.get('lever'),
             abs(frame.get('jerk', 0)) > 2.5,
+            bool(frame.get('plant_error')),
         )
     )
     frame['flags'] = flags

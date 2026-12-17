@@ -22,7 +22,9 @@ struct Frame {
         gas=r.at("gas");brake=r.at("pedal");ret=r.at("retarder");grade=r.at("grade");
         trailer=r.at("trailer");lowered=r.at("lowered");
         const auto& job=r.at("job");
-        mass=acc_mass_prior(trailer?0.:INFINITY,AccCargo{job.at("active"),job.at("loaded"),job.at("kg"),job.at("unit")}).kg;
+        std::optional<AccCargo> cargo;
+        if(!job.empty()) cargo=AccCargo{job.at("active"),job.at("loaded"),job.at("kg"),job.at("unit")};
+        mass=acc_mass_prior(trailer?0.:INFINITY,cargo).kg;
         const auto& c=r.at("u");
         steer=c.at("steer");u={c.at("throttle"),c.at("brake"),c.at("ret"),c.at("motor")};
         reverse=c.at("reverse").get<int>()>c.at("up").get<int>();
@@ -62,7 +64,8 @@ struct Rollout {
 } // namespace
 
 int main(int argc,char** argv) try {
-    if(argc!=3) throw std::runtime_error("plant_replay frames.jsonl plant.csv");
+    if(argc!=3 && argc!=4) throw std::runtime_error("plant_replay frames.jsonl plant.csv [seconds]");
+    const double horizon=argc==4?std::stod(argv[3]):3.;
     std::ifstream input(argv[1]);
     if(!input) throw std::runtime_error("상태 파일을 열 수 없습니다");
     std::ofstream output(argv[2]);
@@ -91,7 +94,7 @@ int main(int argc,char** argv) try {
         // 수신은 이미 sequence로 정렬됐다. 적용까지 한 물리 프레임만 늦춘다.
         for(auto* state:{&step,&roll}) state->advance(*delivered,*prev,dt,output);
         output<<','<<(delivered->reverse?-1:1)*roll.power.acceleration.value()<<'\n';
-        if(elapsed>=3.-1./120) roll.reset(f);
+        if(elapsed>=horizon-1./120) roll.reset(f);
         delivered=prev;prev=f;
     }
     output.close();

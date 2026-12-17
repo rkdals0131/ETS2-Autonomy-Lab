@@ -48,6 +48,26 @@ def sampling_clock(turns, debug):
     return capture, epoch_start
 
 
+def command_indices(seq, assists, debug):
+    times = np.array([c[0] for c in seq])
+    when = np.array([t for t, _, _ in assists])
+    pos = np.searchsorted(times, when).clip(1, len(times)-1)
+    pos -= (abs(times[pos]-when) > abs(times[pos-1]-when)).astype(int)
+    # If receipt times collapse two cycles onto one command, only fill
+    # the unique monotone assignment between two SDK-confirmed endpoints.
+    if np.any(np.diff(pos) <= 0):
+        anchors = [i for i, (_, ns, _) in enumerate(assists)
+                   if debug.get(seq[pos[i]][1]["seq"], {}).get("stamp_ns") == ns]
+        for i, j in zip(anchors, anchors[1:]):
+            left, right = seq[pos[i]][1], seq[pos[j]][1]
+            if (left["epoch"] == right["epoch"] and
+                    right["seq"] - left["seq"] == pos[j] - pos[i] == j - i):
+                pos[i+1:j] = np.arange(pos[i]+1, pos[j])
+    if np.any(np.diff(pos) <= 0):
+        raise ValueError("주행 명령과 assist의 순서가 맞지 않습니다")
+    return pos
+
+
 def observations(bag, frames, commands, out, messages, stamp):
     """두 주행 기록의 자동 주행 주기를 drive/assist의 SDK 시각에 연결한다."""
     updates, answers, assists, debug = [], [], [], {}
@@ -75,14 +95,11 @@ def observations(bag, frames, commands, out, messages, stamp):
         else:
             updates.append((t, topic.split("/")[-1], m.data if math.isfinite(m.data) else None))
 
+    if not debug:
+        raise ValueError("drive/debug에 mppi 제어권 정보가 없습니다")
     # assist는 command 직후 같은 주기에 발행된다. 그 시각만 짝짓기에 쓰며 출력값은 비교용 파일에만 쓴다.
     seq = sorted(commands.values(), key=lambda c: c[0])
-    times = np.array([c[0] for c in seq])
-    when = np.array([t for t, _, _ in assists])
-    pos = np.searchsorted(times, when).clip(1, len(times)-1)
-    pos -= (abs(times[pos]-when) > abs(times[pos-1]-when)).astype(int)
-    if len(np.unique(pos)) != len(pos):
-        raise ValueError("한 명령에 assist가 여러 개 연결됐습니다")
+    pos = command_indices(seq, assists, debug)
     turns = [(seq[p][0], seq[p][1], ns, a) for p, (_, ns, a) in zip(pos, assists)]
     ready = [r["answer_ns"] for r in answers]
     scenes = [r["stamp_ns"] for r in answers]
@@ -237,9 +254,11 @@ def drive(inputs, out, exe, mode):
         with tempfile.TemporaryDirectory(dir=out) as scratch:
             subprocess.run([exe, source, scratch+"/map", output, mode], check=True)
         results[source.name] = score(source, output)
-        normal = results[source.name]["normal"]
+        normal = results[source.name].get("normal")
+        if not normal:
+            continue
         print(source.name, "정상 구간", normal["n"], "게이트 일치(%)", normal["why_pct"],
-              "정책 조향 MAE", normal["target"]["mae"], "가속 요청 MAE", normal["request"]["mae"], flush=True)
+              "정책 조향 MAE", normal["target"].get("mae"), "가속 요청 MAE", normal["request"].get("mae"), flush=True)
     (out/"comparison.json").write_text(json.dumps(dict(clock=mode, runs=results), indent=2, allow_nan=False),
                                         encoding="utf8")
     return results

@@ -9,19 +9,29 @@ import subprocess
 import numpy as np
 
 
-def messages(bag, topics):
+def messages(bag, topics, *, period=None):
     from mcap.reader import make_reader
     from mcap_ros2.decoder import DecoderFactory
     names = ["/ets2/" + topic for topic in topics.split()]
     files = sorted(bag.glob("*.mcap")) if bag.is_dir() else [bag]
     start = None
+    last = {}
     for file in files:
         with file.open("rb") as f:
-            reader = make_reader(f, decoder_factories=[DecoderFactory()])
+            reader = make_reader(f)
             if start is None:
                 start = reader.get_summary().statistics.message_start_time
-            for _, channel, message, m in reader.iter_decoded_messages(topics=names):
-                yield (message.log_time-start)*1e-9, channel.topic[6:], m
+            factory = DecoderFactory()
+            decoders = {}
+            for schema, channel, message in reader.iter_messages(topics=names):
+                k = channel.topic[6:]
+                t = (message.log_time-start)*1e-9
+                if period and t-last.get(k, -math.inf) < period.get(k, 0):
+                    continue
+                last[k] = t
+                if channel.id not in decoders:
+                    decoders[channel.id] = factory.decoder_for(channel.message_encoding, schema)
+                yield t, k, decoders[channel.id](message.data)
 
 
 def stamp(m):
@@ -36,7 +46,7 @@ def yaw(q):
 def command(m):
     return dict(epoch=m.epoch, seq=m.sequence, sent=m.sent_steady_ns, axes=m.axes, steer=m.steering,
                 throttle=m.throttle, brake=m.brake, ret=m.retarder_step, motor=m.engine_brake,
-                reverse=m.gear_reverse_presses, up=m.gear_up_presses)
+                reverse=getattr(m, "gear_reverse_presses", 0), up=getattr(m, "gear_up_presses", 0))
 
 
 def grades(rows):
@@ -94,7 +104,7 @@ def extract_frames(bag, out):
         elif k == "ground_truth/trailer/pose":
             r["trailer_yaw"] = yaw(m.pose.orientation)
         elif k == "wheels/state":
-            r.update(ground=m.on_ground, lift=m.lift)
+            r.update(ground=m.on_ground, lift=getattr(m, "lift", []))
     rows, missing, frames = [], collections.Counter(), {}
     for r in sdk.values():
         if "stamp" not in r:
