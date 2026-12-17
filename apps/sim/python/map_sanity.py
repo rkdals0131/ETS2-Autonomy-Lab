@@ -67,7 +67,7 @@ def reachable(lanes, start, route_only=False):
     return seen
 
 
-def audit(graph, start, goal, *, front=4.658, width=2.55, axle=7.937, radius=4.0):
+def audit(graph, start, goal, *, front=4.658, width=2.55, axle=7.937, radius=4.0, speed_kmh=30.):
     """Structural errors block use. Geometry warnings need review with the articulated plant."""
     issues = []
     lanes = {}
@@ -179,6 +179,23 @@ def audit(graph, start, goal, *, front=4.658, width=2.55, axle=7.937, radius=4.0
     first = min(facing or lanes, key=lambda k: poses[k][0])
     offset, s, h = poses[first]
     lane = lanes[first]
+    # Reachability permits instantaneous lateral edges. At spawn, compare the
+    # actual approach length with the signal time for successive lane changes.
+    if lane.get("route_item") and not lane.get("on_route"):
+        for side in ("left", "right"):
+            target, visited = lane, {first}
+            while target.get(side) in lanes and target[side] not in visited:
+                target = lanes[target[side]]
+                if target.get("player_blocked") or target.get("small_vehicles_only"):
+                    break
+                if target.get("on_route"):
+                    available = lane["length_m"]-s
+                    signalling = len(visited)*3.*speed_kmh/3.6
+                    if available < signalling:
+                        note("spawn_exit", first, dict(side=side, lanes=len(visited),
+                                                       approach_m=available, signal_m=signalling))
+                    break
+                visited.add(target["id"])
     yaw = abs(math.remainder(h-start[2], 360))
     if offset > lane["width_m"]/2 or yaw > 30:
         note("spawn", first, [offset, yaw], True)
@@ -234,7 +251,8 @@ def check_run(row):
     if "--route" in args:
         route = load(ROOT / args[args.index("--route")+1])
         goal = route["polyline"][-1][:2]
-    return audit(graph, start, goal)
+    speed = float(args[args.index("--start-speed")+1]) if "--start-speed" in args else 30.
+    return audit(graph, start, goal, speed_kmh=speed)
 
 
 if __name__ == "__main__":

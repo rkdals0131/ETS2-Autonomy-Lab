@@ -212,11 +212,19 @@ def body_scores(scene, world, paths):
     return no_col, drivable, valid_obs_mask, edge
 
 
+def multi_exit(delta, deadline):
+    return (abs(delta) >= 2) & (deadline >= 0) & (deadline <= 260)
+
+
+def exit_credit(where, toward, inside, progress, deadline):
+    return where(toward, 1., where(inside, .5, 0.)) * (progress <= deadline)
+
+
 def exit_targets(world):
     """Signed lane ranks increase to the right. A missing requirement keeps legacy scoring."""
     need = getattr(world, "exit_need", None)
     st = world.st
-    if not need or abs(need["delta"]) < 2 or not 0 <= need["distance_m"] <= 260:
+    if not need or not multi_exit(need["delta"], need["distance_m"]):
         return st.left_on, st.right_on, False
     right = need["delta"] > 0
     return np.isfinite(st.left) & (not right), np.isfinite(st.right) & right, True
@@ -238,8 +246,7 @@ def route_progress(world, progress, offset):
     credit = np.where(in_own | no_route, 1., np.where(in_branch, np.where(st.own_on[i], .60, 1.), 0.))
     if multi:
         # One move toward the exit, staying, one move away. No credit past the missed turn.
-        credit = np.where(in_branch, 1., np.where(np.abs(offset) <= half, .5, 0.))
-        credit = np.where(progress <= world.exit_need["distance_m"], credit, 0.)
+        credit = exit_credit(np.where, in_branch, np.abs(offset) <= half, progress, world.exit_need["distance_m"])
     ds = np.diff(progress, axis=1, prepend=0.)
     return (credit * ds).sum(1)
 

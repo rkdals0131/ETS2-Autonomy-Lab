@@ -4,7 +4,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from bev.agent_net import RelAttn, CrossAttnLayer, rel_edges, nearest
-from .v3_teacher import total_score
+from .v3_teacher import total_score, multi_exit, exit_credit
 from . import scorer
 from mppi import planner as P
 
@@ -491,11 +491,11 @@ def road_features(o, paths, corners):
     meta = o["corridor_meta"]
     if meta.shape[1] >= 7:  # Pre-5B archives have no explicit exit requirement.
         delta, deadline = meta[:, 5:6, None], meta[:, 6:7, None]
-        multi = (delta.abs() >= 2) & (deadline >= 0) & (deadline <= 260)
+        multi = multi_exit(delta, deadline)
         target_lane = torch.where(delta > 0, at[..., 9], at[..., 8])
         toward = (target_lane != 0) & ((d-target_lane).abs() <= half)
-        step = torch.where(toward, 1., torch.where(d.abs() <= half, .5, 0.))
-        credit = torch.where(multi, step * (progress <= deadline), credit)
+        step = exit_credit(torch.where, toward, d.abs() <= half, progress, deadline)
+        credit = torch.where(multi, step, credit)
     ds = torch.diff(progress, dim=-1, prepend=torch.zeros_like(progress[..., :1]))
     earned = (credit * ds).sum(-1)
     target = interpolate(ref[..., 15], idx).sum(-1)*CFG.dt

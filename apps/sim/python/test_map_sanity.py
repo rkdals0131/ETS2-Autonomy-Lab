@@ -62,6 +62,14 @@ class MapSanityTest(unittest.TestCase):
         self.assertNotIn("junction_exit", check(lanes)["counts"])
         self.assertIn("corridor_step", check(lanes)["counts"])
 
+    def test_short_approach(self):
+        """위상상 도달해도 두 번 점등할 거리가 없는 출발 차로를 경고한다."""
+        lanes = strip()
+        lanes[0].update(on_route=False, right="1")
+        lanes[1].update(on_route=False, left="0", right="2")
+        lanes[2].update(left="1")
+        self.assertIn("spawn_exit", check(lanes)["counts"])
+
     def test_spawn_and_signals(self):
         """차체가 정지선을 이미 넘은 스폰과 반대 방향 스폰을 거부한다."""
         lanes = strip()
