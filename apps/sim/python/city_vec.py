@@ -136,6 +136,6 @@ class CityVec:
         return result
 
     def snapshot_copy(self, source, target):
-        """시드와 제출 이력으로 독립 분기를 복원한다. 이후 step_until_policy로 요청을 다시 받는다."""
+        """현재 상태를 공유하고 첫 쓰기 전에 분리한다. 이후 step_until_policy로 요청을 다시 받는다."""
         self._call(self.lib.city_vec_snapshot_copy, source, target)
         self.count = 0

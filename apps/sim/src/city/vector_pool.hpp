@@ -38,25 +38,27 @@ struct Action {
 };
 
 struct Slot {
-    CityConfig config;
+    std::shared_ptr<const CityConfig> config;
     std::shared_ptr<const Graph> graph;
-    std::unique_ptr<CitySim> sim;
-    bool hybrid=false,finished=false;
-    std::vector<Action> history;
-    v3::History observation;
+    std::shared_ptr<CitySim> sim;
+    std::shared_ptr<v3::History> observation;
+    bool hybrid=false,finished=false,branch=false;
+    int lever=0,intent=0;
     void start();
     void advance();
     void submit(const Action& action);
-    void branch_from(const Slot& other);
 };
 
 struct Pool {
     std::string error,diagnostic;
     std::vector<Slot> slots;
+    std::vector<std::shared_ptr<CitySim>> previous;
     std::vector<int> waiting;
     Workers workers;
-    explicit Pool(int n,int threads):slots(n),workers(threads) {}
+    explicit Pool(int n,int threads):slots(n),previous(n),workers(threads) {}
     void configure(int index,int argc,const char* const* argv,bool hybrid);
+    void snapshot_copy(int source,int target);
+    void detach();
     void step();
     void submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent);
 };

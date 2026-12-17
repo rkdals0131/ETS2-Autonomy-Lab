@@ -42,6 +42,9 @@ public:
         double predicted_dt_s=0;
     };
     LccMpc():controller_(std::make_unique<ets2::LccController>()) {controller_->initialize();}
+    LccMpc(const LccMpc& src):controller_(std::make_unique<ets2::LccController>(*src.controller_)),output_(src.output_) {}
+    LccMpc(LccMpc&&) noexcept=default;
+    LccMpc& operator=(LccMpc&&) noexcept=default;
     const Output& update(const Input& in) {
         ets2::LccController::ExtU_LCC_Controller_T u{};
         u.enable=in.enable;u.speed_mps=in.speed_mps;u.lateral_error_m=in.lateral_error_m;u.heading_error_rad=in.heading_error_rad;

@@ -61,6 +61,9 @@ public:
         return out;
     }
     AccMpc():controller_(std::make_unique<ets2::AccController>()) {controller_->initialize();}
+    AccMpc(const AccMpc& src):controller_(std::make_unique<ets2::AccController>(*src.controller_)),output_(src.output_),next_(src.next_),stepped_(src.stepped_) {}
+    AccMpc(AccMpc&&) noexcept=default;
+    AccMpc& operator=(AccMpc&&) noexcept=default;
     // t: monotonic seconds. Steps once per 50 ms; after a stall it steps once and restarts
     // the schedule rather than catching up.
     const Output& update(const Input& in,double t) {

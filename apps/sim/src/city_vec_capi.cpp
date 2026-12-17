@@ -37,9 +37,8 @@ CITY_API int city_vec_step(Pool* pool,Request* rows,int* count) {
             const int j=pool->waiting[i];
             const auto& slot=pool->slots[j];
             const auto& s=slot.sim->requested()->data;
-            const auto* last=slot.history.empty()?nullptr:&slot.history.back();
             rows[i]={j,int32_t(s.at("objects").size()),s.at("t"),s.at("ego").at("v"),s.at("ego").at("steer"),
-                     slot.observation.previous_time(),last?last->lever:0,last?last->intent:0,slot.hybrid};
+                     slot.observation->previous_time(),slot.lever,slot.intent,slot.hybrid};
         }
     });
 }
@@ -53,7 +52,7 @@ CITY_API int city_vec_pack(Pool* pool,int count,int width,float* dst,v3::Details
         pool->workers.run(pool->waiting.size(),[&](size_t i) {
             const auto& slot=pool->slots[pool->waiting[i]];
             auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst+i*width));
-            slot.observation.pack(slot.sim->requested()->data,*out,details[i]);
+            slot.observation->pack(slot.sim->requested()->data,*out,details[i]);
         });
     });
 }
@@ -89,12 +88,5 @@ CITY_API int city_vec_state(Pool* pool,int slot,State* state) {
 }
 
 CITY_API int city_vec_snapshot_copy(Pool* pool,int source,int target) {
-    return city::call(pool,[&]{
-        if(source==target) throw std::invalid_argument("분기에는 별도의 대상 슬롯이 필요합니다.");
-        auto& dst=pool->slots.at(target);
-        city::Slot copy;
-        copy.branch_from(pool->slots.at(source));
-        dst=std::move(copy);
-        std::erase(pool->waiting,target);
-    });
+    return city::call(pool,[&]{pool->snapshot_copy(source,target);});
 }

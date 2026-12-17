@@ -52,8 +52,9 @@ void Workers::run(size_t count,std::function<void(size_t)> job) {
 }
 
 void Slot::start() {
-    auto map=config.static_lane_file.empty()?native_lanes(config.game_dir,config.route_file):nullptr;
-    sim=std::make_unique<CitySim>(config,graph,std::move(map));
+    auto map=config->static_lane_file.empty()?native_lanes(config->game_dir,config->route_file):nullptr;
+    observation=std::make_shared<v3::History>();
+    sim=std::make_shared<CitySim>(*config,graph,std::move(map));
     sim->reset();
 }
 
@@ -82,25 +83,35 @@ void Slot::submit(const Action& action) {
     Json reply={{"branch",hybrid?"v3-hybrid":"v3-raw"},{"lever",action.lever},
         {"traj",std::move(path)},{"controls",{{"dt",.1},{"steer",std::move(steer)},{"accel",std::move(accel)}}}};
     if(action.all_zero) reply["all_zero"]=true;
-    observation.remember(sim->requested()->data,reply.at("traj"));
+    observation->remember(sim->requested()->data,reply.at("traj"));
     sim->submit(std::move(reply));
-    history.push_back(action);
+    lever=action.lever;intent=action.intent;
 }
 
-void Slot::branch_from(const Slot& other) {
-    if(!other.sim || other.finished) throw std::logic_error("실행 중인 슬롯이 필요합니다.");
-    // 생성된 ACC·LCC 인스턴스와 행동 트리는 복사할 수 없다. 같은 시드와 이미 제출한
-    // 행동으로 같은 시점까지 복원한다. 추론을 다시 하지 않으며 원본 로그도 건드리지 않는다.
-    config=other.config;config.out_dir.clear();config.work_dir.clear();
-    graph=other.graph;hybrid=other.hybrid;
-    history.reserve(other.history.size());
-    start();
-    for(const auto& action:other.history) {
-        advance();
-        if(!sim->requested()) throw std::runtime_error("분기 복원 중 원본보다 일찍 종료됐습니다.");
-        submit(action);
-    }
-    if(other.sim->requested()) advance();
+void Pool::snapshot_copy(int source,int target) {
+    if(source==target) throw std::invalid_argument("분기에는 별도의 대상 슬롯이 필요합니다.");
+    const auto& src=slots.at(source);
+    if(!src.sim || src.finished) throw std::logic_error("실행 중인 슬롯이 필요합니다.");
+    auto& dst=slots.at(target);
+    if(!dst.branch && dst.sim.use_count()==1 && dst.config==src.config)
+        previous[target]=std::move(dst.sim);
+    dst=src;
+    dst.branch=true;
+    waiting.clear();
+}
+
+// 공유 중인 상태를 쓰기 전에 분기 슬롯을 먼저 분리한다. 원본도 이 작업이
+// 끝날 때까지 읽기 전용이다. 같은 상태를 여러 번 복제해도 행동 재생은 없다.
+void Pool::detach() {
+    std::vector<size_t> copies;
+    for(size_t i=0;i<slots.size();++i) if(slots[i].branch) copies.push_back(i);
+    workers.run(copies.size(),[&](size_t j) {
+        auto& slot=slots[copies[j]];
+        auto obs=std::make_shared<v3::History>(*slot.observation);
+        slot.sim=slot.sim->fork(std::move(previous[copies[j]]));
+        slot.observation=std::move(obs);
+        slot.branch=false;
+    });
 }
 
 // 여러 모델 풀이 같은 스트립을 쓰면 그래프의 수명만 공유한다.
@@ -124,23 +135,27 @@ static std::shared_ptr<const Graph> shared_graph(const CityConfig& cfg) {
 void Pool::configure(int index,int argc,const char* const* argv,bool hybrid) {
     auto& slot=slots.at(index);
     Slot next;
-    auto& cfg=next.config;
-    cfg=parse_options(argc,argv,true);
+    next.config=std::make_shared<const CityConfig>(parse_options(argc,argv,true));
+    const auto& cfg=*next.config;
     if(!cfg.direct_control || cfg.lateral!="drive") throw std::invalid_argument("배치 실행에는 직접 제어와 drive 모드가 필요합니다.");
     if(cfg.static_lane_file.empty() && cfg.game_dir.empty()) throw std::invalid_argument("지도 원본 폴더가 없습니다.");
     next.graph=shared_graph(cfg);
     next.hybrid=hybrid;
+    previous[index].reset();
     slot=std::move(next);
     std::erase(waiting,index);
 }
 
 void Pool::step() {
+    // 응답을 기다리는 동안에는 읽기만 한다. 제출 직후의 분기는 전진 전에 분리한다.
+    for(const auto& slot:slots) if(slot.branch && !slot.sim->requested()) {detach();break;}
     workers.run(slots.size(),[&](size_t i){slots[i].advance();});
     waiting.clear();
     for(size_t i=0;i<slots.size();++i) if(slots[i].sim && slots[i].sim->requested()) waiting.push_back(int(i));
 }
 
 void Pool::submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent) {
+    detach();
     workers.run(waiting.size(),[&](size_t i) {
         Action a;
         std::copy_n(traj+i*320,320,a.trajectory.begin());

@@ -106,6 +106,13 @@ class VectorCity(unittest.TestCase):
                     self.assertEqual([(r.lever, r.intent) for r in vec.rows], [(1, 1), (0, 0)])
                 vec.submit_actions(*actions)
             self.assertLess(vec.state(1)["v"], vec.state(0)["v"])
+            # 이번에는 제출 직후에 이미 다른 명령을 받은 슬롯을 덮어쓴다.
+            vec.snapshot_copy(0, 1)
+            for _ in range(10):
+                self.assertEqual(vec.step_until_policy(), [0, 1])
+                self.assertEqual(signature(vec, 0), signature(vec, 1))
+                self.assertEqual(vec.scene(0), vec.scene(1))
+                vec.submit_actions(*fixed(2))
 
 
 if __name__ == "__main__":

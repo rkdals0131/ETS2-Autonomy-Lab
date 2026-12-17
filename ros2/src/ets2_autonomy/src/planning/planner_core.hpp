@@ -78,11 +78,26 @@ struct PlanningOutput {
 };
 
 // 지도와 교통의 취득, 정책 프로세스와의 통신은 호출자가 맡는다.
-// 트리의 노드가 context를 참조하므로 실행 중인 인스턴스는 복사하거나 이동하지 않는다.
-class PlannerCore {
+// 트리의 노드가 context를 참조한다. 분기에서는 트리와 뮤텍스를 제외한 상태만 복사한다.
+struct PlanningState {
+    Context context;
+protected:
+    mppi::LeverWatch lever_watch_;
+    double next_lanes_=0;
+    std::pair<long long,int> read_for_{};
+    std::shared_ptr<const LaneFiles> files_;
+    int followed_=0;
+    long long path_id_=-1;
+    double path_s_=NAN;
+    std::optional<LanePath> navigation_;
+    scene::Past past_;
+};
+
+class PlannerCore : public PlanningState {
 public:
     PlannerCore();
-    Context context;
+    // SIL에서 원본과 대상이 모두 실행을 멈춘 정책 요청 경계에서만 호출한다.
+    void restore(const PlannerCore& src);
     BT::BehaviorTreeFactory factory;
     BT::Tree tree;
     bool lanes_due(double t,const std::optional<LaneInUse>& in_use);
@@ -93,15 +108,6 @@ public:
     nlohmann::json make_scene(const PlanningInput& input,std::string& wait) const;
 private:
     std::mutex lever_mutex_;
-    mppi::LeverWatch lever_watch_;
-    double next_lanes_=0;
-    std::pair<long long,int> read_for_{};
-    std::shared_ptr<const LaneFiles> files_;
-    int followed_=0;
-    long long path_id_=-1;
-    double path_s_=NAN;
-    std::optional<LanePath> navigation_;
-    scene::Past past_;
 };
 
 } // namespace planning

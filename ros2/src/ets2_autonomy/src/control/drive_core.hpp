@@ -126,6 +126,7 @@ struct DriveEpoch;
 class DriveCore {
 public:
     DriveCore();
+    DriveCore(const DriveCore& src);
     ~DriveCore();
     void begin(double speed,double trailer_extension_m=0);
     DriveOutput tick(const DriveInput& frame);

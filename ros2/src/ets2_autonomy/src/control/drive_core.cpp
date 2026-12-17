@@ -63,7 +63,7 @@ struct DriveEpoch {
     autopilot::Target pilot{};
     autopilot::ArrivalAt arrival_at;
     MakeRoom make_room;
-    std::unique_ptr<Maneuver> room,zone_drive;
+    std::optional<Maneuver> room,zone_drive;
     double zone_hold_s=NAN;
     uint32_t zone_up=0,zone_up_base=0,room_reverse=0,room_up=0,room_reverse_base=0,room_up_base=0;
     bool pilot_started=false,no_move_said=false;
@@ -85,6 +85,13 @@ struct DriveEpoch {
 };
 
 DriveCore::DriveCore() {begin(0);}
+// 분기할 때 재무장하지 않는다. MPC의 최적화 상태와 조향 연결 시점도 보존한다.
+DriveCore::DriveCore(const DriveCore& src):
+    lane(src.lane?std::make_unique<LanePath>(*src.lane):nullptr),lane_side(src.lane_side),lane_problem(src.lane_problem),
+    turn_signals(src.turn_signals),activate_presses(src.activate_presses),stop_points(src.stop_points),
+    planner_cap(src.planner_cap),junction_turns(src.junction_turns),travelled(src.travelled),
+    limits(src.limits),start_limit(src.start_limit),spans(src.spans),lane_change(src.lane_change),merge(src.merge),
+    epoch_(std::make_unique<DriveEpoch>(*src.epoch_)) {}
 DriveCore::~DriveCore()=default;
 
 void DriveCore::begin(double speed,double trailer_extension_m) {
@@ -255,7 +262,7 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
             if(!d.text.empty()) log<<"Make room: "<<d.text<<'\n';
             if(d.call==control::MakeRoomCall::Reverse) {
                 control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
-                room=std::make_unique<control::Maneuver>(control::rig_model_for_tag_axle(frame.tag_down),ms);
+                room.emplace(control::rig_model_for_tag_axle(frame.tag_down),ms);
                 if(const auto problem=room->set(d.reverse);!problem.empty()) {
                     log<<"Make room: reverse refused: "<<problem<<'\n';make_room.finished(frame.ego_x,frame.ego_y);room.reset();result.reverse_failed=true;
                 } else {room_reverse_base=room_reverse;room_up_base=room_up;}
@@ -299,7 +306,7 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
         zone_hold_s=zo.hold_s;
         if(zo.drive) {
             control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
-            zone_drive=std::make_unique<control::Maneuver>(rig,ms);
+            zone_drive.emplace(rig,ms);
             if(const auto problem=zone_drive->set(*zo.drive);!problem.empty()) {log<<"Zone detour: trajectory refused: "<<problem<<'\n';zone_drive.reset();}
             else zone_up_base=zone_up;
         }

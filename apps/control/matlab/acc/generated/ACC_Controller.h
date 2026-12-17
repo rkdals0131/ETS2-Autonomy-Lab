@@ -255,8 +255,8 @@ namespace ets2
       void setErrorStatus(const char* const volatile aErrorStatus);
     };
 
-    // Copy Constructor
-    AccController(AccController const&) = delete;
+    // SIL 분기마다 입력·출력과 내부 계산 배열 전체를 독립적으로 보존한다.
+    AccController(AccController const&) = default;
 
     // Assignment Operator
     AccController& operator= (AccController const&) & = delete;

@@ -128,17 +128,13 @@ const char* stop_name(int reason) {
 double round_to(double v,double step) {return std::round(v/step)*step;}
 } // namespace
 
-// The planner and drive_speed's state.
-struct CitySim::Planner {
-    planning::PlannerCore core;
-    planning::Context& c=core.context;
+struct PlannerState {
+    std::string behavior_xml;
     planning::PlanningInput obs;
     nlohmann::json scene;
     std::vector<std::string> stubbed;
     control::DriveCore drive;
     control::DriveOutput out;
-    std::unique_ptr<control::DriveFiles> files;
-    control::DriveMap* map=nullptr;
     int lever=0;                       // the turn signal lever the planner commands
     std::string last_decision;
     std::string ego_stamp,lane_stamp;            // sizes and times of the lane files last parsed
@@ -153,6 +149,23 @@ struct CitySim::Planner {
     std::string last_c9_change,prediction_seen;
 };
 
+struct CitySim::Planner : PlannerState {
+    std::unique_ptr<planning::PlannerCore> binding;
+    planning::PlannerCore& core=*binding;
+    planning::Context& c=core.context;
+    std::unique_ptr<control::DriveFiles> files;
+    control::DriveMap* map=nullptr;
+
+    Planner():binding(std::make_unique<planning::PlannerCore>()) {}
+    Planner(const Planner& src,LiveMap* live,Planner* previous):PlannerState(src),
+        binding(previous?std::move(previous->binding):std::make_unique<planning::PlannerCore>()),
+        files(src.files?std::make_unique<control::DriveFiles>(*src.files):nullptr),
+        map(live?static_cast<control::DriveMap*>(live):files.get()) {
+        if(!previous) core.tree=core.factory.createTreeFromText(behavior_xml);
+        core.restore(src.core);
+    }
+};
+
 struct CitySim::Log {
     std::ofstream episode,decisions,planner_debug,branches;
     double next=0;
@@ -163,7 +176,7 @@ struct CitySim::Log {
 
 CitySim::CitySim(CityConfig config):CitySim(std::move(config),{},{}) {}
 
-CitySim::CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::unique_ptr<LiveMap> map):
+CityState::CityState(CityConfig config,std::shared_ptr<const Graph> graph):
     cfg_(std::move(config)),graph_owner_(std::move(graph)),graph_([this]() -> const Graph& {
         if(!graph_owner_) {
             const auto t0=std::chrono::steady_clock::now();
@@ -171,7 +184,7 @@ CitySim::CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::uniqu
             graph_load_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
         }
         return *graph_owner_;
-    }()),live_(std::move(map)) {
+    }()) {
     if(!cfg_.traj_policy.empty()) cfg_.direct_control=true;
     if(cfg_.rig_mass_kg==0) cfg_.rig_mass_kg=cfg_.trailer?20300:11967;
     if(!(cfg_.rig_mass_kg>0 && std::isfinite(cfg_.rig_mass_kg)) ||
@@ -181,6 +194,24 @@ CitySim::CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::uniqu
         if(!(delay>=0 && delay<=cfg_.episode_s*1000 && std::isfinite(delay)))
             throw std::invalid_argument("지연은 0 이상이며 주행 시간 이내여야 합니다.");
 
+}
+
+CitySim::CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::unique_ptr<LiveMap> map):
+    CityState(std::move(config),std::move(graph)),live_(std::move(map)) {}
+
+CitySim::CitySim(const CitySim& src,CitySim* previous):CityState(src),live_(src.live_?src.live_->fork():nullptr) {
+    // 원본의 출력 스트림과 통신은 분기가 공유하지 않는다.
+    cfg_.out_dir.clear();cfg_.work_dir.clear();
+    if(!live_) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
+    traffic_.bind_signals(signals_);
+    planner_=std::make_unique<Planner>(*src.planner_,live_.get(),previous?previous->planner_.get():nullptr);
+}
+
+std::shared_ptr<CitySim> CitySim::fork(std::shared_ptr<CitySim> previous) const {
+    if(!cfg_.in_process || !planner_) throw std::logic_error("실행 중인 도시 풀에서만 분기할 수 있습니다.");
+    // 이전 분기가 이 슬롯에만 남았을 때 같은 행동 트리의 노드와 메모리를 재사용한다.
+    const bool reuse=previous.use_count()==1 && previous->planner_ && previous->planner_->behavior_xml==planner_->behavior_xml;
+    return std::shared_ptr<CitySim>(new CitySim(*this,reuse?previous.get():nullptr));
 }
 
 CitySim::~CitySim()=default;
@@ -232,7 +263,10 @@ void CitySim::reset() {
         c.yield_settings.intent=*use;c.yield_settings.intent_match=*match;
     }
     const auto tree_file=cfg_.behavior_tree.empty()?std::string(ETS2_BEHAVIOR_TREE):cfg_.behavior_tree;
-    if(cfg_.direct_control) P.core.tree=P.core.factory.createTreeFromFile(tree_file);
+    if(cfg_.in_process) {
+        P.behavior_xml=read_file(tree_file);
+        P.core.tree=P.core.factory.createTreeFromText(P.behavior_xml);
+    } else if(cfg_.direct_control) P.core.tree=P.core.factory.createTreeFromFile(tree_file);
     else {
         const auto xml=read_file(tree_file);
         // Nodes this build does not know become conditions that fail (as sim.cpp does).

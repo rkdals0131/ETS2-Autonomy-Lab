@@ -224,12 +224,61 @@ struct BodyBoxes {
 CityConfig parse_options(int argc,const char* const* argv,bool batch=false);
 struct LiveMap;
 
-class CitySim {
+// 분기에서 함께 보존하는 물리·세계·교통·시계와 누적 지표.
+// 지도 핸들, 제어기 바인딩, 파일 스트림처럼 별도로 처리할 자원만 CitySim에 둔다.
+class CityState {
+protected:
+    CityState(CityConfig config,std::shared_ptr<const Graph> graph);
+    CityConfig cfg_;
+    double graph_load_ms_=0;
+    std::shared_ptr<const Graph> graph_owner_;
+    const Graph& graph_;
+    Signals signals_;CityTraffic traffic_;
+    double t_=0;long long frame_=0;bool done_=false;
+    // Ego.
+    double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0,yaw_rate_=0;
+    sim::Powertrain powertrain_;
+    double grade_=0,ego_front=0,ego_rear_overhang=0,ego_length=0,control_wheelbase=0;
+    RoadGrade road_grade_;             // the scenes' ego grade, from the path driven as the game's
+    bool drive_=true;                 // lateral "drive" (else "snap")
+    TruckPlant plant_;                 // lateral "drive": the steering and the articulated kinematics
+    double hitch_m_=0,trailer_axle_m_=0;
+    double lcc_off_since_=-1;
+    double launch_block_until_=-1,off_strip_since_=-1,standing_since_=-1;
+    // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
+    int c1_lane_=-1;double c1_s_=0;std::vector<int> c1_plan_,c1_back_;
+    // The strip exit lane the front has just run past (the ego stays at its end for the AI), or -1.
+    int exit_lane_=-1;
+    std::vector<TrafficObject> objects_;
+    CityMetrics metrics_;
+    // Stop event being measured.
+    bool stopped_=false;StopEvent stop_now_;double moving_since_=0;
+    double last_front_s_=NAN;long long last_front_path_=0;
+    std::chrono::steady_clock::time_point wall_start_;
+    mutable std::vector<std::array<double,5>> path_cache_;mutable double path_cache_t_=-1;
+    // The yield's intent verdicts against what the AI then does (city_sim.cpp).
+    struct IntentCheck {uint64_t id;double x,y,t0;bool leaves;std::string prefab,why;};
+    std::vector<IntentCheck> intent_checks_;std::set<std::string> intent_keys_;
+    // The injections due (CityConfig::injections), the turns' measures (CityMetrics::Turn), the AI held
+    // by the ego and the deadlocks.
+    struct Injecting {Injection spec;uint64_t id=0;double due=NAN,trigger_t=NAN;bool done=false;std::string last_error;};
+    std::vector<Injecting> injecting_;
+    struct Held {size_t event=0;double last=-1e9,stand_since=-1;};
+    std::map<uint64_t,Held> held_;
+    double ego_stand_since_=-1;std::map<uint64_t,size_t> deadlock_open_;
+    // The lateral measures' last 0.1 s values (lateral_measures), for watch_turns.
+    struct LatTick {double t=-1,error=0,tractor=0,trailer=0;} lat_tick_;
+    bool stack_turn_=false;
+    PolicyClock policy_clock_;
+};
+
+class CitySim : private CityState {
 public:
     explicit CitySim(CityConfig config);
     CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::unique_ptr<LiveMap> map);
     ~CitySim();
-    CitySim(const CitySim&)=delete;CitySim& operator=(const CitySim&)=delete;
+    CitySim& operator=(const CitySim&)=delete;
+    std::shared_ptr<CitySim> fork(std::shared_ptr<CitySim> previous) const;
     void reset();
     bool step();                               // one 50 Hz frame; false once the episode is over
     // 직접 제어에서만 정책 입력 경계에 멈춘다. 장면은 응답 제출 전까지 참조할 수 있다.
@@ -268,35 +317,10 @@ public:
     const planning::YieldDecision& yield_decision() const;
     const planning::YieldDecision& yield_other() const;
 private:
+    CitySim(const CitySim& src,CitySim* previous);
     struct Planner;std::unique_ptr<Planner> planner_;
-    CityConfig cfg_;
-    double graph_load_ms_=0;
-    std::shared_ptr<const Graph> graph_owner_;
-    const Graph& graph_;
     std::unique_ptr<LiveMap> live_;
-    Signals signals_;CityTraffic traffic_;
     std::unique_ptr<LaneSource> lanes_;
-    double t_=0;long long frame_=0;bool done_=false;
-    // Ego.
-    double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0,yaw_rate_=0;
-    sim::Powertrain powertrain_;
-    double grade_=0,ego_front=0,ego_rear_overhang=0,ego_length=0,control_wheelbase=0;
-    RoadGrade road_grade_;             // the scenes' ego grade, from the path driven as the game's
-    bool drive_=true;                 // lateral "drive" (else "snap")
-    TruckPlant plant_;                 // lateral "drive": the steering and the articulated kinematics
-    double hitch_m_=0,trailer_axle_m_=0;
-    double lcc_off_since_=-1;
-    double launch_block_until_=-1,off_strip_since_=-1,standing_since_=-1;
-    // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
-    int c1_lane_=-1;double c1_s_=0;std::vector<int> c1_plan_,c1_back_;
-    // The strip exit lane the front has just run past (the ego stays at its end for the AI), or -1.
-    int exit_lane_=-1;
-    std::vector<TrafficObject> objects_;
-    CityMetrics metrics_;
-    // Stop event being measured.
-    bool stopped_=false;StopEvent stop_now_;double moving_since_=0;
-    double last_front_s_=NAN;long long last_front_path_=0;
-    std::chrono::steady_clock::time_point wall_start_;
     struct Log;std::unique_ptr<Log> log_;
     void start_pose();
     void provider_update();
@@ -314,24 +338,11 @@ private:
     void predict_sweep(Mover& m) const;
     // The truck's boxes along its plan ahead (Mover::path), made every 0.1 s.
     void predict_path(Mover& m) const;
-    mutable std::vector<std::array<double,5>> path_cache_;mutable double path_cache_t_=-1;
     bool collides();                           // fills metrics_.collision
     void measure_stops();
-    // The yield's intent verdicts against what the AI then does (city_sim.cpp).
-    struct IntentCheck {uint64_t id;double x,y,t0;bool leaves;std::string prefab,why;};
-    std::vector<IntentCheck> intent_checks_;std::set<std::string> intent_keys_;
     void check_intents();
-    // The injections due (CityConfig::injections), the turns' measures (CityMetrics::Turn), the AI held
-    // by the ego and the deadlocks.
-    struct Injecting {Injection spec;uint64_t id=0;double due=NAN,trigger_t=NAN;bool done=false;std::string last_error;};
-    std::vector<Injecting> injecting_;
     void inject_due();
-    struct Held {size_t event=0;double last=-1e9,stand_since=-1;};
-    std::map<uint64_t,Held> held_;
-    double ego_stand_since_=-1;std::map<uint64_t,size_t> deadlock_open_;
     void watch_ai_for_ego();
-    // The lateral measures' last 0.1 s values (lateral_measures), for watch_turns.
-    struct LatTick {double t=-1,error=0,tractor=0,trailer=0;} lat_tick_;
     void watch_turns();
     void observe_ego();
     void close_turn(CityMetrics::Turn& turn);
@@ -340,8 +351,7 @@ private:
     void record_observation();
     void sample_scene();
     void write_samples_meta() const;
-    std::unique_ptr<LineProcess> policy_;bool stack_turn_=false;
-    PolicyClock policy_clock_;
+    std::unique_ptr<LineProcess> policy_;
     bool has_policy() const {return cfg_.in_process || policy_;}
     void advance_policy();
     nlohmann::json ask_policy(const nlohmann::json& scene);

@@ -4,6 +4,13 @@ namespace planning {
 
 PlannerCore::PlannerCore() {register_nodes(factory,context);}
 
+// 기본 트리는 매 주기에 처음부터 조건을 읽는다. ChangeLane의 진행 상태는
+// context.fsm에 있고 onStart와 onRunning 모두 같은 판정을 수행한다.
+void PlannerCore::restore(const PlannerCore& src) {
+    tree.haltTree();
+    PlanningState::operator=(src);
+}
+
 bool PlannerCore::lanes_due(double t,const std::optional<LaneInUse>& in_use) {
     if(in_use && files_ && std::pair{in_use->path_id,in_use->side}!=read_for_) {
         const bool known=std::any_of(files_->begin(),files_->end(),[&](const LaneFile& f) {
