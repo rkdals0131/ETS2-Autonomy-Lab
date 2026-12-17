@@ -77,8 +77,9 @@ void Slot::submit(const Action& action) {
         accel.push_back(action.controls[2*i+1]);
     }
     steer.push_back(action.controls[158]);
-    Json reply={{"branch",hybrid?"v3-hybrid":"v3-raw"},{"lever",action.all_zero?0:action.lever},
+    Json reply={{"branch",hybrid?"v3-hybrid":"v3-raw"},{"lever",action.lever},
         {"traj",std::move(path)},{"controls",{{"dt",.1},{"steer",std::move(steer)},{"accel",std::move(accel)}}}};
+    observation.remember(sim->requested()->data,action.trajectory);
     sim->submit(std::move(reply));
     history.push_back(action);
 }
@@ -124,12 +125,13 @@ void Pool::step() {
     for(size_t i=0;i<slots.size();++i) if(slots[i].sim && slots[i].sim->requested()) waiting.push_back(int(i));
 }
 
-void Pool::submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero) {
+void Pool::submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent) {
     workers.run(waiting.size(),[&](size_t i) {
         Action a;
         std::copy_n(traj+i*320,320,a.trajectory.begin());
         std::copy_n(controls+i*160,160,a.controls.begin());
-        a.lever=levers[i];a.all_zero=all_zero[i]!=0;
+        a.all_zero=all_zero[i]!=0;
+        a.lever=a.all_zero?0:levers[i];a.intent=a.all_zero?0:intent[i];
         slots[waiting[i]].submit(a);
     });
     waiting.clear();

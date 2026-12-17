@@ -139,7 +139,7 @@ if(WIN32)
       DEPENDS ${map_sources} "${provider}/map_lane_provider.csproj" "${provider}/Directory.Build.props"
       VERBATIM)
     add_custom_target(city_provider DEPENDS "${native_map}/map_lane_provider.dll")
-    add_library(city_vec SHARED src/city_vec_capi.cpp src/city/vector_pool.cpp src/city/native_lanes.cpp)
+    add_library(city_vec SHARED src/city_vec_capi.cpp src/city/vector_pool.cpp src/city/native_lanes.cpp src/v3_observation.cpp)
     add_dependencies(city_vec city_provider)
     if(Python3_FOUND)
       add_test(NAME CityVecParity COMMAND "${Python3_EXECUTABLE}" apps/sim/python/test_city_vec.py
@@ -153,6 +153,7 @@ if(WIN32)
     target_compile_definitions(city_vec PRIVATE NOMINMAX
       CITY_DOTNET_ROOT="${ETS2_DOTNET_ROOT}" CITY_HOSTFXR="${fx_dir}/hostfxr.dll" CITY_PROVIDER_DIR="${native_map}")
     if(MSVC)
+      set_source_files_properties(src/v3_observation.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
       target_compile_options(city_vec PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
     endif()
   else()

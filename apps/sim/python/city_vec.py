@@ -1,6 +1,7 @@
 """Windows 도시 SIL의 동기화 지점과 연속 배열을 노출하는 C ABI 래퍼."""
 import ctypes as ct
 from functools import lru_cache
+import json
 import os
 from pathlib import Path
 
@@ -11,7 +12,13 @@ from city_strips import DEFAULT_GAME, ROOT
 
 class Request(ct.Structure):
     _fields_ = [("slot", ct.c_int32), ("objects", ct.c_int32),
-                ("t", ct.c_double), ("v", ct.c_double), ("steer", ct.c_double)]
+                ("t", ct.c_double), ("v", ct.c_double), ("steer", ct.c_double),
+                ("previous_time", ct.c_double), ("lever", ct.c_int32), ("intent", ct.c_int32),
+                ("hybrid", ct.c_int32)]
+
+
+class Details(ct.Structure):
+    _fields_ = [("ids", ct.c_int64 * 32), ("count", ct.c_int64), ("measured_edge", ct.c_double)]
 
 
 class State(ct.Structure):
@@ -34,7 +41,9 @@ def library():
         "error": (ct.c_char_p, handle),
         "configure": (count, handle, count, count, pointer(ct.c_char_p), count),
         "step": (count, handle, pointer(Request), pointer(count)),
-        "submit": (count, handle, count, array(np.float32), array(np.float32), array(np.int32), array(np.uint8)),
+        "pack": (count, handle, count, count, array(np.float32), pointer(Details)),
+        "scene": (count, handle, count, pointer(ct.c_char_p)),
+        "submit": (count, handle, count, array(np.float32), array(np.float32), array(np.int32), array(np.uint8), array(np.int32)),
         "state": (count, handle, count, pointer(State)),
         "snapshot_copy": (count, handle, count, count),
     }
@@ -51,6 +60,7 @@ class CityVec:
         self.lib = library()
         self.size = size
         self.rows = (Request * size)()
+        self.details = (Details * size)()
         self.count = 0
         self.ptr = self.lib.city_vec_create(size, threads if threads is not None else min(size, os.cpu_count() or 1))
         if not self.ptr:
@@ -88,12 +98,27 @@ class CityVec:
         self.count = n.value
         return [self.rows[i].slot for i in range(self.count)]
 
-    def submit_actions(self, traj, controls, lever, all_zero):
+    def pack(self, host):
+        """SHAPES 순서로 펼친 float32 행에 직접 쓴다. 남는 패딩 행은 호출자가 관리한다."""
+        if host.ndim != 2 or host.shape[0] < self.count or not host.flags.writeable:
+            raise ValueError("관측 버퍼에 요청 수만큼 쓸 수 있는 행이 필요합니다.")
+        self._call(self.lib.city_vec_pack, self.count, host.shape[1], host, self.details)
+
+    def scene(self, slot):
+        """대조 시험과 장면 저장용이다. 추론에는 pack을 사용한다."""
+        data = ct.c_char_p()
+        self._call(self.lib.city_vec_scene, slot, ct.byref(data))
+        return json.loads(data.value)
+
+    def submit_actions(self, traj, controls, lever, all_zero, intent=None):
         """대기 중인 슬롯 순서대로 궤적과 조향·가속 요청, 레버, 전 후보 탈락 여부를 제출한다."""
         n = self.count
-        if not n or traj.shape != (n, 80, 4) or controls.shape != (n, 80, 2) or lever.shape != (n,) or all_zero.shape != (n,):
+        if intent is None:
+            intent = lever
+        if (not n or traj.shape != (n, 80, 4) or controls.shape != (n, 80, 2)
+                or lever.shape != (n,) or all_zero.shape != (n,) or intent.shape != (n,)):
             raise ValueError("응답 배열의 형태가 현재 요청과 다릅니다.")
-        self._call(self.lib.city_vec_submit, n, traj, controls, lever, all_zero)
+        self._call(self.lib.city_vec_submit, n, traj, controls, lever, all_zero, intent)
         self.count = 0
 
     def state(self, slot):

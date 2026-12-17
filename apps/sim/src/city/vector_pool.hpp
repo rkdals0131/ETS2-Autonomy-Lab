@@ -1,5 +1,6 @@
 #pragma once
 #include "city/city_sim.hpp"
+#include "v3_observation.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -32,7 +33,7 @@ public:
 struct Action {
     std::array<float,80*4> trajectory;
     std::array<float,80*2> controls;
-    int lever;
+    int lever,intent;
     bool all_zero;
 };
 
@@ -42,6 +43,7 @@ struct Slot {
     std::unique_ptr<CitySim> sim;
     bool hybrid=false,finished=false;
     std::vector<Action> history;
+    v3::History observation;
     void start();
     void advance();
     void submit(const Action& action);
@@ -49,14 +51,14 @@ struct Slot {
 };
 
 struct Pool {
-    std::string error;
+    std::string error,diagnostic;
     std::vector<Slot> slots;
     std::vector<int> waiting;
     Workers workers;
     explicit Pool(int n,int threads):slots(n),workers(threads) {}
     void configure(int index,int argc,const char* const* argv,bool hybrid);
     void step();
-    void submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero);
+    void submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent);
 };
 
 template<class F> int call(Pool* pool,F fn) {
