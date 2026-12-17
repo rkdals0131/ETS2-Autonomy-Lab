@@ -35,7 +35,7 @@ static class LaneGraphExport
             double h = (v.Length > 2 ? v[2] : 0) * Math.PI / 180;
             position = new((float)v[0], 0, -(float)v[1]);
             forward = new((float)Math.Cos(h), 0, -(float)Math.Sin(h));
-            position.Y = world.GroundHeight(position) ?? throw new InvalidOperationException("No road near --from");
+            if (!options.ContainsKey("--trace-area")) position.Y = world.GroundHeight(position) ?? throw new InvalidOperationException("No road near --from");
         }
         else if (options.TryGetValue("--snapshot", out var snap))
         {
@@ -58,7 +58,21 @@ static class LaneGraphExport
         double? routeLength = null;
         Vector2 goal;
         string? endReason = null;
-        if (options.TryGetValue("--route", out var routeFile))
+        if (options.TryGetValue("--trace-area", out var posesFile))
+        {
+            // A recording may start in a depot, turn around or cross a disconnected
+            // stretch. Keep both directions and never infer a GPS route from proximity.
+            source = "trace";
+            routeLength = 0;
+            foreach (var point in JsonSerializer.Deserialize<double[][]>(File.ReadAllText(posesFile))!)
+            {
+                var p = new Vector3((float)point[0], 0, -(float)point[1]);
+                routeLength += Vector2.Distance(Lane.Flat(positions[^1]), Lane.Flat(p));
+                positions.Add(p);
+            }
+            goal = Lane.Flat(positions[^1]);
+        }
+        else if (options.TryGetValue("--route", out var routeFile))
         {
             var route = JsonNode.Parse(File.ReadAllText(routeFile))?.AsObject() ?? throw new InvalidDataException("not a route file");
             source = (string?)route["source"] ?? "sdmap";
@@ -102,7 +116,7 @@ static class LaneGraphExport
             goal = new((float)lane.Points[^1].X, (float)lane.Points[^1].Y);
             endReason = lane.EndReason;
         }
-        if (spine.Count == 0) throw new InvalidOperationException("The strip has no items");
+        if (spine.Count == 0 && source != "trace") throw new InvalidOperationException("The strip has no items");
         // Every sector of the strip at once (with room for the branches and the items beyond its
         // ends): items are then looked up by uid without reopening the map.
         var thinned = new List<Vector3>();
@@ -112,7 +126,13 @@ static class LaneGraphExport
             Console.Error.WriteLine(JsonSerializer.Serialize(world.Limiters.Segments(Convert.ToUInt64(wallUid, 16))));
         double mapMs = watch.Elapsed.TotalMilliseconds;
         var graph = new LaneGraph(world, source != "none");
-        graph.Build(spine);
+        if (source == "trace")
+        {
+            var roads = positions.SelectMany(p => world.Index.Roads(p)).DistinctBy(r => r.Uid);
+            var prefabs = positions.SelectMany(p => world.Index.Prefabs(p, 300)).DistinctBy(r => r.Uid);
+            graph.BuildArea(roads, prefabs, signals: true);
+        }
+        else graph.Build(spine);
         var gameVersion = GameVersion(game);
         var start = Lane.Flat(position);
         double length = routeLength ?? graph.SpineLength;
@@ -370,7 +390,7 @@ sealed class LaneGraph(World world, bool routed)
     // both directions, every truck curve of the prefabs on a path from one node to another, and the straight crossing
     // (as in Build) of each prefab without curves that is not a site, from every lane arriving at it. Joined by
     // Build's rules (Connect) and widths as in Build. No spine and no side branches: on_route and route_item false.
-    public void BuildArea(IEnumerable<Road> areaRoads, IEnumerable<Prefab> areaPrefabs)
+    public void BuildArea(IEnumerable<Road> areaRoads, IEnumerable<Prefab> areaPrefabs, bool signals = false)
     {
         foreach (var road in areaRoads)
         {
@@ -395,6 +415,7 @@ sealed class LaneGraph(World world, bool routed)
         foreach (var part in prefabs.Values) CurveLanes(part);
         var queue = new Queue<GraphLane>(Lanes);
         while (queue.Count > 0) Connect(queue.Dequeue(), queue);
+        if (signals) foreach (var part in prefabs.Values) Semaphores(part);
         foreach (var lane in Lanes.Where(l => l.Kind == "junction"))
             lane.Width = lane.Next.Select(n => n.To).Concat(lane.Prev).FirstOrDefault(l => l.Kind == "road")?.Width ?? World.LaneSpacing;
     }

@@ -322,6 +322,57 @@ sealed class RoutePlanner(SdMap map)
         return edges.Count(e => e >= 0);
     }
 
+    // Match intermediate poses too. A shortest route between endpoints can skip entire loops.
+    public JsonObject Follow(double[][] poses)
+    {
+        var edges = new List<int>();
+        EdgeSpot? start = null, last = null;
+        var first = Vector2.Zero;
+        var end = Vector2.Zero;
+        double cost = 0;
+        int settled = 0;
+        double travelled = 0;
+        var previous = Vector2.Zero;
+        foreach (var pose in poses)
+        {
+            var p = new Vector2((float)pose[0], (float)pose[1]);
+            var h = new Vector2((float)Math.Cos(pose[2]), (float)Math.Sin(pose[2]));
+            if (last is not null) travelled += Vector2.Distance(previous, p);
+            previous = p;
+            var near = Near(p, 15, h, 45).OrderBy(t => t.Distance).Take(6).ToList();
+            if (near.Count == 0) continue;
+            if (last is null)
+            {
+                start = last = near[0];
+                first = end = p;
+                edges.Add(last.Edge);
+                continue;
+            }
+            // A point just behind the projection or across a median may require a
+            // kilometre-long loop. Permit the two 15 m projection errors and curvature.
+            PlannedRoute? leg = null;
+            foreach (var target in near)
+            {
+                var path = Plan([last], [target], [p]);
+                if (path is null) continue;
+                double length = path.Edges.SkipLast(1).Sum(e => (double)map.Edges[e].Length) + target.S - last.S;
+                if (length > 1.25 * travelled + 30) continue;
+                leg = path;
+                break;
+            }
+            if (leg is null) continue;
+            travelled = 0;
+            edges.AddRange(leg.Edges.Skip(1));
+            last = leg.Goal;
+            end = p;
+            cost += leg.Cost;
+            settled += leg.Settled;
+        }
+        if (start is null || last is null || cost <= 0)
+            throw new InvalidDataException("No connected trace");
+        return ToJson(new(edges, start, last, cost, settled), first, end);
+    }
+
     // The route file (README "경로 파일"): items with their part of the route, lanes_ok, polyline.
     public JsonObject ToJson(PlannedRoute route, Vector2 start, Vector2 goal, int revision = 1)
     {
@@ -530,7 +581,7 @@ sealed class RouteGuide
 static class RouteCli
 {
     public static bool Handles(Dictionary<string, string> options) =>
-        new[] {"--plan-route", "--sdmap-build", "--route-selftest", "--route-bench", "--route-compare", "--enrich-route"}.Any(options.ContainsKey);
+        new[] {"--trace-route", "--segment-key", "--plan-route", "--sdmap-build", "--route-selftest", "--route-bench", "--route-compare", "--enrich-route"}.Any(options.ContainsKey);
     static void Log(string text) => Console.Error.WriteLine(text);
     static Vector2 Xy(string text)
     {
@@ -543,6 +594,21 @@ static class RouteCli
         if (!(step >= .5f && step <= 100)) throw new ArgumentException("--sdmap-step-m must be 0.5-100");
         string cache = options.GetValueOrDefault("--sdmap-cache") ?? Path.Combine(AppContext.BaseDirectory, "sdmap-cache.bin");
         var watch = Stopwatch.StartNew();
+        if (options.ContainsKey("--segment-key"))
+        {
+            Console.WriteLine("trace-v2;" + SdMap.MakeKey(game, step));
+            return 0;
+        }
+        if (options.TryGetValue("--trace-route", out var trace))
+        {
+            var sd = SdMap.Read(cache);
+            if (sd.Key != SdMap.MakeKey(game, step))
+                throw new InvalidDataException("SD map version mismatch");
+            var tracePoints = JsonSerializer.Deserialize<double[][]>(File.ReadAllText(trace))!;
+            var traced = new RoutePlanner(sd).Follow(tracePoints);
+            RollingLane.Replace(options["--out"], traced.ToJsonString());
+            return 0;
+        }
         var map = SdMap.Open(game, cache, step, options.ContainsKey("--sdmap-build"), Log);
         double loadMs = watch.Elapsed.TotalMilliseconds;
         var planner = new RoutePlanner(map);
