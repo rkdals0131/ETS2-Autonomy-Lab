@@ -397,14 +397,40 @@ def slow_contact(o, paths):
     half_width = rig[:, :1, 5]
     following = ((front < rear) & (now[..., 7] > 0.) & (now[..., 1].abs() <= half_width)
                  & ((now[..., 1] + 8*now[..., 8]).abs() <= half_width))
+    # Around a bend the tractor's lateral axis no longer identifies followers.
+    # Only cap the extrapolation of a braking follower behind the trailer,
+    # aligned with its centreline and capable of stopping before its tail.
+    trailer = rig[:, 1:2]
+    dx, dy = (now[..., :2]-trailer[..., :2]).unbind(-1)
+    c, s = trailer[..., 2], trailer[..., 3]
+    along = c*now[..., 2]+s*now[..., 3]
+    lateral = c*dy-s*dx
+    gap = -(c*dx+s*dy)-trailer[..., 4]-o["agent_attr"][..., 0]/2
+    speed = now[..., 4].float()
+    brake = (-now[..., 5].float()).clamp_min(.01)
+    stopping = speed/(2*brake)
+    bending = (trailer[..., 9].bool() & ~rig[:, 3:4, 9].bool() & (s.abs() > 0)
+               & (along > .95) & (lateral.abs() <= trailer[..., 5])
+               & (front < rear) & (now[..., 5] < 0) & (speed > 0)
+               & (gap > speed*stopping))
     velocity = now[..., 7:9].masked_fill(following[..., None], 0.)
     t = torch.arange(1, paths.size(2)+1, device=paths.device) * .1
-    xy = now[:, :, None, :2] + velocity[:, :, None]*t[:, None]
+    travel = torch.where(bending[..., None], torch.minimum(t, stopping[..., None]), t)
+    xy = now[:, :, None, :2] + velocity[:, :, None]*travel[..., None]
+    # Fast overtakers are not slow followers. Check near-term side impact
+    # when their centres start outside the rig and move up from behind.
+    closing = now[..., 7] - o["ego_hist"][:, -1, 3:4]
+    passing = (now[..., 6].bool() & (now[..., 4] > 2.) & (now[..., 0] < 0)
+               & (now[..., 1].abs() > half_width) & (closing > 0) & (now[..., 2] > 0))
+
     delta = xy[:, None, :, None, :, None] - centers[:, :, None, None]
     angle = o["poses"][:, None, 5:37, None, None, None, 2]
     half = o["agent_attr"][:, None, :, None, None, None, :2]/2
     sep = box_separation(delta, yaw[:, :, None, None], angle, half, rig)
-    return ((sep.amin((-1, -2)) <= 0) & moving_slowly[:, None]).any(-1)
+    # box_separation already reduced the body axis. Drop the singleton mode axis.
+    hit = sep.squeeze(-2) <= 0
+    return ((hit.any(-1) & moving_slowly[:, None]) |
+            (hit[..., :10].any(-1) & passing[:, None])).any(-1)
 
 
 @torch.no_grad()

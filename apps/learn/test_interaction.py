@@ -96,6 +96,35 @@ class InteractionTest(unittest.TestCase):
         self.assertTrue(contact(-17.54, 4., -.35)[0])
         self.assertTrue(contact(1., 6., -math.pi/2)[0])
 
+    def test_bending_follower(self):
+        """회전 중 감속하는 뒤차와 측면 진입·정면 접근·추월·정차 차량을 구분한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)"""
+        from mppi.planner import warm_scenes
+        from traj.v3 import slow_contact
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=0., hitch=.097, trailer=dict(c_m=-.013, l2_m=7.919, length_m=13.6))
+        paths = torch.zeros(1, 1, 80, 6)
+        paths[..., 4] = .097
+
+        def hit(x, y, yaw, speed, accel=0., length=4.78, width=1.83):
+            scene["objects"] = [[x, y, yaw, speed, length, width, accel, 0, 77]]
+            o, _ = observe(scene)
+            return slow_contact({k: torch.from_numpy(v)[None] for k, v in o.items()}, paths).item()
+
+        self.assertFalse(hit(-19.94, 2.8, -.137, 1.61, -1.39, 8.93, 2.56))
+        self.assertTrue(hit(-19.94, 2.8, -.137, 1.61, 0., 8.93, 2.56))
+        self.assertFalse(hit(-17.06, 1.83, -.325, 1.51, -1.))
+        self.assertTrue(hit(-17.06, 1.83, -.325, 1.51))
+        self.assertTrue(hit(1., 6., -math.pi/2, 1.8))
+        self.assertTrue(hit(10., 0., math.pi, 1.5))
+        self.assertTrue(hit(5., 0., 0., 0.))
+        self.assertTrue(hit(-18., 4., -.32, 14.))
+        self.assertFalse(hit(-18., 5., 0., 14.))
+        # A distant vehicle on a bend crosses the tail only after ~8 s
+        # of straight extrapolation (B2 Kassel). It is not an imminent cut-in.
+        self.assertFalse(hit(-105.38, 3.32, -.05, 11.23, 0., 6.68, 2.1))
+
     def test_v3_stopped_vehicle(self):
         """5단 공회전 중 앞차와 겹치는 후보만 차단하고 빈 경로의 목적지에서도 정지한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
@@ -759,6 +788,12 @@ class InteractionTest(unittest.TestCase):
                         requested[a["policy_step"]] = (a["branch"],a["choice"],a["lever"])
                 finally:
                     m.log.close()
+                import gzip, json
+                with gzip.open(log, "rt", encoding="utf8") as stream:
+                    record = json.loads(next(stream))
+                self.assertGreater(record["cuda_ms"], 0)
+                self.assertEqual(record["wall_infer_ms"], record["infer_ms"])
+                self.assertGreaterEqual(record["vram_reserved_mb"], record["vram_alloc_mb"])
                 result = replay_decisions({a["policy_log"]: requested}, log.parent)
                 self.assertEqual(result["matched"], 3)
                 self.assertEqual(result["score_max"], 0)

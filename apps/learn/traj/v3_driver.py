@@ -335,7 +335,13 @@ class V3Driver:
 
     def replay_record(self):
         """Serialize the single live input after sending the response, including signal history."""
-        return dict(checkpoint_id=self.checkpoint_id, value_weight=self.value_weight,
+        # The response has already been sent and collect() synchronized the last event.
+        upload, kernel, download = self.timings_ms()
+        return dict(cuda_ms=kernel, upload_ms=upload, download_ms=download,
+                    wall_infer_ms=self.last["infer_ms"],
+                    vram_alloc_mb=torch.cuda.memory_allocated()/2**20,
+                    vram_reserved_mb=torch.cuda.memory_reserved()/2**20,
+                    checkpoint_id=self.checkpoint_id, value_weight=self.value_weight,
                     corridor_meta=views(self.rows[0])["corridor_meta"].tolist(),
                     zero_mask=self.last["choice_terms"]["zero_mask"],
                     packed=base64.b64encode(self.host.numpy()).decode("ascii"))
