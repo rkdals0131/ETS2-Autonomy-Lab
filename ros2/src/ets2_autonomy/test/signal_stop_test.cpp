@@ -162,6 +162,16 @@ TEST(SignalStop,AmberHasTheReactionDistanceRedHasNot) {
 /// @brief 녹색에서 황색으로 바뀔 때 적색 전에 선에 도달할 수 없으면 제동 가능 거리를 확인한다.
 /// [구성요소 시험](../../../../docs/learning/56_interactive_policy.md#req-ets-stop)
 TEST(SignalStop,AmberOnsetCannotReachLineBeforeRed) {
+    // B2 Kassel: 35.32 m at 12.38 m/s. Nominal travel in 3 s only
+    // clears the line by 1.82 m before accounting for the observation interval.
+    auto edge=world(st::green,0,12.38);
+    edge.t=615.9;edge.lights[0].s=edge.gap_front_m+36.56;
+    const auto before=decide(edge);
+    edge.t=616.;edge.lights[0].state=st::amber_to_red;
+    edge.lights[0].s=edge.gap_front_m+35.32;
+    EXPECT_TRUE(decide(edge,before).stop);
+    edge.lights[0].s=edge.gap_front_m+30;
+    EXPECT_FALSE(decide(edge,before).stop);
     auto w=world(st::green,0,15.37);
     w.t=182.7;w.lights[0].s=w.gap_front_m+56;
     const auto green=decide(w);

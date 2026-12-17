@@ -52,11 +52,11 @@ SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s,const 
     case amber_to_green: return red_rule("red-amber","red-amber, too close to stop");
     case amber_to_red: {
         if(after<=amber_decel) return decide(true,"amber, can stop");
-        // 황색이 막 시작돼도 현 속도로 선에 닿지 못하면 적색을 본 뒤에는 늦을 수 있다.
-        // 잔여 시간에 의존하지 않고, 반응 거리와 차량별 제동 한계는 그대로 적용한다.
+        // The transition can have occurred just after the last green sample.
+        // Require the same longitudinal clearance on either side of the line.
         const double elapsed=w.t-previous.green_at_s;
         if(same && elapsed>0 && elapsed<=s.stale_s && light.amber_s>0 &&
-           out.distance_m>v*light.amber_s && after<=red_decel)
+           out.distance_m+s.stop_margin_m>v*(light.amber_s-elapsed) && after<=red_decel)
             return decide(true,"황색 동안 정지선에 도달할 수 없음");
         return decide(false,"amber, too close to stop");
     }
