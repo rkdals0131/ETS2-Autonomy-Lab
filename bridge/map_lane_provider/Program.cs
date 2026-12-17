@@ -622,6 +622,13 @@ sealed class World : IDisposable
         Map = new();index = ItemIndex.Empty;limiters = null;loaded.Clear();++opens;
         Load(Wanted([truck], LocateMargin), null);
     }
+    // TruckLib의 MapItemSerializerFactory는 최초로 읽는 항목 형식을 정적 Dictionary에
+    // 추가한다. 동기 읽기와 미리 읽기가 이 캐시를 동시에 바꾸지 않도록 열기만 보호한다.
+    static readonly Lock mapReader = new();
+    static Map ReadSectors(AssetLoader files, List<SectorCoordinate> sectors)
+    {
+        lock (mapReader) return Map.Open("/map/europe.mbd", files, sectors);
+    }
     // schemes null: no limiter walls with the map (the Limiters getter builds them).
     void Load(HashSet<SectorCoordinate> set, Dictionary<string, string>? schemes)
     {
@@ -633,7 +640,7 @@ sealed class World : IDisposable
             var readers = paths.Select(f => (IHashFsReader)HashFsReader.Open(f)).ToList();
             try
             {
-                var map = Map.Open("/map/europe.mbd", new AssetLoader(readers.ToArray()), list);
+                var map = ReadSectors(new AssetLoader(readers.ToArray()), list);
                 return (map, ItemIndex.Build(map), schemes is null ? null : new PlayerLimiters(map, schemes), readers, watch.ElapsedMilliseconds);
             }
             catch {foreach (var r in readers) r.Dispose();throw;}
@@ -685,7 +692,7 @@ sealed class World : IDisposable
     void Open()
     {
         var watch = Stopwatch.StartNew();
-        Map = Map.Open("/map/europe.mbd", mapFs, loaded.ToList());
+        Map = ReadSectors(mapFs, loaded.ToList());
         index = ItemIndex.Build(Map);++opens;
         foreach (var r in currentReaders) r.Dispose();
         currentReaders = new();

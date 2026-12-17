@@ -80,7 +80,20 @@ def maps_available():
 
 @unittest.skipUnless(maps_available(), "게임 지도 또는 개발용 도로 파일이 없습니다.")
 class VectorCity(unittest.TestCase):
-    def test_executable(self):
+    def test_independent(self):
+        """지도 두 곳과 서로 다른 시드에서 동시에 전진한 8개 슬롯의 시계열이 단독 실행과 비트 단위로 같다."""
+        cases = [options("open" if i % 2 else "city", 760010+i, 5) for i in range(8)]
+        # 단독 실행으로 처음 읽는 지도 형식을 먼저 등록하면 병렬 시작 결함이 보이지 않는다.
+        concurrent = rollout(cases)
+        solo = [rollout([case])[0] for case in cases]
+        for a, b in zip(solo, concurrent, strict=True):
+            self.assertGreater(len(b), 1, "정책 호출 없이 종료했습니다.")
+            self.assertEqual(len(a), len(b))
+            for x, y in zip(a, b, strict=True):
+                self.assertEqual(x, y)
+        print("독립 실행과 교차 대조", sum(map(len, solo)), "표본")
+
+    def test_single_executable(self):
         """고정 정책이 동일한 50 Hz 제어 경로로 전달되고 실제 지도에서도 단건 결과를 유지한다."""
         args = options("city", 850001, 12)
         with tempfile.TemporaryDirectory() as folder:
@@ -101,18 +114,7 @@ class VectorCity(unittest.TestCase):
         self.assertAlmostEqual(state["distance"], expected["distance_m"], delta=.05)
         print("단건 대조", state["end"], state["distance"], expected["distance_m"])
 
-    def test_independent(self):
-        """지도 두 곳과 서로 다른 시드에서 동시에 전진한 8개 슬롯의 시계열이 단독 실행과 비트 단위로 같다."""
-        cases = [options("open" if i % 2 else "city", 760010+i, 5) for i in range(8)]
-        solo = [rollout([case])[0] for case in cases]
-        concurrent = rollout(cases)
-        for a, b in zip(solo, concurrent, strict=True):
-            self.assertEqual(len(a), len(b))
-            for x, y in zip(a, b, strict=True):
-                self.assertEqual(x, y)
-        print("독립 실행과 교차 대조", sum(map(len, solo)), "표본")
-
-    def test_branch(self):
+    def test_snapshot_branch(self):
         """대기 중인 정책과 18 ms 명령 지연까지 보존하고 다른 행동을 제출하면 이후 운동만 달라진다."""
         with CityVec(2) as vec:
             vec.configure(0, options("city", 850001, 8))
