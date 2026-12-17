@@ -254,6 +254,22 @@ class V3Driver:
         self.capture()
         return time.perf_counter()-start
 
+    def select_mode(self, hybrid):
+        """워크벤치에서 collect를 마친 뒤에만 전환한다. 가중치와 입력은 그대로 공유한다."""
+        if hybrid == self.hybrid:
+            return
+        # 채점 방식은 그래프 캡처 때 고정된다. 각 그래프에 연결된 결과와
+        # CPU 응답을 함께 교체해야 다른 분기의 미제출 명령이 덮어쓰이지 않는다.
+        if self.graph is not None:
+            current = self.graph, self.result, self.out, self.response, self.arrays
+            other = getattr(self, '_other_mode', None)
+            self._other_mode = current
+            if other is None:
+                self.graph = None
+            else:
+                self.graph, self.result, self.out, self.response, self.arrays = other
+        self.hybrid = hybrid
+
     def capture(self):
         if self.graph is None:
             self.infer(observe(P.warm_scenes()[0])[0])

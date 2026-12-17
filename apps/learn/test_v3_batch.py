@@ -44,8 +44,10 @@ class DriverInput(unittest.TestCase):
         scene = warm_scenes()[0]
         scene["ego"].update(v=5.3/3.6, trailer=None, steer=.015, size=dict(front_m=4.658, rear_m=2.295, width_m=2.5))
         blocked = dict(scene, objects=[[7.30, -.2, 0., 0., 4.27, 1.78, 0., 0, 77]])
-        for hybrid in (True, False):
-            engine = V3Driver(CHECKPOINT, batch_size=16, hybrid=hybrid)
+        # 같은 워커에서 분기 모드를 바꿨다가 돌아올 때도 원래 그래프의 제동 결과를 읽는다.
+        engine = V3Driver(CHECKPOINT, batch_size=16, hybrid=True)
+        for hybrid in (True, False, True):
+            engine.select_mode(hybrid)
             for n in (16, 3):
                 for i in range(n):
                     observe(blocked if i % 2 == 0 else scene, buffer=engine.rows[i])
@@ -59,6 +61,8 @@ class DriverInput(unittest.TestCase):
                     self.assertTrue((actions.choice[::2] == -1).all())
                     self.assertTrue((actions.zero_mask[::2] & 1).all())
                     self.assertTrue((actions.controls[::2, :, 1] == -4).all())
+                else:
+                    self.assertFalse(actions.all_zero[::2].any())
                 if n == 16:
                     clear = actions.controls[1].copy()
                 else:
