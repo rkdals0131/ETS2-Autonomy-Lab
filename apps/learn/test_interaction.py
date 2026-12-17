@@ -314,6 +314,7 @@ class InteractionTest(unittest.TestCase):
         result.emergency, result.brakes, result.violations = [], [], [7.9, 38.1]
         result.dist = np.zeros(401)
         result.progress, result.possible = np.zeros(400), np.ones(400)
+        result.closed = np.zeros(401, bool)
         result.wait = result.stopped = np.ones(401, bool)
         red, reason = result.post(0.)
         self.assertAlmostEqual(red, .15)
@@ -680,6 +681,99 @@ class InteractionTest(unittest.TestCase):
         for p in (paths, paths[:, :, 4::5], None):
             selected = {keys[i] for i in relevant(o, p)[0]}
             self.assertTrue({"29", "30", "31"} <= selected)
+
+    def test_v3_multilane_exit(self):
+        """두세 차로 떨어진 출구로 한 차로 접근하면 직진과 반대 이동보다 유리하다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-progress)
+        [분기 선별](traj/v3_stage5_branches.py) [교사](traj/v3_teacher.py)"""
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+        from traj.v3 import physics
+        from traj.v3_obs import observe
+        from traj.v3_stage5_branches import exit_change, lane_pair
+
+        for delta in (-3, 2, 0):
+            scene = warm_scenes()[0]
+            if delta:
+                scene["exit_need"] = dict(delta=delta, distance_m=160.)
+            w = teacher.observe(teacher.CoupledDecoder(), scene)
+            obs, _ = observe(scene)
+            self.assertEqual(tuple(obs["corridor_meta"][5:]), (delta, 160. if delta else -1.))
+            ref = obs["corridor"]
+            w.st.left[:] = ref[:, 8] = 3.5
+            w.st.right[:] = ref[:, 9] = -3.5
+            w.st.width[:] = ref[:, 5] = 3.5
+            w.st.own_on[:] = w.st.left_on[:] = w.st.right_on[:] = False
+            ref[:, 10:13] = 0
+            ref[:, 15] = 10.
+            paths = torch.zeros(1, 3, 80, 6)
+            paths[..., 0] = torch.arange(1, 81)
+            paths[0, :, :, 1] = torch.tensor([[3.5], [0.], [-3.5]]) * (1 if delta <= 0 else -1)
+            x, y = paths[0, ..., 0].numpy(), paths[0, ..., 1].numpy()
+            expected = [1., .5, 0.] if delta else [1., 1., 1.]
+            np.testing.assert_allclose(teacher.route_progress(w, x, y)/80, expected)
+            o = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
+            f = physics(o, paths, torch.zeros_like(paths[..., :2]))
+            torch.testing.assert_close(f[0, :, 9], torch.tensor(expected))
+            change = exit_change(w)
+            self.assertEqual(change.any(), bool(delta))
+            if delta:
+                self.assertEqual(lane_pair(w, change, x[:, -1], y[:, -1], np.ones(3, bool),
+                                           np.array(expected)), [0, 1])
+
+    def test_closed_road_label(self):
+        """통행 제한과 막힌 길의 정차는 자유 출발 실패 표적에서 제외한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-progress)"""
+        from traj.v3_stage5_data import Outcome, closed_road
+        outcome = Outcome.__new__(Outcome)
+        outcome.end, outcome.t, outcome.violations = 38., np.arange(0., 38., .1), []
+        outcome.reason = "standing"
+        outcome.closed = np.zeros_like(outcome.t, bool)
+        self.assertEqual(outcome.post(0), (.15, "standing"))
+        for reason in ("player_blocked", "road_end"):
+            outcome.closed[-1] = closed_road(dict(road_end=dict(reason=reason, distance_m=15)))
+            self.assertEqual(outcome.post(0), (None, "blocked_road"))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_branch_signalling_matches_live_policy(self):
+        """디종 추월의 첫 8초에 배포 응답과 같은 궤적·제어를 분기에 주면 차로 채택도 같다.
+        [통합 시험](../../docs/requirements.md#req-ets-trajectory)
+        [분기](traj/v3_stage5_branches.py)"""
+        from traj.v3_stage5_branches import CityVec, V3Driver, data, submit_branch
+        root = data.cf.REPO
+        checkpoint = root / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
+        if not checkpoint.exists() or not (root / "apps/sim/build/city_vec.dll").exists():
+            self.skipTest("Stage 5A and CityVec required")
+        row = next(r for r in data.read(root/"apps/sim/scenarios/stage5_demo.json")["runs"]
+                   if r["case"] == "open")
+        args = row["args"]
+        for opt in ("--graph", "--junctions", "--route"):
+            args[args.index(opt)+1] = str(root / args[args.index(opt)+1])
+        driver = V3Driver(checkpoint)
+        with CityVec(2, threads=2) as pool:
+            pool.configure(0, args, hybrid=False)
+            pool.step_until_policy(slots=[0])
+            pool.snapshot_copy(0, 1)
+            signals, changes = [], []
+            for _ in range(80):
+                pool.step_until_policy(slots=[0])
+                driver.pack(pool)
+                action = driver.replay(1)
+                signals.append(int(action.lever[0]))
+                origin = pool.scene(0)
+                changes.append(origin["ego"]["lane_change"]["state"])
+                action.submit(pool)
+                pool.step_until_policy(slots=[1])
+                self.assertEqual(origin, pool.scene(1))
+                self.assertEqual(pool.state(0), pool.state(1))
+                submit_branch(pool, driver, action.traj, action.controls)
+                pool.step_until_policy()
+                self.assertEqual([(r.lever, r.intent) for r in pool.rows],
+                                 [(signals[-1], int(action.intent[0]))]*2)
+            self.assertIn(-1, signals)
+            self.assertEqual(signals[-1], 0)
+            self.assertIn("execute", changes)
+            self.assertNotEqual(changes[-1], "execute")
 
     def test_v3_parallel_lane_progress(self):
         """현재 차로와 옆 차로의 진행률 비교

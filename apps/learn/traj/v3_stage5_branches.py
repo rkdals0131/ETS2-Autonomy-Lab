@@ -16,7 +16,7 @@ if not __package__:
 from traj import scene as scenes, road_teacher, v3_stage5_data as data, v3_teacher as teacher
 from traj.v3_stage5_data import PAIR_ROOT as ROOT, cf, loop
 from city_vec import CityVec
-from traj.v3_driver import V3Driver
+from traj.v3_driver import V3Driver, lane_signals
 from mppi import planner, road
 
 
@@ -46,7 +46,8 @@ def lane_pair(w, change, progress, d, ok, score):
     own = np.flatnonzero(moving & (np.abs(d) <= st.width[j] / 2))
     if not len(own):
         return
-    for offset, on in ((st.left, st.left_on), (st.right, st.right_on)):
+    left, right, _ = teacher.exit_targets(w)
+    for offset, on in ((st.left, left), (st.right, right)):
         if not on[i] or not np.isfinite(offset[i]):
             continue
         branch = np.flatnonzero(
@@ -59,13 +60,18 @@ def lane_pair(w, change, progress, d, ok, score):
             return [a, b]
 
 
+def exit_change(w):
+    """Include a first step toward an exit two or more lanes away."""
+    left, right, multi = teacher.exit_targets(w)
+    limit = min(200., w.end, w.exit_need["distance_m"] if multi else np.inf)
+    return (w.pf.s > 0) & (w.pf.s <= limit) & (~w.st.own_on | multi) & (left | right)
+
+
 def candidates(decoder, scene, answer, rng):
     w = teacher.observe(decoder, scene)
-    st, s = w.st, w.pf.s
-    ahead = (s > 0) & (s <= min(200.0, w.end))
-    change = ahead & ~st.own_on & (st.left_on | st.right_on)
+    change = exit_change(w)
     slow = scene["ego"]["v"] < 1.5
-    start = slow and not (scene.get("stop") or {}).get("reason") and w.line > 12
+    start = slow and not data.closed_road(scene) and not (scene.get("stop") or {}).get("reason") and w.line > 12
     if slow and not start:
         return
     crossing = junction_or_merge(scene)
@@ -129,6 +135,10 @@ def extract(role, row, folder):
                     paths=y.paths[idx].astype("f"),
                     controls=controls[idx].astype("f"),
                     safety=y.safety[idx],
+                    quality=y.quality[idx],
+                    edge_m=y.edge[idx],
+                    first_control=np.column_stack((y.angles[idx, 0]/planner.WHEEL_PER_APPLIED, controls[idx, 0, 1])),
+                    candidate_index=idx,
                 )
                 state = {k: scene.get(k) for k in ("t", "pose", "ego", "stop", "lights", "objects")}
                 data.save(dest / f"{i}.json", state)
@@ -211,8 +221,20 @@ def apply_recorded(pool, answer):
     trajectory = np.zeros((1, 80, 4), np.float32)
     trajectory[0, 1::2] = path[2:, 1:]
     controls = np.column_stack((command["steer"][:-1], command["accel"])).astype("f")
-    pool.submit_actions(trajectory, controls[None], np.array([answer.get("lever", 0)], np.int32),
-                        np.zeros(1, np.uint8))
+    lever = answer.get("lever", 0)
+    pool.submit_actions(trajectory, controls[None], np.array([lever], np.int32),
+                        np.zeros(1, np.uint8), np.array([answer.get("intent", lever)], np.int32))
+
+
+def submit_branch(pool, driver, local, controls):
+    """Reprojected plan and current corridor use the same confirmation state as deployment."""
+    driver.pack(pool)
+    n = len(local)
+    previous, intent = torch.from_numpy(driver.state[:n, 2:4]).float().unbind(1)
+    corridor = torch.from_numpy(data.v3_obs.views(driver.rows[:n])["corridor"])
+    zero = torch.zeros(n, dtype=torch.bool)
+    lever, request = lane_signals(torch.from_numpy(local), corridor, previous, intent, zero)
+    pool.submit_actions(local, controls, lever.int().numpy(), zero.byte().numpy(), request.int().numpy())
 
 
 def play(pool, driver, decoder, role, case, targets):
@@ -244,8 +266,7 @@ def play(pool, driver, decoder, role, case, targets):
                     local[i, :, :2] = road.to_ego(pose, xy[k][j:])
                     local[i, :, 2] = yaw[k, j:] - pose[2]
                     local[i, :, 3] = paths[k, j:, 3]
-                pool.submit_actions(local, controls[np.subtract(slots, 1), j:],
-                                    np.zeros(len(slots), np.int32), np.zeros(len(slots), np.uint8))
+                submit_branch(pool, driver, local, controls[np.subtract(slots, 1), j:])
             else:
                 driver.pack(pool)
                 driver.enqueue(len(slots))
@@ -272,7 +293,7 @@ def drive(role, parent, jobs, cases):
     if not todo:
         return
     sources = {row["name"]: folder for row, folder in data.sources(role)}
-    driver = V3Driver(parent, value_weight=0., batch_size=2)
+    driver = V3Driver(parent, batch_size=2)
     decoder = teacher.CoupledDecoder()
     with CityVec(3, threads=jobs) as pool:
         for name, points in todo.items():

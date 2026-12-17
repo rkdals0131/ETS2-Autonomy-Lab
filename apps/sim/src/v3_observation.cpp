@@ -420,7 +420,10 @@ void corridor(const Json& scene,const Roads& data,Observation& out,Details& deta
         for(size_t k=0;k<4;++k) q[count*k+col]=float(projected[k]);
         ++col;
     }
-    const auto st=road::build_stations(lanes,data.info,pf.s.data(),pf.h.data(),pf.s.size(),q.data(),count,set,-1.,params);
+    auto st=road::build_stations(lanes,data.info,pf.s.data(),pf.h.data(),pf.s.size(),q.data(),count,set,-1.,params);
+    const auto& exit=field(scene,"exit_need");
+    st.exit_delta=number(exit,"delta");
+    st.exit_distance_m=number(exit,"distance_m",-1.);
     details.measured_edge=measured_edge(ego,project,st);
     const auto& stop=field(scene,"stop");
     const double reason=number(stop,"reason"),gap=number(stop,"distance_m",-1.);
@@ -477,7 +480,7 @@ void corridor(const Json& scene,const Roads& data,Observation& out,Details& deta
             std::isfinite(st.left[i])?st.left[i]:0.,std::isfinite(st.right[i])?st.right[i]:0.,
             st.own_on[i],st.left_on[i],st.right_on[i],allowed,st.covered[i],cap[i]);
     }
-    put(out.corridor_meta,route?std::min(end,pf.length_given):0.,std::min(1e4,line),std::min(1e4,goal),speed,std::min(1e4,red));
+    put(out.corridor_meta,route?std::min(end,pf.length_given):0.,std::min(1e4,line),std::min(1e4,goal),speed,std::min(1e4,red),st.exit_delta,st.exit_distance_m);
 }
 } // namespace
 

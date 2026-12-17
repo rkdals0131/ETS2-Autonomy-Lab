@@ -188,6 +188,9 @@ nlohmann::json PlannerCore::make_scene(const PlanningInput& input,std::string& w
     auto settings=input.scene_settings;
     if(!input.graph_samples) settings.past_match_s=.06;
     auto data=scene::build(context,ego,route,route_s,axle_s,front_s,lanes,scene::traffic_objects(w.objects),past_,settings);
+    scene::exit_requirement(data,w);
+    if(route.end_reason=="player_blocked" || route.end_reason=="road_end")
+        data["road_end"]={{"reason",route.end_reason},{"distance_m",route.points.back().s-route_s}};
     data["pose"]={ego.x,ego.y,ego.yaw};
     data["route_s"]=route_s;data["axle_s"]=axle_s;data["front_s"]=front_s;
     data["ego"]["grade"]=ego.grade;

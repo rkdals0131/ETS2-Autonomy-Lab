@@ -40,6 +40,8 @@ def audit_metrics(w, labels, traj, choice):
 def lane_lever(traj, corridor, previous):
     """5초 예측에서 옆 차로 중심에 0.5초 이상 연속 진입할 때만 변경 방향을 요청한다."""
     xy = traj[:, :50, :2]
+    if xy.size(1) < 5:
+        return torch.zeros_like(previous)
     delta = xy[:, :, None] - corridor[:, None, :, :2]
     at = take(corridor, delta.square().sum(-1).argmin(-1))
     dx, dy = (xy-at[..., :2]).unbind(-1)
@@ -55,6 +57,13 @@ def lane_lever(traj, corridor, previous):
     adjacent = torch.where(previous < 0, at[:, 0, 8], at[:, 0, 9])
     keep = (previous*now < 0) & (previous*adjacent < 0) & (now.abs() < adjacent.abs()-w/4)
     return torch.where(now.abs() >= w/2, torch.where(keep, previous, 0.), requested)
+
+
+def lane_signals(traj, corridor, previous, intent, zero):
+    """Use the same two-frame confirmation in deployment and fixed-candidate branches."""
+    request = lane_lever(traj, corridor, previous).masked_fill(zero, 0.)
+    lever = torch.where(request == intent, request, previous).masked_fill(zero | (previous*request < 0), 0.)
+    return lever, request
 
 
 def _stop(speed, wheel):
@@ -82,8 +91,7 @@ def _output(result, obs, state):
     traj = torch.where(zero[:, None, None], stop, result["traj"][..., :4])
     controls = torch.where(zero[:, None, None], brake, result["selected_controls"])
     previous = prev.float()
-    request = lane_lever(traj, obs["corridor"], previous).masked_fill(zero, 0.)
-    lever = torch.where(request == intent, request, previous).masked_fill(zero | (previous*request < 0), 0.)
+    lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero)
     a, b, c, d = (heads[..., :4] == 0).unbind(-1)
     mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
     ids = result["ids"].masked_fill(~result["active"], -1)
@@ -113,7 +121,7 @@ class Actions:
     def answer(self, scene, i):
         answer = tracking_answer(scene, self.traj[i])
         steer, accel = self.controls[i].T
-        answer.update(lever=int(self.lever[i]),
+        answer.update(lever=int(self.lever[i]), intent=int(self.intent[i]),
                       controls=dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=accel.tolist()))
         return answer
 
@@ -277,7 +285,10 @@ class V3Driver:
     def infer(self, obs):
         """준비된 관측을 사용하는 오프라인 평가도 같은 입력 행과 결과 버퍼를 거친다."""
         for key, dst in views(self.rows[0]).items():
-            np.copyto(dst, obs[key])
+            if key == "corridor_meta" and obs[key].shape == (5,):
+                dst[:5], dst[5:] = obs[key], (0., -1.)
+            else:
+                np.copyto(dst, obs[key])
         ego = obs["ego_hist"][-1]
         self.state[0] = ego[3], ego[6], 0, 0, 1
         a = self.replay(1)

@@ -438,6 +438,8 @@ inline Hypotheses predict_objects(const Lanes& l,const std::vector<Object>& obje
 
 // ---- Stations ---------------------------------------------------------------------------------------------
 struct Stations {
+    // Optional next exit, independent of immediate left/right lane availability.
+    double exit_delta=0,exit_distance_m=-1;
     std::vector<double> width,left,right,edge_left,edge_right,v_ref;
     std::vector<std::uint8_t> junction,covered,own_on,left_on,right_on;
 };

@@ -91,7 +91,11 @@ class FeatureCache:
             rows = slice(i, i+self.batch)
             n = len(paths[rows])
             for k in self.o:
-                self.o[k][:n].copy_(torch.from_numpy(data[k][rows]), non_blocking=True)
+                src = torch.from_numpy(data[k][rows])
+                if k == "corridor_meta" and src.size(-1) == 5:
+                    src = torch.nn.functional.pad(src, (0, 2))
+                    src[:, -1] = -1
+                self.o[k][:n].copy_(src, non_blocking=True)
             self.p[:n].copy_(torch.from_numpy(paths[rows]), non_blocking=True)
             self.u[:n].copy_(torch.from_numpy(controls[rows]), non_blocking=True)
             self.graph.replay()

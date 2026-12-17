@@ -488,6 +488,14 @@ def road_features(o, paths, corners):
     no_route = ~own_on & ~has_branch
     credit = torch.where(in_own | no_route, 1.,
                          torch.where(in_branch, torch.where(own_on, .60, 1.), 0.))
+    meta = o["corridor_meta"]
+    if meta.shape[1] >= 7:  # Pre-5B archives have no explicit exit requirement.
+        delta, deadline = meta[:, 5:6, None], meta[:, 6:7, None]
+        multi = (delta.abs() >= 2) & (deadline >= 0) & (deadline <= 260)
+        target_lane = torch.where(delta > 0, at[..., 9], at[..., 8])
+        toward = (target_lane != 0) & ((d-target_lane).abs() <= half)
+        step = torch.where(toward, 1., torch.where(d.abs() <= half, .5, 0.))
+        credit = torch.where(multi, step * (progress <= deadline), credit)
     ds = torch.diff(progress, dim=-1, prepend=torch.zeros_like(progress[..., :1]))
     earned = (credit * ds).sum(-1)
     target = interpolate(ref[..., 15], idx).sum(-1)*CFG.dt

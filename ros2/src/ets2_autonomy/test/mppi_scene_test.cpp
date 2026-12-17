@@ -241,6 +241,22 @@ TEST(MppiScene,CurvesPastTheRouteLine) {
     for(const auto& r:every) {EXPECT_GE(r[0].get<double>(),240);EXPECT_LE(r[0].get<double>(),340);}
 }
 
+/// @brief 다음 출구까지 필요한 차로 수와 이동 마감 거리를 보존한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(MppiScene,ExitBeyondNeighbour) {
+    Fixture f;
+    auto& w=f.c.w;
+    w.path_s=10;
+    w.route={{180,{2,3},0,150}};
+    nlohmann::json data;
+    S::exit_requirement(data,w);
+    EXPECT_EQ(data["exit_need"]["delta"],2);
+    EXPECT_EQ(data["exit_need"]["distance_m"],140);
+    w.route={{180,{0},3,150}};
+    S::exit_requirement(data,w);
+    EXPECT_EQ(data["exit_need"]["delta"],-3);
+}
+
 /// @brief 교차로 경계에서 차로 선분 분할
 TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
     Fixture f;

@@ -341,6 +341,21 @@ inline std::optional<nlohmann::json> near_if_fresh(const perception::LocalObstac
     return near_field(map,t_s,ego,s);
 }
 
+// 출구의 허용 순위는 왼쪽부터 0. 음수는 왼쪽, 양수는 오른쪽이다.
+// 직전 차로 증감으로 현재 순위를 입구에 대응할 수 없으면 추정하지 않는다.
+inline void exit_requirement(nlohmann::json& data,const World& w) {
+    if(!w.lane) return;
+    for(const auto& e:w.route) {
+        const double ahead=e.deadline_s()-w.path_s;
+        if(ahead<0 || e.lanes_ok.empty()) continue;
+        if(e.lane<0 || !route_lanes_hold(*w.lane,w.path_s,e.s)) return;
+        int target=e.lanes_ok.front();
+        for(int k:e.lanes_ok) if(std::abs(k-e.lane)<std::abs(target-e.lane)) target=k;
+        data["exit_need"]={{"delta",target-e.lane},{"distance_m",ahead}};
+        return;
+    }
+}
+
 // 한 차로 파일에는 여러 갈림길이 들어간다. 같은 교차로를 지나는 이웃 차로의
 // lanes_ok를 입구 순위와 대조하여 그 다음 분기의 요구를 앞 구간에 적용하지 않는다.
 inline double on_route_until(const World& w,const LanePath& lane,const std::vector<Junction>& junctions) {

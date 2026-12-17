@@ -90,7 +90,7 @@ def observe(decoder, scene):
     goal = (scene.get("goal") or {}).get("d_m", np.inf)
     line = min(line, goal)
     cap = speed_profile(dict(scene, ego=dict(ego, style=geometry["ego"]["style"])), pf, st, line, decoder.cfg)
-    return SimpleNamespace(pf=pf, st=st, cap=cap, end=end, traffic=traffic, lights=lights,
+    return SimpleNamespace(pf=pf, st=st, exit_need=scene.get("exit_need"), cap=cap, end=end, traffic=traffic, lights=lights,
                            stop_decel=decoder.cfg.stop_decel,
                            goal=goal, line=line)
 
@@ -209,15 +209,26 @@ def body_scores(scene, world, paths):
         need = scorer.GAP_M + scorer.GAP_S * paths[..., 3, None]
         ratio = np.where(ahead, gap/need, 1.).min((1, 2)).clip(0, 1)
         no_col = np.where(hit, 0., .2 + .8*ratio)
-    return no_col, drivable, valid_obs_mask
+    return no_col, drivable, valid_obs_mask, edge
+
+
+def exit_targets(world):
+    """Signed lane ranks increase to the right. A missing requirement keeps legacy scoring."""
+    need = getattr(world, "exit_need", None)
+    st = world.st
+    if not need or abs(need["delta"]) < 2 or not 0 <= need["distance_m"] <= 260:
+        return st.left_on, st.right_on, False
+    right = need["delta"] > 0
+    return np.isfinite(st.left) & (not right), np.isfinite(st.right) & right, True
 
 
 def route_progress(world, progress, offset):
     """Discount parallel lanes only while the current lane remains on route."""
     st, pf = world.st, world.pf
     i = np.rint((progress - pf.s[0])/road.STATION_M).astype(int).clip(0, len(pf.s)-1)
-    left = st.left_on[i] & np.isfinite(st.left[i])
-    right = st.right_on[i] & np.isfinite(st.right[i])
+    l, r, multi = exit_targets(world)
+    left = l[i] & np.isfinite(st.left[i])
+    right = r[i] & np.isfinite(st.right[i])
     branch = np.minimum(np.where(left, np.abs(offset - st.left[i]), np.inf),
                         np.where(right, np.abs(offset - st.right[i]), np.inf))
     half = st.width[i]/2
@@ -225,6 +236,10 @@ def route_progress(world, progress, offset):
     in_branch = branch <= half
     no_route = ~st.own_on[i] & ~(left | right)
     credit = np.where(in_own | no_route, 1., np.where(in_branch, np.where(st.own_on[i], .60, 1.), 0.))
+    if multi:
+        # One move toward the exit, staying, one move away. No credit past the missed turn.
+        credit = np.where(in_branch, 1., np.where(np.abs(offset) <= half, .5, 0.))
+        credit = np.where(progress <= world.exit_need["distance_m"], credit, 0.)
     ds = np.diff(progress, axis=1, prepend=0.)
     return (credit * ds).sum(1)
 
@@ -235,7 +250,7 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
     paths = decoder.paths(poses, speed)
     ego, dt = scene["ego"], decoder.cfg.dt
     sample = paths[:, 4::5]
-    no_col, drivable, valid = body_scores(scene, world, sample)
+    no_col, drivable, valid, edge = body_scores(scene, world, sample)
     progress, offset, *_ = road_teacher.project(world.pf, paths[..., :2])
     v = paths[..., 3]
     cap = np.interp(progress, world.pf.s, world.cap)
@@ -274,7 +289,7 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
             error = np.linalg.norm(paths[:, overlap, :2] - target, axis=-1).mean(1)
             continuity = np.exp(-.5 * error)
     quality = np.stack((prog, comfort, courtesy, continuity), -1)
-    return SimpleNamespace(paths=paths, angles=angle.numpy(), safety=safety, quality=quality,
+    return SimpleNamespace(paths=paths, edge=edge, angles=angle.numpy(), safety=safety, quality=quality,
                            valid_obs_mask=valid, score=total_score(safety, quality))
 
 

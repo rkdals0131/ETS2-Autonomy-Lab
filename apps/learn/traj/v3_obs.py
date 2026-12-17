@@ -13,7 +13,7 @@ P0_SHAPES = dict(ego_hist=(5, 10), prev_plan=(16, 5), prev_valid=(16,), rig_bodi
               map=(96, 10, 11), map_attr=(96, 10), signals=(24, 12), signal_type=(24,),
               agents=(32, 5, 11), agent_attr=(32, 12), poses=(157, 3))
 # Preserve the metre grid, including the rear overhang and the entire 260 m horizon.
-SHAPES = dict(P0_SHAPES, corridor=(291, 16), corridor_meta=(5,))
+SHAPES = dict(P0_SHAPES, corridor=(291, 16), corridor_meta=(7,))
 WIDTH = sum(math.prod(shape) for shape in SHAPES.values())
 
 
@@ -49,7 +49,7 @@ def _packer():
 # 녹화나 교사 장면에 포함될 수 있는 미래 정답은 전송하지 않는다.
 _HISTORY = ("t", "stamp_s", "pose", "ego", "objects")
 _SCENE = (*_HISTORY, "objects_past", "blinker_state", "route", "lanes", "speed_limits", "curves",
-          "junctions", "goal", "lights", "semaphores", "stop")
+          "junctions", "goal", "lights", "semaphores", "stop", "exit_need")
 
 
 def _encode(value):

@@ -13,7 +13,7 @@ struct Observation {
     float ego_hist[5][10],prev_plan[16][5],prev_valid[16],rig_bodies[4][10];
     float map[96][10][11],map_attr[96][10],signals[24][12],signal_type[24];
     float agents[32][5][11],agent_attr[32][12],poses[157][3];
-    float corridor[291][16],corridor_meta[5];
+    float corridor[291][16],corridor_meta[7];
 };
 struct Details {
     int64_t ids[32];

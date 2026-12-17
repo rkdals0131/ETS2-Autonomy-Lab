@@ -83,7 +83,7 @@ class Episode:
         self.edges = self.all_zero = 0
         self.dropped = np.zeros(4, np.int64)
 
-    def record(self, pool, actions, i, observe_ms, infer_ms):
+    def record(self, pool, actions, i, observe_ms, infer_ms, edges):
         info, row = pool.details[i], pool.rows[i]
         elapsed = observe_ms+infer_ms
         if not self.first_ms:
@@ -110,7 +110,10 @@ class Episode:
             if self.dump:
                 answer = actions.answer(s, i)
                 answer.update(branch=self.branch, solve_ms=elapsed)
-                self.dump.write(_line(dict(scene=s, answer=answer)))
+                # Keep counterfactual diagnostics out of the scene consumed by the policy.
+                candidates = dict(choice=int(actions.choice[i]), terms=actions.heads[i].tolist(),
+                                  first_command=actions.commands[i, :, 0].tolist(), edge_m=edges[i].tolist())
+                self.dump.write(_line(dict(scene=s, answer=answer, candidates=candidates)))
         self.edges += int(edge > .05 and not self.off)
         self.off = edge > .05
         self.all_zero += int(actions.all_zero[i])
@@ -175,8 +178,11 @@ class Group:
             self.timing["gpu_s"] += gpu/1000
             self.timing["h2d_s"] += tx/1000
             self.timing["d2h_s"] += rx/1000
+            edges = None
+            if any(self.slots[k].dump for k in self.pending):
+                edges = net.result["features"][:len(self.pending), :, 5].cpu().numpy()
             for i, slot in enumerate(self.pending):
-                self.slots[slot].record(pool, actions, i, self.observe_ms, tx+gpu+rx)
+                self.slots[slot].record(pool, actions, i, self.observe_ms, tx+gpu+rx, edges)
             start = time.perf_counter()
             actions.submit(pool)
             self.timing["submit_s"] += time.perf_counter()-start

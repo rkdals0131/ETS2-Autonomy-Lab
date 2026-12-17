@@ -15,8 +15,8 @@ from .v3_road_data import safety_legal
 from mppi import planner
 
 ROOT = cf.LEARN / "runs/v3-stage5"
-V2 = ROOT / "v2"
-PAIR_ROOT = V2 / "pairs"
+CACHE_ROOT = ROOT / "5b"
+PAIR_ROOT = CACHE_ROOT / "pairs"
 sys.path.insert(0, str(cf.REPO / "apps/sim/python"))
 import closed_loop as loop
 
@@ -85,6 +85,18 @@ def plan(parent, seconds):
 
 
 def sources(role):
+    # Filter both returns and pairs before reading old traces without road_end.
+    # This only selects learning examples. Evaluation plans remain unchanged.
+    from map_sanity import check_run
+    for row, folder in recorded_runs(role):
+        report = check_run(row)
+        if report["ok"]:
+            yield row, folder
+        else:
+            print("학습 자료 제외", row["name"], report["counts"], flush=True)
+
+
+def recorded_runs(role):
     for row in cf.read_plan(role):
         yield row, cf.ROOT / role / row["name"]
     folder = ROOT if role == "train" else ROOT / "baseline-e5"
@@ -104,13 +116,19 @@ def waiting(scene):
     return stop.get("reason") in (1, 2, 3, 4, 5, 6) and 0 <= stop.get("distance_m", -1) <= 12
 
 
+def closed_road(scene):
+    """A stop next to a physical road end cannot supervise an unobstructed restart."""
+    end = scene.get("road_end") or {}
+    return end.get("reason") in ("player_blocked", "road_end", "lane_end") and end["distance_m"] <= 30
+
+
 def sample(scene):
     ego = scene["ego"]
     cap = min((v for v in (ego.get("set_speed"), ego.get("speed_limit")) if v and v > 0), default=25.0)
     road = scene["route"]
     tangent = np.subtract(road[1][:2], road[0][:2]) if len(road) > 1 else (1.0, 0.0)
     heading = scene["pose"][2] + np.arctan2(tangent[1], tangent[0])
-    return (scene["t"], *scene["pose"][:2], heading, cap, waiting(scene), ego["v"])
+    return (scene["t"], *scene["pose"][:2], heading, cap, waiting(scene), ego["v"], closed_road(scene))
 
 
 class Outcome:
@@ -151,7 +169,10 @@ class Outcome:
                 if x["acc"][0] == 6 and not active:
                     self.emergency.append(x["t"])
                 active = x["acc"][0] == 6
-        self.t, x, y, h, cap, wait, v = np.asarray(samples).reshape(-1, 7).T
+        rows = np.asarray(samples)
+        # Older post traces have seven columns, with no evidence of physical closure.
+        self.closed = rows[:, 7].astype(bool) if rows.shape[1] == 8 else np.zeros(len(rows), bool)
+        self.t, x, y, h, cap, wait, v = rows[:, :7].T
         dx, dy = np.diff(x), np.diff(y)
         self.dist = np.r_[0.0, np.cumsum(np.hypot(dx, dy))]
         self.progress = dx * np.cos(h[:-1]) + dy * np.sin(h[:-1])
@@ -167,6 +188,8 @@ class Outcome:
         ):
             return 0.0, "violation"
         i, j = np.searchsorted(self.t, [start - 1e-6, end + 1e-6])
+        if terminal and self.reason in ("standing", "lane_end") and self.closed[i:j].any():
+            return None, "blocked_road"
         if terminal and self.reason == "lane_end":
             distance = self.dist[-1] - self.dist[min(i, len(self.t) - 1)]
             return 0.1 * min(distance / 100.0, 1.0), "lane_end"
@@ -177,6 +200,8 @@ class Outcome:
             if (
                 (self.dist[i + 150 : j] - self.dist[i : j - 150] < 3.0) & (waits[151:] == waits[:-151])
             ).any():
+                if self.closed[i:j].any():
+                    return None, "blocked_road"
                 return 0.15, "stalled"
         acc, brakes = (sum(start <= u <= end for u in group) for group in (self.emergency, self.brakes))
         if terminal and self.reason == "arrived":
@@ -197,7 +222,7 @@ def command(scene, answer):
 
 
 def stream_a(role, row, folder):
-    out = V2 / "cache" / role / "returns" / (row["name"] + ".npz")
+    out = CACHE_ROOT / "cache" / role / "returns" / (row["name"] + ".npz")
     if out.exists():
         return
     samples, batch = [], []
@@ -255,7 +280,8 @@ def pack_pair(role, case, source=PAIR_ROOT):
         reasons.append(reason)
     out.parent.mkdir(parents=True, exist_ok=True)
     with np.load(src) as z, out.open("xb") as f:
-        np.savez_compressed(f, **z, value=returns, reason=reasons, kind=case["kind"], t=case["t"])
+        terms = np.column_stack((z["safety"], z["quality"], returns))
+        np.savez_compressed(f, **z, terms=terms, value=returns, reason=reasons, kind=case["kind"], t=case["t"])
     return True
 
 
@@ -263,7 +289,7 @@ def audit(role, pair_root=PAIR_ROOT):
     import torch
     from .v3 import terminal_features
 
-    cache = V2 / "cache" / role
+    cache = CACHE_ROOT / "cache" / role
     pairs = read(pair_root / f"{role}-observed.json")
     sources_by_name = {row["name"]: row for row, _ in sources(role)}
     samples, bad, red = 0, 0, []
@@ -361,7 +387,7 @@ if __name__ == "__main__":
             list(pool.map(pack_return, ((args.role, row, folder) for row, folder in sources(args.role))))
     else:
         result = audit(args.role)
-        save(V2 / f"{args.role}-audit.json", result)
+        save(CACHE_ROOT / f"{args.role}-audit.json", result)
         print(result)
         if not result["passed"]:
             raise SystemExit(1)
