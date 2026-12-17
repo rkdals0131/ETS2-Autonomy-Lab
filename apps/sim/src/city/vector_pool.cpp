@@ -93,7 +93,9 @@ void Pool::snapshot_copy(int source,int target) {
     const auto& src=slots.at(source);
     if(!src.sim || src.finished) throw std::logic_error("실행 중인 슬롯이 필요합니다.");
     auto& dst=slots.at(target);
-    if(!dst.branch && dst.sim.use_count()==1 && dst.config==src.config)
+    // 다른 지도의 슬롯을 덮어써도 이전 차체·지도 해제는 첫 쓰기에서 한다.
+    // 행동 트리 재사용 가능 여부는 CitySim::fork에서 판단한다.
+    if(!dst.branch && dst.sim.use_count()==1)
         previous[target]=std::move(dst.sim);
     dst=src;
     dst.branch=true;
