@@ -88,6 +88,26 @@ CITY_API int city_vec_state(Pool* pool,int slot,State* state) {
     });
 }
 
+// 시각화 워커에서만 읽는다. 정책 입력 버퍼에는 넣지 않는다.
+CITY_API int city_vec_dashboard(Pool* pool,int index,double* data) {
+    return city::call(pool,[&]{
+        const auto& slot=pool->slots.at(index);
+        if(!slot.sim) throw std::logic_error("시작하지 않은 슬롯입니다.");
+        const auto& drive=slot.sim->powertrain();
+        data[0]=drive.gear;
+        data[1]=drive.applied.brake;
+        data[2]=drive.applied.throttle;
+    });
+}
+
+CITY_API int city_vec_branch_mode(Pool* pool,int index,int hybrid) {
+    return city::call(pool,[&]{
+        auto& slot=pool->slots.at(index);
+        if(!slot.branch) throw std::logic_error("분기 직후에만 모드를 바꿀 수 있습니다.");
+        slot.hybrid=hybrid!=0;
+    });
+}
+
 CITY_API int city_vec_snapshot_copy(Pool* pool,int source,int target,const char* out,double duration) {
     return city::call(pool,[&]{
         if(out && !(duration>0 && std::isfinite(duration))) throw std::invalid_argument("분기 기록에는 양의 주행 시간이 필요합니다.");

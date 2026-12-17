@@ -295,6 +295,7 @@ public:
     CityTraffic& traffic() {return traffic_;}
     const CityMetrics& metrics() const {return metrics_;}
     double graph_load_ms() const {return graph_load_ms_;}
+    const sim::Powertrain& powertrain() const {return powertrain_;}
     double time() const {return t_;}
     struct Ego {double x,y,z,yaw,v,a,hitch;};
     Ego ego() const {return {x_,y_,z_,yaw_,v_,a_,hitch_};}
