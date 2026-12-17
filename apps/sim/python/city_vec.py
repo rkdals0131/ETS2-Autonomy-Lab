@@ -46,6 +46,7 @@ def library():
         "sample": (count, handle, count, pointer(ct.c_char_p)),
         "scene": (count, handle, count, pointer(ct.c_char_p)),
         "submit": (count, handle, count, count, array(np.float32), array(np.float32), array(np.int32), array(np.uint8), array(np.int32)),
+        "assertive": (count, handle, count),
         "branch_mode": (count, handle, count, count),
         "dashboard": (count, handle, count, pointer(ct.c_double)),
         "state": (count, handle, count, pointer(State)),
@@ -150,9 +151,11 @@ class CityVec:
         result["end"] = row.end.decode("utf-8")
         return result
 
-    def snapshot_copy(self, source, target, *, out=None, duration=0., hybrid=None):
+    def snapshot_copy(self, source, target, *, out=None, duration=0., hybrid=None, assertive=False):
         """현재 상태를 공유하고 첫 쓰기 전에 분리한다. 이후 step_until_policy로 요청을 다시 받는다."""
         self._call(self.lib.city_vec_snapshot_copy, source, target, str(out).encode() if out else None, duration)
+        if assertive:
+            self._call(self.lib.city_vec_assertive, target)
         if hybrid is not None:
             self._call(self.lib.city_vec_branch_mode, target, int(hybrid))
         self.count = 0

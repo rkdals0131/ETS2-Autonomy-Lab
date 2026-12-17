@@ -160,6 +160,10 @@ Injection parse_injection(const std::string& text);
 class CityTraffic {
 public:
     void reset(const Graph* graph,const Signals* signals,const TrafficParams& params,uint64_t seed);
+    void make_assertive() {
+        p_.ai_style="assertive";
+        for(auto& vehicle:vehicles) assign_style(vehicle);
+    }
     void bind_signals(const Signals& signals) {sig_=&signals;}
     // Fill the lanes at the initial density, away from the ego's movers.
     void populate(const std::vector<Mover>& ego);

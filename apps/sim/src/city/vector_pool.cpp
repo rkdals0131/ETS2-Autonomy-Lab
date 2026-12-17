@@ -113,6 +113,10 @@ void Pool::detach() {
         auto& slot=slots[copies[j]];
         auto obs=std::make_shared<v3::History>(*slot.observation);
         slot.sim=slot.sim->fork(std::move(previous[copies[j]]));
+        if(slot.assertive) {
+            slot.sim->traffic().make_assertive();
+            slot.assertive=false;
+        }
         slot.observation=std::move(obs);
         if(!slot.branch_out.empty()) slot.sim->record_branch(std::move(slot.branch_out),slot.branch_duration);
         slot.branch=false;

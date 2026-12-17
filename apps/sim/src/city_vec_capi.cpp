@@ -125,6 +125,14 @@ CITY_API int city_vec_branch_mode(Pool* pool,int index,int hybrid) {
     });
 }
 
+CITY_API int city_vec_assertive(Pool* pool,int index) {
+    return city::call(pool,[&]{
+        auto& slot=pool->slots.at(index);
+        if(!slot.branch) throw std::logic_error("분기 직후에만 교통 성향을 바꿀 수 있습니다.");
+        slot.assertive=true;
+    });
+}
+
 CITY_API int city_vec_snapshot_copy(Pool* pool,int source,int target,const char* out,double duration) {
     return city::call(pool,[&]{
         if(out && !(duration>0 && std::isfinite(duration))) throw std::invalid_argument("분기 기록에는 양의 주행 시간이 필요합니다.");

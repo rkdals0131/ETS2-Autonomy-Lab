@@ -263,28 +263,37 @@ def stream_a(role, row, folder):
     print(role, row["name"], len(kept), flush=True)
 
 
+def pair_values(role, case, source, *, origin=None, group="branches"):
+    row = case["row"]
+    returns, reasons = [], []
+    for k in (0, 1):
+        folder = source / group / role / f"{row['name']}-{case['index']}-{k}"
+        with (folder / "post.jsonl").open() as f:
+            samples = list(map(json.loads, f))
+        if not samples:
+            cf.require_complete(folder)
+            print(f"8초 이후 표본 없음 {folder}", flush=True)
+            return None
+        result = Outcome(row, folder, samples, branch=(role, case["t"]), origin=origin)
+        value, reason = result.post(case["t"])
+        if result.end < case["t"] + 8.0 - 1e-6 or value is None:
+            print(f"8초 뒤 수익을 관측하지 못함 {folder} {result.reason}", flush=True)
+            return None
+        returns.append(value)
+        reasons.append(reason)
+    return returns, reasons
+
+
 def pack_pair(role, case, source=PAIR_ROOT, *, origin=None):
     row = checked(role, case["row"])
     src = source / "cases" / role / row["name"] / f"{case['index']}.npz"
     out = source / "cache" / role / "pairs" / (row["name"] + f"-{case['index']}.npz")
     if out.exists():
         return True
-    returns, reasons = [], []
-    for k in (0, 1):
-        folder = source / "branches" / role / f"{row['name']}-{case['index']}-{k}"
-        with (folder / "post.jsonl").open() as f:
-            samples = list(map(json.loads, f))
-        if not samples:
-            cf.require_complete(folder)
-            print(f"8초 이후 표본 없음 {folder}", flush=True)
-            return False
-        result = Outcome(row, folder, samples, branch=(role, case["t"]), origin=origin)
-        value, reason = result.post(case["t"])
-        if result.end < case["t"] + 8.0 - 1e-6 or value is None:
-            print(f"8초 뒤 수익을 관측하지 못함 {folder} {result.reason}", flush=True)
-            return False
-        returns.append(value)
-        reasons.append(reason)
+    result = pair_values(role, case, source, origin=origin)
+    if result is None:
+        return False
+    returns, reasons = result
     out.parent.mkdir(parents=True, exist_ok=True)
     with np.load(src) as z, out.open("xb") as f:
         terms = np.column_stack((z["safety"], z["quality"], returns))

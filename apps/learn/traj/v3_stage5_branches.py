@@ -261,10 +261,10 @@ def copy_candidates(pool, decoder, role, source, case, targets, batch, root):
         paths, commands = z["paths"], z["controls"]
     angle = decoder.states(start, commands)[-1].numpy()
     controls = np.stack((angle / planner.WHEEL_PER_APPLIED, commands[..., 1]), axis=-1).astype("f")
-    for k, folder in targets.items():
+    for (k, assertive), folder in targets.items():
         data.save(folder / "job.json", dict(k=k, case=case))
         slot = len(batch)
-        pool.snapshot_copy(source, slot, out=folder, duration=38.)
+        pool.snapshot_copy(source, slot, out=folder, duration=38., assertive=assertive)
         path = paths[k].astype(float)
         path[:, :2] = road.to_world(start["pose"], path[:, :2])
         path[:, 2] += start["pose"][2]
@@ -342,19 +342,42 @@ def replay_sources(pool, width, jobs, sources, stack):
         i += 1
 
 
-def drive(role, parent, jobs, cases, width=16, *, root=ROOT, sources=None):
+def compare_pair(role, case, root, origin):
+    normal = data.pair_values(role, case, root, origin=origin)
+    assertive = data.pair_values(role, case, root, origin=origin, group="assertive")
+    if not normal or not assertive:
+        return "incomplete"
+    a, b = normal[0], assertive[0]
+    product = (a[0]-a[1])*(b[0]-b[1])
+    return "reversed" if product < 0 else "stable" if product > 0 else "tie"
+
+
+def traffic_groups(role, cases, root, sources=None):
+    grouped = {}
+    for case in cases:
+        origin = sources[case["source"]] if sources else None
+        label = compare_pair(role, case, root, origin)
+        grouped.setdefault(label, []).append(case)
+    data.save(root / f"{role}-traffic.json", grouped)
+    return grouped
+
+
+def drive(role, parent, jobs, cases, width=16, *, root=ROOT, sources=None, check_assertive=False):
     """같은 원주행의 모든 분기점을 시각순으로 방문한다. 각 후보는 새 파일에만 쓴다."""
     cf.reject_locked(parent)
     todo = {}
+    if check_assertive and width < 4:
+        raise ValueError("두 교통 조건을 비교하려면 슬롯이 4개 이상 필요합니다.")
     for case in cases:
         row = data.checked(role, case["row"])
-        for k in (0, 1):
-            folder = root / "branches" / role / f"{row['name']}-{case['index']}-{k}"
+        for j in range(4 if check_assertive else 2):
+            k, assertive = j % 2, j >= 2
+            folder = root / ("assertive" if assertive else "branches") / role / f"{row['name']}-{case['index']}-{k}"
             if folder.exists():
                 cf.require_complete(folder)
                 continue
             points = todo.setdefault(row["name"], {})
-            points.setdefault(case["index"], (case, {}))[1][k] = folder
+            points.setdefault(case["index"], (case, {}))[1][k, assertive] = folder
     if not todo:
         return
     if sources is None:
@@ -389,11 +412,20 @@ if __name__ == "__main__":
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, choices=(2, 4, 8, 16, 32), default=16)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--check-assertive", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(1)
     if args.task == "plan":
         plan(args.role, 240 if args.role == "train" else 50, args.jobs)
     elif args.task == "drive":
-        drive(args.role, args.parent, args.jobs, data.read(ROOT / f"{args.role}-branches.json")[: args.limit], args.batch_size)
+        cases = data.read(ROOT / f"{args.role}-branches.json")[: args.limit]
+        drive(args.role, args.parent, args.jobs, cases, args.batch_size, check_assertive=args.check_assertive)
+        if args.check_assertive:
+            traffic_groups(args.role, cases, ROOT)
     elif args.task == "complete":
-        complete(args.role, args.parent, args.jobs, args.batch_size)
+        if args.check_assertive:
+            stable = data.read(ROOT / f"{args.role}-traffic.json").get("stable", [])
+            observed = [case for case in stable if data.pack_pair(args.role, case)]
+            data.save(ROOT / f"{args.role}-observed.json", observed)
+        else:
+            complete(args.role, args.parent, args.jobs, args.batch_size)

@@ -111,7 +111,7 @@ def select(rows, cap, seed):
     return result
 
 
-def collect(folder, out, model, jobs, cap, seed):
+def collect(folder, out, model, jobs, cap, seed, check_assertive=False):
     import torch
     from traj import v3_stage5_branches as branches
     from catalog.development import read_plan
@@ -138,7 +138,9 @@ def collect(folder, out, model, jobs, cap, seed):
         rows.append((row, cases))
     selected = select(rows, cap, seed)
     data.save(out/"train-branches.json", selected)
-    branches.drive("train", model, jobs, selected, root=out, sources=parents)
+    branches.drive("train", model, jobs, selected, root=out, sources=parents, check_assertive=check_assertive)
+    if check_assertive:
+        selected = branches.traffic_groups("train", selected, out, parents).get("stable", [])
     valid = [c for c in selected if data.pack_pair("train", c, out, origin=parents[c["source"]])]
     data.save(out/"train-observed.json", valid)
     print("observed", Counter(c["kind"] for c in valid))
@@ -151,10 +153,11 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--seed", type=int, default=570000)
     parser.add_argument("--visits", type=Path, help="collect from a completed vec_eval directory")
+    parser.add_argument("--check-assertive", action="store_true")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--cap", type=int, default=12, help="maximum pairs per kind (700 for Stage 5B)")
     args = parser.parse_args()
     if args.visits:
-        collect(args.visits, args.out, args.model, args.jobs, args.cap, args.seed)
+        collect(args.visits, args.out, args.model, args.jobs, args.cap, args.seed, args.check_assertive)
     else:
         data.save(args.out, dict(runs=visits(args.model, args.rounds, args.seed)))

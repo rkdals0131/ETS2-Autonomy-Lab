@@ -43,7 +43,7 @@ struct Slot {
     std::shared_ptr<const Graph> graph;
     std::shared_ptr<CitySim> sim;
     std::shared_ptr<v3::History> observation;
-    bool hybrid=false,finished=false,branch=false;
+    bool hybrid=false,finished=false,branch=false,assertive=false;
     int lever=0,intent=0;
     std::string branch_out;
     double branch_duration=0;
