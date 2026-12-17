@@ -102,7 +102,7 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     }
     out.lever_held=!e.armed?"the standby":e.lcc==Lcc::Yield?"the driver steers":e.lcc==Lcc::Off?"LCC off":
                    barrier_plaza(w,c.zone_settings)?"a barrier's plaza":nullptr;
-    c.planner_lever=input.policy_drives?(out.lever_held?std::nullopt:out.policy_lever):input.comparison_lever;
+    c.planner_lever=input.policy_drives && !out.lever_held?out.policy_lever:std::nullopt;
     c.begin();tree.tickOnce();c.end();
     out.tree_command=turn_signal_command(c);
     out.lever=published_lever(c);

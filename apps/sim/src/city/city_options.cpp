@@ -25,7 +25,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
         std::string a=argv[i];
         if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
         static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
-                                                    "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--ets2-parity","--direct-control","--traj-yaw"};
+                                                    "--turn-conflicts","--junction-c9","--make-room","--ets2-parity","--direct-control"};
         if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
         if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
         if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
@@ -38,12 +38,11 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
         opt["--no-samples"]="1";
         cfg.in_process=true;
     }
-    // 프리셋은 저장된 실험 계획의 예전 지연 설정과 궤적 추종 옵션보다 우선한다.
-    cfg.ets2_parity=opt.count("--ets2-parity")>0;
+    // 외부 정책에는 단건 실행과 도시 풀 모두 실게임의 가상 시계를 적용한다.
+    cfg.ets2_parity=opt.count("--ets2-parity") || opt.count("--traj-policy");
     if(cfg.ets2_parity) {
         opt["--direct-control"]="1";opt["--sample-every"]="0.1";
         opt["--policy-latency-ms"]="48";opt["--actuation-delay-ms"]="18";
-        opt["--no-driver-taps"]="1";opt.erase("--traj-yaw");
     }
     const auto get=[&](const char* k,const std::string& fallback="") {auto it=opt.find(k);return it==opt.end()?fallback:it->second;};
     cfg.graph_file=get("--graph");
@@ -76,7 +75,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     if(opt.count("--start")) {const auto v=numbers(opt["--start"]);cfg.start_x=v.at(0);cfg.start_y=v.at(1);if(v.size()>2) cfg.start_heading_deg=v[2];}
     if(opt.count("--goal")) {const auto v=numbers(opt["--goal"]);cfg.goal_x=v.at(0);cfg.goal_y=v.at(1);}
     cfg.goal_back_m=std::stod(get("--goal-back","60"));
-    cfg.traffic=!opt.count("--no-traffic");cfg.samples=!opt.count("--no-samples");cfg.route_goal=!opt.count("--no-goal");cfg.driver_taps=!opt.count("--no-taps") && !opt.count("--no-driver-taps");
+    cfg.traffic=!opt.count("--no-traffic");cfg.samples=!opt.count("--no-samples");cfg.route_goal=!opt.count("--no-goal");
     cfg.traffic_params.density_per_km=std::stod(get("--density","10"));
     cfg.traffic_params.spawn_per_hour_route=std::stod(get("--spawn-route","420"));
     cfg.traffic_params.spawn_per_hour_branch=std::stod(get("--spawn-branch","180"));
@@ -139,8 +138,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
         throw std::runtime_error("sample spacings must be positive");
     cfg.map_name=get("--map-name");cfg.commit=get("--commit");cfg.commit_dirty=get("--commit-dirty","0")=="1";
     cfg.provider_pipe=get("--provider-pipe");
-    cfg.traj_policy=get("--traj-policy");cfg.traj_lever=!opt.count("--traj-no-lever");cfg.direct_control=opt.count("--direct-control")>0;
-    cfg.traj_yaw=opt.count("--traj-yaw")>0;
+    cfg.traj_policy=get("--traj-policy");cfg.direct_control=opt.count("--direct-control")>0;
     // The provider runs as a child process: absolute paths.
     for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
         if(!path->empty()) *path=std::filesystem::absolute(*path).string();

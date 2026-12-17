@@ -1383,58 +1383,6 @@ void CityStyleLaunch() {
                 relaxed.time,dv/relaxed.time,relaxed.max_accel,brisk.time,dv/brisk.time,brisk.max_accel,relaxed.time/brisk.time);
 }
 
-// The trajectory follower against hand-solved values on a straight lane along +x.
-void CityTrajFollow() {
-    {
-        city::TrajFollow path;
-        const double pi=std::acos(-1.);
-        path.set({{0,0,0,10,pi-.1},{1,-10,0,10,-pi+.1},{2,-10,0,0,-pi+.1}});
-        LccMpc::Input in;
-        path.lateral(.5,-5,1,pi,in);
-        CHECK_NEAR(in.heading_error_rad,0,1e-9);
-        CHECK_NEAR(in.lateral_error_m,-1,1e-9);
-        CHECK_NEAR(in.curvature_preview[0],.02,1e-9);
-        CHECK_NEAR(in.curvature_preview[5],0,1e-9);
-    }
-    std::vector<std::array<double,2>> xy;
-    for(int i=0;i<=200;++i) xy.push_back({i*1.5,0.0});
-    LanePath lane(xy,4.5);
-    city::TrajFollow f;
-    f.gains.speed=1.5;f.gains.position=.5;
-    // 10 m/s along y = 1 from t = 0: on it at x = 5 at t = 0.5, 10 m/s -> no correction, a = 0.
-    std::vector<city::TrajFollow::Point> pts;
-    for(int k=0;k<=16;++k) pts.push_back({k*.5,k*5.0,1.0,10.0});
-    f.set(pts);
-    CHECK_NEAR(f.accel(.5,5,1,10,1),0,1e-9);
-    // 2 m behind the trajectory's point and 1 m/s slow: 1.5 x 1 + 0.5 x 2 = 2.5, clipped to the 1.0 allowed.
-    CHECK_NEAR(f.accel(.5,3,1,9,5),2.5,1e-9);
-    CHECK_NEAR(f.accel(.5,3,1,9,1),1.0,1e-9);
-    // The offset reference: 1 m left everywhere, heading 0.
-    f.project(lane);
-    auto r=f.reference(20);
-    CHECK(r.has_value());
-    if(r) {CHECK_NEAR(r->offset,1,1e-6);CHECK_NEAR(r->heading,0,1e-9);CHECK_NEAR(r->curvature,0,1e-9);}
-    // From y = 0 to y = 2 over x 0..20 then straight: slope 0.1 -> heading atan(0.1) at x = 10, offset 1.
-    pts.clear();
-    for(int k=0;k<=16;++k) {const double x=k*2.5;pts.push_back({k*.25,x,std::min(x,20.0)*.1,10.0});}
-    f.set(pts);f.project(lane);
-    r=f.reference(10);
-    if(r) {CHECK_NEAR(r->offset,1,1e-6);CHECK_NEAR(r->heading,std::atan(.1),1e-9);}
-    CHECK_NEAR(f.reference(30)->offset,2,1e-6);
-    // Standing: a trajectory that stays at x = 0 holds the truck with the hold brake.
-    f.set({{0,0,0,0},{8,0,0,0}});
-    CHECK_NEAR(f.accel(1,0,0,0,1),-f.gains.hold,1e-9);
-    // Fewer than two points: the previous trajectory stays.
-    f.set({{0,0,0,0}});
-    CHECK(f.ready());
-    // Past the last point (which still rolls at 0.11 m/s) the truck stands there: 0.5 m beyond it at 0.11 m/s,
-    // 1.5 x (0 - 0.11) + 0.5 x (10 - 10.5) = -0.415, then the hold brake.
-    f.set({{0,0,0,1},{1,10,0,.11}});
-    CHECK_NEAR(f.accel(2,10.5,0,.11,1),-f.gains.hold,1e-9);
-    CHECK_NEAR(f.accel(2,10.5,0,.8,1),1.5*(0-.8)+.5*(10-10.5),1e-9);
-}
-
-// A policy's controls from t 5 every 0.1 s: steering 0, 0.1, 0.3 (linear between, the slope the rate), requests 1, -2.
 // 곡선 둘과 직진 경로의 실제 교통 객체를 계획 입력으로 쓴다.
 std::vector<TrafficObject> turning_traffic() {
     auto doc=json::parse(turn_crossing());
@@ -1779,100 +1727,11 @@ void CityDirectControl() {
     CHECK(!d.ready());
 }
 
-// The plant of city_sim.cpp's control(): the acceleration follows the request with a 0.4 s lag, no rolling back.
-struct LagPlant {
-    double x=0,v=0,a=0;
-    void step(double request,double dt) {a+=(request-a)*dt/.4;v=std::max(0.0,v+a*dt);if(v==0) a=std::max(0.0,a);x+=v*dt;}
-};
-// An answer as sim_city builds it from a policy's rows: the truck's own point (t, x, v) first, then rows every
-// 0.5 s to 8 s along +x with the speed profile speed(dt) and its integral travel(dt).
-std::vector<city::TrajFollow::Point> answer(double t,double x,double v,const std::function<double(double)>& speed,const std::function<double(double)>& travel) {
-    std::vector<city::TrajFollow::Point> pts{{t,x,0,v}};
-    for(int k=1;k<=16;++k) pts.push_back({t+k*.5,x+travel(k*.5),0,speed(k*.5)});
-    return pts;
-}
-
-// Standing and starting from the trajectory alone, against hand-solved values and the plant in closed loop.
-void CityTrajFollowStandAndStart() {
-    city::TrajFollow f;
-    // A slow start: standing 1 s, then 0.5 m/s^2. Its travel 0.25 (dt - 1)^2: 1.44 m from 0.4 s to 3.4 s, 1 m in
-    // the first 3 s, so the feed-forward is 2 x 1 / 3^2 with no speed or position error at the start (the hold of
-    // a trajectory slower than 0.05 m/s for 1 s would brake here).
-    const auto slow_v=[](double dt) {return dt<=1?0.0:.5*(dt-1);};
-    const auto slow_s=[](double dt) {return dt<=1?0.0:.25*(dt-1)*(dt-1);};
-    f.set(answer(0,0,0,slow_v,slow_s));
-    CHECK_NEAR(f.travel(3.4)-f.travel(.4),1.44,1e-9);
-    CHECK_NEAR(f.accel(0,0,0,0,1),2.0/9,1e-9);
-    // The same answer every 0.5 s from where the truck is (each time standing 1 s first): the truck leaves.
-    {
-        LagPlant p;city::TrajFollow g;
-        for(int i=0;i<10*50;++i) {
-            const double t=i*.02;
-            if(i%25==0) g.set(answer(t,p.x,p.v,slow_v,slow_s));
-            p.step(g.accel(t,p.x,0,p.v,1),.02);
-        }
-        CHECK(p.x>1 && p.v>.1);
-        std::printf("slow start answered every 0.5 s: %.2f m, %.2f m/s after 10 s\n",p.x,p.v);
-    }
-    // Braking hard, then creeping: 10 m/s down to 2 m/s at 4 m/s^2 (12 m in 2 s), then 0.5 m/s^2 to a stand at 16 m
-    // at 6 s. On the trajectory the feed-forward is its slope, -4 m/s^2, not the mean over 3 s, 2 x (13.75 - 30) / 9.
-    const auto brake_v=[](double dt) {return dt<=2?10-4*dt:std::max(0.0,2-.5*(dt-2));};
-    const auto brake_s=[](double dt) {const double u=std::min(dt,2.0),w=std::clamp(dt-2,0.0,4.0);return 10*u-2*u*u+2*w-.25*w*w;};
-    f.set(answer(0,0,10,brake_v,brake_s));
-    CHECK_NEAR(f.travel(3),13.75,1e-9);
-    CHECK_NEAR(f.accel(0,0,0,10,1),-4,1e-9);
-    CHECK_NEAR(f.accel(.5,4.5,0,8,1),-4,1e-9);
-    // The plant follows it from 10 m/s: at 2 s within 1 m of its 12 m and 0.5 m/s of its 2 m/s (the 3 s mean leaves
-    // the truck 1.8 m ahead at 3.0 m/s), then stands within 0.5 m of 16 m.
-    {
-        LagPlant p;p.v=10;city::TrajFollow g;
-        g.set(answer(0,0,10,brake_v,brake_s));
-        double x2=0,v2=0;
-        for(int i=0;i<10*50;++i) {
-            const double t=i*.02;
-            if(i==100) {x2=p.x;v2=p.v;}
-            p.step(g.accel(t,p.x,0,p.v,1),.02);
-        }
-        CHECK(std::abs(x2-12)<1 && std::abs(v2-2)<.5);
-        CHECK(p.v==0 && std::abs(p.x-16)<.5);
-        std::printf("hard braking then creeping: %.2f m, %.2f m/s at 2 s; stands at %.2f m\n",x2,v2,p.x);
-    }
-    // Standing: 0.1 m/s for 8 s travels 0.8 m, under hold_travel_m: the hold brake, also for a truck rolling at 0.3.
-    const auto creep_v=[](double) {return .1;};
-    const auto creep_s=[](double dt) {return .1*dt;};
-    f.set(answer(0,0,.1,creep_v,creep_s));
-    CHECK_NEAR(f.accel(0,0,0,.3,1),-f.gains.hold,1e-9);
-    // 0.2 m/s for 8 s travels 1.6 m: the truck on it at 0.2 m/s gets no correction and no feed-forward.
-    f.set(answer(0,0,.2,[](double) {return .2;},[](double dt) {return .2*dt;}));
-    CHECK_NEAR(f.accel(0,0,0,.2,1),0,1e-9);
-    // 7.6 s into a 1 m/s trajectory 0.4 m are left: held below hold_speed, not above it.
-    f.set(answer(0,0,1,[](double) {return 1.0;},[](double dt) {return dt;}));
-    CHECK_NEAR(f.accel(7.6,7.6,0,.4,1),-f.gains.hold,1e-9);
-    CHECK(f.accel(7.6,7.6,0,.6,1)>-f.gains.hold);
-    // A stop 25 m ahead from 10 m/s (2 m/s^2, standing from 5 s), answered every 0.5 s from where the truck is
-    // with the deceleration that stands at x = 25 from the truck's speed now (not its lagging acceleration): the
-    // truck stands within a metre short of x = 25 or at most 0.25 m past it.
-    {
-        LagPlant p;p.v=10;city::TrajFollow g;
-        for(int i=0;i<20*50;++i) {
-            const double t=i*.02;
-            if(i%25==0) {
-                const double room=std::max(.01,25-p.x),d=p.v*p.v/(2*room),stop=d>0?p.v/d:0;
-                const double v0=p.v;
-                g.set(answer(t,p.x,v0,[=](double dt) {return dt<stop?v0-d*dt:0.0;},
-                             [=](double dt) {const double u=std::min(dt,stop);return v0*u-.5*d*u*u;}));
-            }
-            p.step(g.accel(t,p.x,0,p.v,1),.02);
-        }
-        CHECK(p.v==0 && p.x<=25.25 && p.x>24);
-        std::printf("stop answered every 0.5 s at x = 25: stands at %.2f m\n",p.x);
-    }
-}
-
 city::CityConfig trajectory_road(const std::filesystem::path& dir,const json& events) {
     auto doc=json::parse(crossing(true,false));
     auto& lanes=doc["lanes"];
-    auto left=lane("r:a:f:1","road","a1",0,true,line(-300,3.75,-10,3.75),{},{});
+    // 왼쪽 차로 파일이 끝나는 x=300까지 그래프에도 같은 도로가 있어야 한다.
+    auto left=lane("r:a:f:1","road","a1",0,true,line(-300,3.75,300,3.75),{},{});
     for(auto& l:lanes) if(l["id"]=="r:a:f:0") {l["left"]="r:a:f:1";l["rank"]=1;}
     left["right"]="r:a:f:0";
     lanes.push_back(left);
@@ -1891,7 +1750,7 @@ city::CityConfig trajectory_road(const std::filesystem::path& dir,const json& ev
 void CityStripMatch() {
     const auto dir=folder("strip");
     auto cfg=trajectory_road(dir,json::array());
-    cfg.direct_control=true;cfg.driver_taps=false;
+    cfg.direct_control=true;
     city::CitySim sim(cfg);
     sim.reset();
     const auto initial=sim.ego_lane();
@@ -1901,7 +1760,7 @@ void CityStripMatch() {
     sim.place(-240,3.8,0);
     CHECK(sim.step());
     CHECK(sim.ego_lane()==next);
-    CHECK(sim.lateral_now().path_id==1 && sim.metrics().lateral.policy_refinds==0);
+    CHECK(sim.lateral_now().path_id==1);
     sim.place(-230,8,0);
     sim.step();
     CHECK(sim.ego_lane()==-1);
@@ -2131,7 +1990,7 @@ void CityDirectStoppedCar() {
     auto cfg=trajectory_road(dir,json::array());
     write(dir/"lane.json",lane_file({{-300,0},{-244,0},{-237,-4.5},{300,-4.5}},4.5,json::array(),7));
     write(dir/"lane.left.json",lane_file({{-300,4.5},{-244,4.5},{-237,0},{300,0}},4.5,json::array(),6));
-    cfg.direct_control=true;cfg.driver_taps=false;cfg.sample_every_s=.1;cfg.log_dt=.02;
+    cfg.direct_control=true;cfg.sample_every_s=.1;cfg.log_dt=.02;
     cfg.start_speed_kmh=5.33;cfg.episode_s=20;cfg.start_gear=5;cfg.trailer=false;
     cfg.policy_latency_ms=48;cfg.actuation_delay_ms=18;
     cfg.injections.push_back(city::parse_injection("pos=-222,0,0;at=0;stand=1"));
@@ -2148,7 +2007,7 @@ for line in sys.stdin:
     while(sim.step()) {}
     sim.finish();
     const auto& m=sim.metrics();
-    CHECK(m.end_reason=="timeout" && m.collisions==0 && m.lateral.policy_refinds==0);
+    CHECK(m.end_reason=="timeout" && m.collisions==0);
     CHECK(sim.lateral_now().path_id==7 && sim.lateral_now().offset>4);
     CHECK(sim.ego().v<.01 && sim.ego().x< -222-4.658);
     // 첫 관측도 48 ms 지연을 거쳐 60 ms 제어 주기부터 쓰며 그 전에는 가속하지 않는다.
@@ -2181,7 +2040,7 @@ void CityDirectSearchStop() {
     const auto dir=folder("direct_search");
     auto cfg=trajectory_road(dir,json::array());
     write(dir/"lane.json",lane_file({{-300,0},{-219,0}},3.75,json::array(),7));
-    cfg.direct_control=true;cfg.driver_taps=false;cfg.sample_every_s=.1;cfg.log_dt=.02;
+    cfg.direct_control=true;cfg.sample_every_s=.1;cfg.log_dt=.02;
     cfg.start_speed_kmh=5.3;cfg.episode_s=7;
     write(dir/"policy.py",R"(import sys, json
 for line in sys.stdin:
@@ -2208,111 +2067,65 @@ for line in sys.stdin:
 #endif
 }
 
-// A planner-initiated change keeps its target even while the truck is on the starting side.
-void CityTrajKeepsTheTargetLane() {
-#ifndef ETS2_PYTHON
-    std::printf("no Python: skipped\n");
-#else
-    const auto dir=folder("traj_change");
-    const json events=json::array({{{"type","route_lane_mismatch"},{"s",250.0},{"lanes_ok",{0}},{"lane",1}}});
-    auto cfg=trajectory_road(dir,events);
+// REQ-ETS-TRAJECTORY. 같은 두 차로에서 규칙 스택이 실제로 변경한 궤적과 조향을
+// 기록한다. 정책의 차로 변경 선택과 직진 선택을 같은 경로 불일치 조건에서 실행한다.
+void recorded_lane_choice(bool change) {
+    const auto dir=folder(change?"traj_change":"traj_decline");
+    auto cfg=trajectory_road(dir,json::array({{{"type","route_lane_mismatch"},{"s",250.0},{"lanes_ok",{0}},{"lane",1}}}));
+    cfg.actuation_delay_ms=18;
+    struct Sample {city::CitySim::Ego ego; city::CitySim::LateralNow lat;};
+    std::vector<Sample> tape;
     {
         city::CitySim teacher(cfg);
         teacher.reset();
-        while(teacher.step()) {}
-        teacher.finish();
+        do {tape.push_back({teacher.ego(),teacher.lateral_now()});} while(teacher.step());
         CHECK(teacher.metrics().lateral.changes_done==1);
     }
+    cfg.in_process=true;cfg.traj_policy="recording";cfg.policy_latency_ms=48;cfg.sample_every_s=.1;
     cfg.out_dir=(dir/"replay").string();
-    cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote(ETS2_REPO "/apps/sim/python/traj_policy.py")
-                    +" replay --teacher "+city::LineProcess::quote((dir/"teacher").string());
     city::CitySim sim(cfg);
     sim.reset();
-    int side=0,off_target=0,wrong=0;double start_y=NAN;
-    while(sim.step()) {
-        const auto l=sim.lateral_now();
-        if(l.changing && !side) {side=l.changing;start_y=sim.ego().y;}
-        if(l.changing) {
-            ++off_target;
-            if(l.lane_side!=side) ++wrong;
+    int changing=0;
+    do {
+        if(const auto* request=sim.requested()) {
+            const size_t k=std::min(tape.size()-1,size_t(std::llround(request->stamp/2e7)));
+            const auto& start=tape[k];
+            json steer=json::array(),accel=json::array(),path=json::array();
+            for(size_t i=0;i<=80;++i) {
+                const auto& row=tape[std::min(tape.size()-1,k+5*i)];
+                steer.push_back(change?row.lat.applied:0.);
+                if(i<80) accel.push_back(row.ego.a);
+                if(i%2==0) {
+                    const double dx=row.ego.x-start.ego.x,dy=row.ego.y-start.ego.y;
+                    const double c=std::cos(start.ego.yaw),s=std::sin(start.ego.yaw);
+                    path.push_back({i*.1,change?dx*c+dy*s:dx,change?dy*c-dx*s:0.,
+                                    change?row.ego.yaw-start.ego.yaw:0.,row.ego.v});
+                }
+            }
+            sim.submit({{"branch","v3-raw"},{"lever",change?start.lat.lever:0},{"traj",std::move(path)},
+                        {"controls",{{"dt",.1},{"steer",std::move(steer)},{"accel",std::move(accel)}}}});
         }
-    }
-    sim.finish();
-    const auto& m=sim.metrics();
-    CHECK(side==-1 && start_y<1);
-    CHECK(off_target>0 && wrong==0);
-    CHECK(m.lateral.changes_started==1 && m.lateral.changes_done==1 && m.lateral.changes_kept==1 && m.lateral.policy_refinds==0);
-    CHECK(sim.lateral_now().lane_side==-1 && std::abs(sim.ego().y-3.75)<.3);
-    CHECK(m.collisions==0 && m.end_reason!="lane_departure");
-    std::printf("change from y %.2f m, %d frames on the target lane while changing, y %.2f m at the end\n",start_y,off_target,sim.ego().y);
-#endif
-}
-
-
-void CityTrajDeclinesRuleLaneChange() {
-#ifndef ETS2_PYTHON
-    std::printf("no Python: skipped\n");
-#else
-    const auto dir=folder("traj_decline");
-    const json events=json::array({{{"type","route_lane_mismatch"},{"s",250.0},{"lanes_ok",{0}},{"lane",1}}});
-    auto cfg=trajectory_road(dir,events);
-    {
-        std::ofstream tape(dir/"episode.jsonl");
-        const double v=cfg.start_speed_kmh/3.6;
-        for(int i=0;i<=165;++i) {
-            const double t=.2*i;
-            tape<<json{{"t",t},{"ego",{cfg.start_x+v*t,0.,0.,v}}}.dump()<<"\n";
+        const auto lat=sim.lateral_now();
+        if(lat.changing) {
+            if(!changing) CHECK(sim.ego().y<1);
+            ++changing;
+            CHECK(change && lat.lane_side==-1);
         }
-    }
-    cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote(ETS2_REPO "/apps/sim/python/traj_policy.py")
-                    +" replay --teacher "+city::LineProcess::quote(dir.string());
-    city::CitySim sim(cfg);
-    sim.reset();
-    while(sim.step()) {}
+    } while(sim.step());
     sim.finish();
     const auto& m=sim.metrics();
     const auto& l=m.lateral;
-    CHECK(m.end_reason=="timeout" && m.collisions==0);
-    CHECK(l.changes_started>=1 && l.changes_started<=5);
-    CHECK(l.policy_refinds>=1 && l.policy_refinds<=5);
-    CHECK(l.changes_started==l.changes_done+l.changes_interrupted);
-    CHECK(!sim.lateral_now().changing && sim.lateral_now().lane_side==0 && std::abs(sim.ego().y)<.3);
-    std::printf("declined change: %d starts, %d refinds, %d done, %d interrupted\n",
-                int(l.changes_started),int(l.policy_refinds),int(l.changes_done),int(l.changes_interrupted));
-#endif
+    std::printf("변경 요청 %d, 시작 %d, 완료 %d, 끝 차로 %d, y %.3f m\n",
+                int(change),l.changes_started,l.changes_done,sim.lateral_now().lane_side,sim.ego().y);
+    CHECK(m.collisions==0 && m.end_reason=="timeout");
+    CHECK(l.changes_started==int(change) && l.changes_done==int(change) && l.changes_interrupted==0);
+    CHECK(l.changes_kept==int(change));
+    CHECK((changing>0)==change && !sim.lateral_now().changing);
+    CHECK(sim.lateral_now().lane_side==(change?-1:0));
+    CHECK(std::abs(sim.ego().y-(change?3.75:0.))<.3);
 }
-
-void CityTrajAdoptsParallelLane() {
-#ifndef ETS2_PYTHON
-    std::printf("no Python: skipped\n");
-#else
-    const auto dir=folder("traj_pass");
-    auto cfg=trajectory_road(dir,json::array());
-    cfg.traj_lever=false;cfg.traj_yaw=true;cfg.episode_s=14;
-    cfg.injections.push_back(city::parse_injection("lane=r:a:f:0;s=105;at=0;speed=18;initial=18"));
-    // Replay a five-second lane change and stay left until well past the slower car.
-    {
-        std::ofstream tape(dir/"episode.jsonl");
-        const double v=cfg.start_speed_kmh/3.6;
-        for(int i=0;i<=110;++i) {
-            const double t=.2*i,u=std::min(1.,t/5),y=3.75*u*u*(3-2*u);
-            const double h=std::atan2(3.75*6*u*(1-u)/5,v);
-            tape<<json{{"t",t},{"ego",{-250+v*t,y,h,v}}}.dump()<<"\n";
-        }
-    }
-    cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote(ETS2_REPO "/apps/sim/python/traj_policy.py")
-                    +" replay --teacher "+city::LineProcess::quote(dir.string());
-    city::CitySim sim(cfg);
-    sim.reset();
-    while(sim.step()) CHECK(sim.lateral_now().lever==0);
-    sim.finish();
-    const auto& m=sim.metrics();
-    CHECK(m.lateral.changes_started==0 && m.lateral.policy_refinds>=1);
-    CHECK(sim.lateral_now().lane_side==-1 && std::abs(sim.ego().y-3.75)<.3);
-    CHECK(m.end_reason=="timeout" && sim.ego().x>-125);
-    CHECK(m.acc_emergencies==0 && m.collisions==0);
-#endif
-}
+void CityDirectKeepsTheTargetLane() {recorded_lane_choice(true);}
+void CityDirectDeclinesRuleLaneChange() {recorded_lane_choice(false);}
 
 void CityAiStyleAssertiveIgnoresSweep() {
     const auto g=city::Graph::from_json(crossing());
@@ -2438,9 +2251,8 @@ int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
         {"CityAiStyleAssertiveIgnoresSweep",CityAiStyleAssertiveIgnoresSweep},{"CityAiStyleMixedDistribution",CityAiStyleMixedDistribution},
         {"CitySnapshotBitExact",CitySnapshotBitExact},{"CityBranchesDivergeOnAction",CityBranchesDivergeOnAction},
-        {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
-        {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
-        {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
+        {"CityDirectKeepsTheTargetLane",CityDirectKeepsTheTargetLane},
+        {"CityDirectDeclinesRuleLaneChange",CityDirectDeclinesRuleLaneChange},
         {"CityRouteProgress",CityRouteProgress},{"CityRouteExit",CityRouteExit},
         {"CityGraphOffset",CityGraphOffset},{"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSignalHold",CityDirectSignalHold},{"CityDirectSearchStop",CityDirectSearchStop},

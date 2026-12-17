@@ -66,7 +66,7 @@ def plan(role, policy, seconds):
             args = ["--graph", strip["graph"], "--route", strip["route"], "--map-name", name,
                     "--seed", str(seed), "--seconds", str(seconds), "--start", ",".join(map(str, start)),
                     "--start-speed", str((22, 30, 38)[(i+j)%3] if train else 30), "--set-speed", "90",
-                    "--sample-every", "0.1", "--traj-yaw", "--overtake", "auto", "--max-standing-s", "120",
+                    "--sample-every", "0.1", "--ets2-parity", "--overtake", "auto", "--max-standing-s", "120",
                     "--complete-prefabs", "--ai-style", style, "--density", "14", "--spawn-route", "480",
                     "--spawn-branch", "240", "--traffic-window", "220,300", "--ai-speed", "45"]
             for key in ("junctions", "signals"):
@@ -250,7 +250,7 @@ def stop_sim(proc):
 def drive(role, rows, episode, jobs=3):
     sys.path.insert(0, str(REPO/"apps/sim/python"))
     from city_batch import DEFAULT_GAME, DEFAULT_PROVIDER, _env
-    from closed_loop import Providers
+    from closed_loop import Providers, parity_args
     if jobs < 1:
         raise ValueError("--jobs must be positive")
     if episode:
@@ -280,7 +280,7 @@ def drive(role, rows, episode, jobs=3):
                 folder.mkdir(parents=True, exist_ok=False)
                 command = subprocess.list2cmdline([sys.executable, "-B", str(Path(__file__).resolve()),
                                                   "--worker", "--root", str(ROOT), "--role", role, "--episode", row["name"]])
-                cmd = [str(REPO/"apps/sim/build/sim_city.exe"), *row["args"], "--provider", str(DEFAULT_PROVIDER),
+                cmd = [str(REPO/"apps/sim/build/sim_city.exe"), *parity_args(row["args"]), "--provider", str(DEFAULT_PROVIDER),
                        "--game", DEFAULT_GAME, "--provider-pipe", providers.pipe(slot), "--out", str(folder),
                        "--no-samples", "--traj-policy", command]
                 with (folder/"sim.log").open("xb") as log:

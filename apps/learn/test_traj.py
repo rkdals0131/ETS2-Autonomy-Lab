@@ -9,7 +9,6 @@ stop compliance), and one training step, evaluation, report and ONNX round trip 
 
 검증 수준: 구성요소 시험  [scene](traj/scene.py) [metrics](traj/metrics.py) [nets](traj/nets.py) [train](traj/train.py)
 """
-import dataclasses
 import json
 import math
 import pathlib
@@ -291,47 +290,6 @@ class RouteRelativeTest(unittest.TestCase):
             self.assertEqual(float(s["obj_mask"][0, 0]), 1.0)
             self.assertEqual(float(np.abs(s["obj_pts"][0, 0, S.OBJ_PT:]).sum()), 0.0, route)
             self.assertAlmostEqual(float(s["obj_pts"][0, 0, 0]), 10.0 / S.POS, places=6)
-
-    def test_policy_makes_the_cache_arrays(self):
-        # The closed loop's scene (no future, a pose) and the samples through the cache and through
-        # traj_policy.Net, which loads the grid with the model: the same arrays.
-        """학습 캐시와 실제 정책의 입력 배열 일치"""
-        import sys
-        sys.path.insert(0, str(HERE.parent / "sim" / "python"))
-        import traj_policy
-        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
-        scene = {k: v for k, v in a.items() if k != "future"}
-        scene.update(t=13.0, pose=[100.0, 200.0, 0.3])
-        scenes = [a, c, scene]
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            tmp = pathlib.Path(tmp)
-            (tmp / "src").mkdir()
-            (tmp / "src" / "samples.jsonl").write_text("".join(json.dumps(x) + "\n" for x in scenes), encoding="utf-8")
-            S.build_cache([tmp / "src"], tmp / "cache", ROUTE_G, log=lambda *_: None)
-            arrays, info = S.load_cache(tmp / "cache", mmap=False)
-            self.assertTrue(info["grid"]["obj_route"])
-            self.assertEqual(info["version"], 2)
-            for grid, obj_pt in ((ROUTE_G, S.OBJ_PT + S.OBJ_ROUTE_F), (S.Grid(), S.OBJ_PT)):
-                net = N.build("100k", steps=grid.steps, obj_pt=grid.obj_pt)
-                path = tmp / f"model-{obj_pt}.pt"
-                grid_dict = dataclasses.asdict(grid)
-                arch = dict(net.arch)
-                if not grid.obj_route:                       # a checkpoint written before these columns
-                    del grid_dict["obj_route"]
-                    del arch["obj_pt"]
-                torch.save({"model": net.state_dict(), "arch": arch, "grid": grid_dict, "format": "ets2-traj-checkpoint",
-                            "version": 1}, path)
-                policy = traj_policy.Net(str(path), "off")
-                self.assertEqual(policy.net.arch["obj_pt"], obj_pt)
-                for i, x in enumerate(scenes):
-                    got = policy.arrays(x)
-                    self.assertEqual(got["obj_pts"].shape[-1], obj_pt)
-                    for k in S.INPUT_NAMES:
-                        want = np.asarray(arrays[k][i])
-                        if k == "obj_pts":
-                            want = want[..., :obj_pt]
-                        np.testing.assert_array_equal(got[k], want, f"{k} of scene {i}")
-                    self.assertEqual(len(policy(x)["traj"]), 16)
 
 
 class CacheTest(unittest.TestCase):
@@ -896,11 +854,18 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual((float(geo["front"]), float(geo["rear_overhang"]), float(geo["width"])),
                          (self.SC.EGO_FRONT_M, self.SC.EGO_REAR_M, self.SC.EGO_WIDTH_M))
         self.assertEqual((float(geo["trailer_front"]), float(geo["trailer_width"])), (self.SC.TRAILER_FRONT_M, self.SC.TRAILER_WIDTH_M))
-        city = (root / "apps/sim/src/city/city_sim.cpp").read_text(encoding="utf-8")
-        consts = dict(re.findall(r"(ego_\w+)=([-0-9.]+)", city))
-        self.assertEqual((float(consts["ego_front"]), float(consts["ego_rear_overhang"]), float(consts["ego_width"])),
-                         (self.SC.EGO_FRONT_M, self.SC.EGO_REAR_M, self.SC.EGO_WIDTH_M))
-        self.assertEqual((float(consts["ego_trailer_front"]), float(consts["ego_trailer_width"])), (self.SC.TRAILER_FRONT_M, self.SC.TRAILER_WIDTH_M))
+        # 차체 정보가 생략된 장면은 기본 치수를 쓰고 실측 치수가 오면 관측값을 우선한다.
+        from traj.v3_obs import observe
+        ego = dict(v=0., trailer=dict(l2_m=7.85, length_m=13.6, c_m=.48))
+        tractor, trailer = observe(dict(ego=ego), road_input=False)[0]["rig_bodies"][:2]
+        np.testing.assert_allclose([tractor[0]+tractor[4], tractor[4]-tractor[0], 2*tractor[5]],
+                                   [self.SC.EGO_FRONT_M, self.SC.EGO_REAR_M, self.SC.EGO_WIDTH_M], atol=1e-6)
+        np.testing.assert_allclose([trailer[0]+trailer[4]+.48, 2*trailer[5]],
+                                   [self.SC.TRAILER_FRONT_M, self.SC.TRAILER_WIDTH_M], atol=1e-6)
+        ego.update(trailer=None, size=dict(front_m=4.658, rear_m=2.295, width_m=2.5))
+        tractor, trailer = observe(dict(ego=ego), road_input=False)[0]["rig_bodies"][:2]
+        np.testing.assert_allclose([tractor[0]+tractor[4], tractor[4]-tractor[0], trailer[9]],
+                                   [4.658, 2.295, 0.], atol=1e-6)
         sig = (root / "ros2/src/ets2_autonomy/src/planning/signal_stop.hpp").read_text(encoding="utf-8")
         settings = dict(re.findall(r"(\w+)=([-0-9.]+)", re.search(r"struct SignalStopSettings \{(.*?)\};", sig, re.S).group(1)))
         self.assertEqual((float(settings["amber_decel_mps2"]), float(settings["stop_margin_m"])), (self.SC.AMBER_DECEL_MPS2, self.SC.STOP_MARGIN_M))

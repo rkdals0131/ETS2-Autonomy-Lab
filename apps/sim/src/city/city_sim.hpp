@@ -6,7 +6,6 @@
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
 #include "city/signals.hpp"
-#include "city/traj_follow.hpp"
 #include "city/truck_plant.hpp"
 #include "city/policy_clock.hpp"
 #include "control/road_grade.hpp"
@@ -72,7 +71,6 @@ struct CityConfig {
     // The planner's switches (all of the launcher's traffic rules switch).
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
-    bool driver_taps=true;                     // the simulated accelerator tap out of HOLD
     // The lane end's and the stop point's virtual leads also only this close; 0: drive_speed's rules alone
     // (control/acc_leads.hpp).
     double virtual_lead_range_m=0;
@@ -106,20 +104,10 @@ struct CityConfig {
     double inside_yield_decel=NAN;
     // st_plan.hpp SpeedSettings::first_yield_decel_mps2 (0 off); NaN: its default.
     double first_yield_decel=NAN;
-    // 외부 정책에 장면을 한 줄씩 보내고 같은 장면의 응답을 한 줄씩 받는다.
-    // pose는 구동축의 월드 x, y, yaw다. traj는 장면 기준 [dt, x, y, yaw, v],
-    // world는 월드 기준 [t, x, y, yaw, v]다. 정책이 없거나 {"stack": true}를
-    // 받으면 기본 제어기를 사용한다. 다음 응답에서 정책으로 다시 전환할 수 있다.
-    // 정책을 섞은 학습 주행은 미래 구간 전체를 기본 제어기로 달린 표본만 기록한다.
+    // 외부 정책은 traj와 controls를 같이 보낸다. 주행 명령은 DriveCore에서만 정한다.
     std::string traj_policy;
-    // 궤적 추종 비교에서 정책이 lever를 주지 않았을 때 플래너의 방향지시를 사용할지 정한다.
-    // 직접 제어에서는 PlannerCore가 정책 요청과 행동 트리의 우선순위를 결정한다.
-    bool traj_lever=true;
-    // 직접 제어에서 controls의 steer는 적용 조향 목표, accel은 ACC에 줄 가속 요청이다.
-    // DriveCore가 제어권과 정지점을 확인한 뒤 조향 명령과 페달을 계산한다.
     bool direct_control=false,ets2_parity=false,in_process=false;
-    const char* control_mode() const {return traj_policy.empty()?"stack":direct_control?"direct":"tracking";}
-    bool traj_yaw=false;
+    const char* control_mode() const {return traj_policy.empty()?"stack":"direct";}
 };
 
 struct StopEvent {
@@ -130,7 +118,7 @@ struct StopEvent {
 
 struct CityMetrics {
     double sim_s=0,wall_s=0,distance_m=0,max_speed_mps=0,min_accel_mps2=0;
-    int collisions=0,red_violations=0,driver_taps=0;
+    int collisions=0,red_violations=0;
     int launch_blocks=0;                       // starts out of HOLD a far virtual lead (drive_speed's) would have stopped
     double max_acc_request=0;
     int acc_emergencies=0;                     // entries into the ACC's EMERGENCY mode
@@ -165,7 +153,7 @@ struct CityMetrics {
         long long mpc_status[5]{};                  // frames per LccMpc status (Off, Mpc, QpFallback, LowSpeed, BadInput)
         int changes_started=0,changes_done=0,changes_interrupted=0,lane_takeovers=0,lane_finds=0;
         // 차로 변경 중 목표 차로 유지, 변경 없이 기존 차로 유지, 궤적 추종 비교에서의 재탐색 횟수.
-        int changes_kept=0,lanes_kept=0,policy_refinds=0;
+        int changes_kept=0,lanes_kept=0;
         double lateral_ms=0,mpc_ms=0,junction_ms=0;
     } lateral;
     long long samples_written=0;
@@ -298,7 +286,7 @@ private:
     TruckPlant plant_;                 // lateral "drive": the steering and the articulated kinematics
     double hitch_m_=0,trailer_axle_m_=0;
     double lcc_off_since_=-1;
-    double hold_since_=-1,free_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,standing_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
+    double launch_block_until_=-1,off_strip_since_=-1,standing_since_=-1;
     // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
     int c1_lane_=-1;double c1_s_=0;std::vector<int> c1_plan_,c1_back_;
     // The strip exit lane the front has just run past (the ego stays at its end for the AI), or -1.
@@ -313,7 +301,6 @@ private:
     void start_pose();
     void provider_update();
     void reload_ego_lane();
-    bool driver_tap();
     void reverse_step();
     void plant_step(double input);
     void lateral_measures();
@@ -353,7 +340,7 @@ private:
     void record_observation();
     void sample_scene();
     void write_samples_meta() const;
-    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;
+    std::unique_ptr<LineProcess> policy_;bool stack_turn_=false;
     PolicyClock policy_clock_;
     bool has_policy() const {return cfg_.in_process || policy_;}
     void advance_policy();

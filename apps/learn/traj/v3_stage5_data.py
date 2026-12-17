@@ -60,8 +60,7 @@ def plan(parent, seconds):
                 args[args.index(option) + 1] = str(val)
             if style == "empty":
                 args.append("--no-traffic")
-            if policy == "mppi":
-                args.append("--direct-control")
+            args = loop.parity_args(args)
             base = f"{src['strip']}-{style}-{seed}"
             rows.append(
                 checked(

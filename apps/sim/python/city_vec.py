@@ -24,7 +24,7 @@ class Details(ct.Structure):
 class State(ct.Structure):
     _fields_ = ([(k, ct.c_double) for k in "t distance x y z yaw v a hitch applied".split()]
                 + [("path", ct.c_int64)]
-                + [(k, ct.c_int32) for k in "collisions red emergencies refinds done".split()]
+                + [(k, ct.c_int32) for k in "collisions red emergencies done".split()]
                 + [("end", ct.c_char_p)])
 
 

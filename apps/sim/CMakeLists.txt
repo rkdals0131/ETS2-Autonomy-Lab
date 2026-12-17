@@ -123,7 +123,7 @@ if(Python3_FOUND)
   set_property(TEST ProfileChain APPEND PROPERTY LABELS "실행 구간별 소요 시간 집계")
 endif()
 
-add_library(ets2sim_city STATIC src/city/city_options.cpp src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/traj_follow.cpp src/city/city_sim.cpp)
+add_library(ets2sim_city STATIC src/city/city_options.cpp src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/city_sim.cpp)
 target_include_directories(ets2sim_city PUBLIC src)
 target_link_libraries(ets2sim_city PUBLIC ets2sim_core sim_lcc_controller)
 target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}" ETS2_REPO="${REPO}")
@@ -176,7 +176,6 @@ add_executable(sim_city src/city/city_main.cpp)
 target_link_libraries(sim_city PRIVATE ets2sim_city)
 add_executable(city_test tests/city_test.cpp)
 target_link_libraries(city_test PRIVATE ets2sim_city)
-# CityTrajKeepsTheTargetLane runs python/traj_policy.py (numpy) as the trajectory policy.
 target_compile_definitions(city_test PRIVATE ETS2_REPO="${REPO}")
 if(Python3_FOUND)
   target_compile_definitions(city_test PRIVATE ETS2_PYTHON="${Python3_EXECUTABLE}")
@@ -192,8 +191,8 @@ foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress Cit
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
              CityAiKeepsOffNoVehicleRoads CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
-             CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow CityTrajFollowStandAndStart
-             CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSignalHold CityDirectSearchStop
+             CityStyleCurve CityStyleJunctionTurn CityStyleLaunch
+             CityDirectKeepsTheTargetLane CityDirectDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSignalHold CityDirectSearchStop
              CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
@@ -229,8 +228,6 @@ set_property(TEST CityAiStopsShortOfTheTruckPath APPEND PROPERTY LABELS "트럭 
 set_property(TEST CityStyleCurve APPEND PROPERTY LABELS "운전 성향에 따른 곡선 속도와 횡가속도")
 set_property(TEST CityStyleJunctionTurn APPEND PROPERTY LABELS "운전 성향에 따른 교차로 회전 속도와 경로 오차")
 set_property(TEST CityStyleLaunch APPEND PROPERTY LABELS "운전 성향별 출발 가속도 상한")
-set_property(TEST CityTrajFollow APPEND PROPERTY LABELS "계획 궤적에서 횡편차와 곡률 및 가속 명령 산출")
-set_property(TEST CityTrajFollowStandAndStart APPEND PROPERTY LABELS "정지 상태에서 출발 후 재정차 및 유지 제어")
 set_property(TEST CityDirectControl APPEND PROPERTY LABELS "직접 제어 입력의 보간과 유효 시간 확인")
 set_property(TEST CityRedLineCountsOnce APPEND PROPERTY LABELS "정지선에 닿은 뒤에도 위반 한 건만 집계" "통합 시험" REQ-ETS-RED)
 set_property(TEST CityAiStyleAssertiveIgnoresSweep APPEND PROPERTY LABELS "운전 성향별 예측 경로 양보와 감속" "단위 시험" REQ-ETS-TRAFFIC)
@@ -257,9 +254,9 @@ set_property(TEST CityRigResponse APPEND PROPERTY LABELS "명령 지연과 태�
 set_property(TEST CityDirectSignalHold APPEND PROPERTY LABELS "신호 대기 중 직접 제어가 HOLD 제동을 풀지 않고 신호 해제 뒤 출발" "통합 시험" REQ-ETS-STOP)
 set_property(TEST CityDirectSearchStop APPEND PROPERTY LABELS "차로 탐색 중 전 후보 탈락 응답으로 정지" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityDirectStoppedCar APPEND PROPERTY LABELS "사용 차로 이탈 후 실제 진행 방향의 정차 차량 제동" "통합 시험" REQ-ETS-FOLLOW)
-set_property(TEST CityTrajKeepsTheTargetLane APPEND PROPERTY LABELS "차로 변경 중 목표 차로 유지" "통합 시험" REQ-ETS-TRAJECTORY)
-set_property(TEST CityTrajAdoptsParallelLane APPEND PROPERTY LABELS "방향지시등 없이 옆 차로로 이동하는 궤적 추종" "통합 시험" REQ-ETS-TRAJECTORY)
-set_property(TEST CityTrajDeclinesRuleLaneChange APPEND PROPERTY LABELS "차로 변경 요청과 직진 궤적이 겹칠 때 직진 유지" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityDirectKeepsTheTargetLane APPEND PROPERTY LABELS "차로 변경 중 목표 차로 유지" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST APPEND PROPERTY LABELS "방향지시등 없이 옆 차로로 이동하는 궤적 추종" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityDirectDeclinesRuleLaneChange APPEND PROPERTY LABELS "차로 변경 요청과 직진 궤적이 겹칠 때 직진 유지" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityEgoStopsAtRedLight APPEND PROPERTY LABELS "교차로에서 신호에 따라 정차하고 재출발" "통합 시험" REQ-ETS-STOP)
 set_tests_properties(CityLongDriveUpdates PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.

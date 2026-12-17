@@ -30,7 +30,7 @@
 //             aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
 //             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
 //            [--ai-merge-headway-s 3] [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
-//            [--traj-policy "<command line>"] [--traj-no-lever] [--direct-control]
+//            [--traj-policy "<command line>"] [--direct-control]
 //            [--ets2-parity] [--no-driver-taps] (직접 제어의 명령 경로는 CityConfig::direct_control 참조)
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
@@ -44,8 +44,7 @@ int main(int argc,char** argv) {
         const auto rig=cfg.trailer?(cfg.tag_down?"single-lowered":"single"):"solo";
         city::CitySim sim(cfg);
         std::cout<<"제어 "<<cfg.control_mode()<<" / 주기 "<<cfg.sample_every_s<<" s / 정책 지연 "<<cfg.policy_latency_ms
-                 <<" ms / 명령 지연 "<<cfg.actuation_delay_ms<<" ms / 차량 "<<rig<<" / 운전자 가속 입력 "
-                 <<(cfg.driver_taps?"켜짐":"꺼짐")<<std::endl;
+                 <<" ms / 명령 지연 "<<cfg.actuation_delay_ms<<" ms / 차량 "<<rig<<" / 운전자 가속 입력 꺼짐"<<std::endl;
         std::cout<<"Graph: "<<sim.graph().lanes.size()<<" lanes, "<<sim.graph().conflicts.size()<<" conflicts ("<<sim.graph().dump_prefabs<<" prefabs from the dump, "
                  <<sim.graph().geometric_conflicts<<" geometric), "<<sim.graph().signals.size()<<" signals"<<std::endl;
         sim.reset();
@@ -62,7 +61,7 @@ int main(int argc,char** argv) {
         sim.finish();
         const auto& m=sim.metrics();
         std::cout<<"End: "<<m.end_reason<<" at "<<std::fixed<<std::setprecision(1)<<m.sim_s<<" s, "<<m.distance_m<<" m, "<<m.stops.size()<<" stops, "<<m.collisions<<" collisions, "
-                 <<m.red_violations<<" red crossings, "<<m.driver_taps<<" driver taps, "<<m.stack_resumes<<" stack resumes, "<<m.launch_blocks<<" launch blocks, "<<m.acc_emergencies<<" ACC emergencies; "<<m.wall_s<<" s wall, "<<m.realtime_factor()<<"x real time"<<std::endl;
+                 <<m.red_violations<<" red crossings, "<<m.stack_resumes<<" stack resumes, "<<m.launch_blocks<<" launch blocks, "<<m.acc_emergencies<<" ACC emergencies; "<<m.wall_s<<" s wall, "<<m.realtime_factor()<<"x real time"<<std::endl;
         {
             const auto& l=m.lateral;
             double sq=0,worst=0;for(const float v:l.error_m) {sq+=double(v)*v;worst=std::max(worst,double(v));}

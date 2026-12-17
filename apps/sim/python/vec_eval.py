@@ -37,10 +37,7 @@ def groups(args, runs):
     for row in runs:
         if row["policy"] != "v3":
             raise ValueError("배치 실행기는 V3 전용입니다.")
-        if args.ets2_parity or "--ets2-parity" in row["args"]:
-            row["args"] = cl.parity_args(row["args"])
-        elif "--direct-control" not in row["args"]:
-            raise ValueError("직접 제어 또는 --ets2-parity를 지정해 주세요.")
+        row["args"] = cl.parity_args(row["args"])
         if args.model:
             row["model"] = args.model
         if not row.get("model") or not development(row["model"]):

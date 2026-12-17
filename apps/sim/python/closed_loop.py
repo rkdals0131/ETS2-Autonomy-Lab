@@ -1,27 +1,8 @@
-"""Closed loop evaluation of trajectory policies against the rule teacher.
+"""도시 SIL에서 규칙 스택과 직접 제어 정책을 평가한다.
 
-  closed_loop.py plan    --maps <dir> --out <plan.json> --policies teacher,teacher_b,replay,route_cv,rule_stop,
-                         rule_stop_nolights,net=<model.pt>[,net2=<model.pt>],mppi [--net-args "--score on"]
-                         [city_batch.py plan's options]
-  closed_loop.py run     --plan <plan.json> --view gui [--view-model <model.pt>] [--out <dir>] --jobs 1
-  closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>] [--no-resident-provider]
-  closed_loop.py summary --out <dir> [--plan <plan.json>] [--baseline teacher] [--route-root <dir>]
-
-Every base run (city_batch.py plan: strip, route, start lane, seed, options) once per policy, in
-<out>/<base>__<policy>. teacher and teacher_b: the stack drives (twice, for the run-to-run spread);
-replay: the teacher run's own driven path through --traj-policy (the harness check); the others:
-traj_policy.py's policies. teacher runs first, the rest after. Resume only completed simulation runs.
-run appends one line per finished run to <out>/run_times.jsonl (start and end in epoch seconds, seen
-every 0.5 s; the jobs running when it started; the episode's gzip) and prints each phase's wall time,
-mean run and mean concurrency (profile_chain.py).
-
-summary: per policy the end reasons, collisions, red light crossings, finished runs (arrived, or the
-strip's end on a route without a destination: left_strip or lane_end), the deadlock ends (standing,
-stuck), travel time on the runs both the policy and the teacher finished, comfort from
-episode.jsonl (0.2 s: longitudinal jerk, lateral acceleration v x yaw rate, lateral jerk; p95 over
-the moving rows, the episode's largest), the per strip table and the pairs with the teacher. Writes
-summary.json and summary.md in <out>. With --route-root, a claimed arrival on a GPS route
-must also satisfy ordered progress and front bumper distance. sim_end keeps the raw stop reason.
+plan은 teacher, mppi, v3-teacher, v3=<체크포인트>를 조합한다.
+run은 기존 주행 계획에도 정책의 실게임 지연과 조향·가속 요청을 적용한다.
+summary는 시뮬레이터 종료 사유와 GPS 도착을 구분해 기록한다.
 """
 from __future__ import annotations
 
@@ -69,7 +50,15 @@ def _policies(text):
 
 def parity_args(options):
     """기존 계획에서도 실행 파일이 같은 프리셋을 해석하게 한다."""
-    return [arg for arg in options if arg not in ("--traj-yaw", "--ets2-parity")] + ["--ets2-parity"]
+    # 이미 저장된 계획에서도 이전 주기와 지연을 중복해서 기록하지 않는다.
+    args = iter(options)
+    result = []
+    for arg in args:
+        if arg in ("--sample-every", "--policy-latency-ms", "--actuation-delay-ms"):
+            next(args)
+        elif arg not in ("--traj-yaw", "--traj-no-lever", "--ets2-parity", "--direct-control", "--no-driver-taps"):
+            result.append(arg)
+    return [*result, "--ets2-parity"]
 
 
 def plan(args):
@@ -79,18 +68,13 @@ def plan(args):
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
             sim_args = list(b["args"]) + extra
-            if p["name"] not in TEACHERS and (getattr(args, "ets2_parity", False) or "--ets2-parity" in sim_args):
+            if p["name"] in WORKERS:
                 sim_args = parity_args(sim_args)
-            elif p["name"] in ("v3-teacher", "v3"):
-                if "--direct-control" in sim_args:
-                    sim_args = [arg for arg in sim_args if arg != "--traj-yaw"]
-                    if "--sample-every" not in sim_args:
-                        sim_args.extend(["--sample-every", "0.1"])
-                elif "--traj-yaw" not in sim_args:
-                    sim_args.append("--traj-yaw")
+            elif p["name"] not in TEACHERS:
+                raise ValueError(f"지원하지 않는 정책 {p['name']}")
             runs.append({**b, "args": sim_args, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
                          "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump,
-                         **({"net_args": args.net_args} if args.net_args else {}), **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
+                         **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
@@ -101,14 +85,6 @@ def policy_command(r, out, python):
     head = f'"{python}" -E "{script}"'
     p = r["policy"]
     dump = f' --dump "{(out / r["name"] / "policy_scenes.jsonl.gz").resolve()}"' if r.get("dump") else ""
-    if p == "replay":
-        return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
-    if p == "route_cv":
-        return f"{head} route_cv{dump}"
-    if p == "rule_stop":
-        return f"{head} rule_stop{dump}"
-    if p == "rule_stop_nolights":
-        return f"{head} rule_stop --ignore-lights{dump}"
     if p in WORKERS:
         option = " --v3-teacher" if p == "v3-teacher" else ""
         if p == "v3":
@@ -117,9 +93,6 @@ def policy_command(r, out, python):
             option = f' --{p} "{r["model"]}"'
         log = f' --log "{(out / r["name"] / "mppi.jsonl.gz").resolve()}"'
         return f'{head} mppi{option}{log}{dump} {r.get("mppi_args", "")}'
-    if p.startswith("net") and r.get("model"):
-        net_args = f' {r["net_args"]}' if r.get("net_args") else ""
-        return f'{head} net --model "{r["model"]}"{dump}{net_args}'
     raise SystemExit(f"unknown policy {p}")
 
 
@@ -267,14 +240,14 @@ def run(args):
             raise ValueError("No matching case in plan")
     if getattr(args, 'summary_only', False) and args.view:
         raise ValueError('--summary-only is for headless runs')
-    if getattr(args, "ets2_parity", False):
-        for item in runs:
-            if item["policy"] not in TEACHERS:
-                item["args"] = parity_args(item["args"])
+    for item in runs:
+        if item["policy"] in WORKERS:
+            item["args"] = parity_args(item["args"])
+        elif item["policy"] not in TEACHERS:
+            raise ValueError(f"지원하지 않는 정책 {item['policy']}")
     history = CB.start_history(runs) if not args.view else None
     if args.view:
         CB.check_run_names(runs)
-    keep_teachers = any(r['policy'] == 'replay' for r in runs)
     if args.view and any(r["policy"] != "v3" for r in runs):
         raise ValueError("The viewer requires V3 policies")
     if args.capture_frame and args.view != "capture":
@@ -329,8 +302,6 @@ def run(args):
                     d = out / r["name"]
                     if d.exists():
                         shutil.rmtree(d)
-                    if r["phase"] == 1 and r["policy"] == "replay" and CB.episode_metrics(out / (r["base"] + "__teacher")) is None:
-                        continue
                     cmd = [exe] + r["args"] + common + ["--out", str(d)] + (["--provider-pipe", providers.pipe(slot)] if providers else [])
                     if r["policy"] not in TEACHERS:
                         command = policy_command(r, out, args.python)
@@ -359,7 +330,7 @@ def run(args):
                         failures.append(r["name"])
                         if workers:
                             workers.stop(slot)
-                    if getattr(args,'summary_only',False) and not (keep_teachers and r['policy'] in TEACHERS):
+                    if getattr(args,'summary_only',False):
                         CB.release_details(args.summary_root, r['name'])
                     zipping.append((zipper.submit(gzip_episode, out / r["name"]), {"name": r["name"], "phase": phase, "start": round(started, 3),
                                     "end": round(time.time(), 3), "jobs_at_start": jobs, "exit": p.returncode}))
@@ -559,7 +530,7 @@ def load(out, runs, route_root=None):
                      "policy": r["policy"], "end": end, "sim_end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),
                      "goal_xy": m.get("goal_xy"), "final_goal_distance_m": m.get("final_goal_distance_m"),
                      "collisions": m.get("collisions", 0), "reds": m.get("red_violations", 0),
-                     "execution": m.get("execution"), "driver_taps": m.get("driver_taps"),
+                     "execution": m.get("execution"),
                      "policy_ms": (m.get("policy") or {}).get("ms"), "policy_calls": (m.get("policy") or {}).get("calls"),
                      "stopped_s": m.get("stopped_s"), "deadlock_events": (m.get("deadlocks") or {}).get("count"),
                      "emergencies": m.get("acc_emergencies"), "changes": (m.get("lateral") or {}).get("lane_changes"),
@@ -687,7 +658,6 @@ def main(argv=None):
     a.add_argument("--policies", required=True)
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
-    a.add_argument("--net-args", default="", help="more traj_policy.py arguments of the net runs (--score auto|on|off)")
     a.add_argument("--mppi-args", default="", help="more traj_policy.py arguments of the mppi runs (--samples, --device)")
     a.add_argument("--policy-sim-args", default="", help="more sim_city arguments of the policy runs (the teacher's stay as planned), "
                    "e.g. the decision period and the scene's reach: \"--sample-every 0.1 --route-ahead 250 --lane-radius 150 --object-radius 120\"")
@@ -700,7 +670,7 @@ def main(argv=None):
     a.add_argument("--paired", action="store_true")
     r = sub.add_parser("run")
     for parser in (a, r):
-        parser.add_argument("--ets2-parity", action="store_true", help="정책 직접 제어, 10 Hz, 정책 48 ms, 명령 18 ms, 운전자 가속 입력 끔")
+        parser.add_argument("--ets2-parity", action="store_true", help="정책에 기본 적용하는 직접 제어 설정을 명시한다")
     r.add_argument("--plan", required=True)
     r.add_argument("--summary-only", action="store_true", help="save compact development results only")
     r.add_argument("--out", help="required unless --view writes a new observation")
@@ -715,7 +685,7 @@ def main(argv=None):
     r.add_argument("--exe", default="apps/sim/build/sim_city.exe")
     r.add_argument("--provider", default=str(CB.DEFAULT_PROVIDER))
     r.add_argument("--game", default=CB.DEFAULT_GAME)
-    r.add_argument("--python", default=str(PY), help="the policies' Python (numpy; torch for net)")
+    r.add_argument("--python", default=str(PY), help="정책을 실행할 Python 환경")
     r.add_argument("--cwd", default=None, help="the simulator's working folder: the plan's relative paths (maps, dotnet) resolve there")
     r.add_argument("--resident-provider", action=argparse.BooleanOptionalAction, default=True,
                    help="one provider per job slot for all its runs (the --provider build must have --serve); the same lane files as a provider per run. "

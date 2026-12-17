@@ -36,16 +36,6 @@ struct DriveMap {
     std::pair<std::unique_ptr<LanePath>,int> find(double x,double y,double yaw,std::string& problem);
 };
 
-// 외부 궤적 추종을 비교할 때만 사용한다. 직접 제어에서는 이 입력을 읽지 않는다.
-struct TrajectoryComparison {
-    std::optional<int> lever;
-    std::function<void(const LanePath&)> project;
-    std::function<std::optional<LaneMerge::Reference>(double)> reference;
-    std::function<bool(const LanePath&,double,double,int)> moved;
-    std::function<void(LccMpc::Input&)> lateral;
-    std::function<double(double)> accel;
-};
-
 struct DriveTiming {double lateral_ms=0,junction_ms=0,lcc_ms=0,acc_ms=0;};
 
 struct DriveInput {
@@ -85,8 +75,6 @@ struct DriveInput {
     bool zone_everywhere=false;
     double zone_t=0;
     std::function<planning::ZoneRunnerOutput(const RigModel&,const planning::ZoneRunnerInput&)> zone;
-    // 명시적인 비교 실험 전용. 기본 주행에서는 모두 끈다.
-    const TrajectoryComparison* comparison=nullptr;
     double virtual_lead_range_m=0;
 };
 
@@ -122,7 +110,7 @@ struct DriveOutput {
     LaneChangeRequest::Events change;
     LaneChangeRequest::Ended change_ended;
     double change_length=0,change_offset=0;
-    bool lane_found=false,takeover=false,comparison_refind=false,kept=false;
+    bool lane_found=false,takeover=false,kept=false;
     int refound=0;
     bool dropped_far=false,resume=false,release_held=false;
     acc_leads::HoldRelease::Output hold_release;

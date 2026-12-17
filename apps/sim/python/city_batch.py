@@ -177,12 +177,11 @@ def record_run(history, args, run, started, code, failed=False):
     except (OSError, ValueError):
         m = {}
     metrics = {k:m[k] for k in ('end_reason','sim_s','distance_m','collisions','red_violations',
-                                  'acc_emergencies','driver_taps','seed','execution') if k in m}
+                                  'acc_emergencies','seed','execution') if k in m}
     if 'gate_frames' in m.get('policy', {}):
         metrics['gate_frames'] = m['policy']['gate_frames']
         metrics['age_ms'] = m['policy'].get('age_ms', {})
         metrics['dropped'] = m['policy'].get('dropped', 0)
-        metrics['policy_refinds'] = m['lateral']['policy_refinds']
     error = ''
     if code or failed or not metrics.get('end_reason') or m.get('end_reason','').startswith(('policy_error:', 'provider_error:')):
         error = m.get('end_reason') or f'exit {code}'

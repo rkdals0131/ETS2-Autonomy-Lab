@@ -20,7 +20,7 @@ from traj import scene as scenes, road_teacher, v3_stage5_data as data, v3_teach
 from traj.v3_stage5_data import PAIR_ROOT as ROOT, cf, loop
 from traj.scene import tracking_answer
 from traj.v3_driver import V3Driver
-from mppi import road
+from mppi import planner, road
 
 
 def junction_or_merge(scene):
@@ -136,6 +136,7 @@ def extract(role, row, folder):
                         **obs,
                         paths=y.paths[idx].astype("f"),
                         controls=controls[idx].astype("f"),
+                        steer=y.angles[idx] / planner.WHEEL_PER_APPLIED,
                         safety=y.safety[idx],
                     )
                     state = {k: scene.get(k) for k in ("t", "pose", "ego", "stop", "lights", "objects")}
@@ -159,7 +160,7 @@ def prepare(source):
 def plan(role, count, jobs):
     pool = {k: [] for k in ("start", "lane", "merge")}
     rows = {}
-    # 직접 제어로 기록한 MPPI는 조향 방식이 달라 궤적 추종 분기의 시작 상태로 쓸 수 없다.
+    # 이 표본은 부모 V3 정책이 방문한 상태에서만 추출한다.
     inputs = ((role, r, p) for r, p in data.sources(role) if r["policy"] != "mppi")
     with ProcessPoolExecutor(jobs) as pool_exec:
         for row, cases in pool_exec.map(prepare, inputs):
@@ -217,6 +218,8 @@ def play(driver, role, case, k, conn, folder):
     expected = data.read(src / f"{idx}.json")
     with np.load(src / f"{idx}.npz") as z:
         path = z["paths"][k]
+        steer = z["steer"][k]
+        accel = z["controls"][k, :, 1]
     driver.reset_episode(r["seed"])
     with (src / "prefix.jsonl").open(encoding="utf8") as prefix, (folder / "post.jsonl").open("w") as log:
         for i in count():
@@ -233,18 +236,17 @@ def play(driver, role, case, k, conn, folder):
             if i == idx:
                 if any(scene.get(key) != value for key, value in expected.items()):
                     raise ValueError(f"분기 시작 상태가 기록과 다름 {folder}")
-                plan = tracking_answer(scene, path)["traj"]
-                driver.plan = scene, plan
-                pts = np.asarray(plan)
-                xy = road.to_world(scene["pose"], pts[:, 1:3])
-                world = dict(
-                    world=np.column_stack(
-                        (pts[:, 0] + case["t"], xy, pts[:, 3] + scene["pose"][2], pts[:, 4])
-                    ).tolist()
-                )
+                xy = road.to_world(scene["pose"], path[:, :2])
+                yaw = path[:, 2] + scene["pose"][2]
             if scene["t"] < case["t"] + 8.0 - 1e-6:
+                # 처음 정한 후보의 남은 구간을 현재 센서 시각과 좌표로 옮긴다.
+                j = round((scene["t"] - case["t"]) * 10)
+                pose = scene["pose"]
+                local = np.column_stack((road.to_ego(pose, xy[j:]), yaw[j:] - pose[2], path[j:, 3]))
+                answer = tracking_answer(scene, local)
+                answer["controls"] = dict(dt=.1, steer=np.append(steer[j:], steer[-1]).tolist(), accel=accel[j:].tolist())
+                driver.plan = scene, answer["traj"]
                 driver.history.append(scene)
-                answer = world
             else:
                 answer = driver.solve(scene)
                 print(json.dumps(data.sample(scene)), file=log)
@@ -301,7 +303,7 @@ def drive(role, parent, jobs, cases):
                 folder = dest / name
                 data.save(folder / "job.json", dict(k=k, case=case))
                 policy = workers.command(slot, dict(name=name, policy="v3", model=str(parent)), cmd)
-                args = case["row"]["args"].copy()
+                args = loop.parity_args(case["row"]["args"])
                 args[args.index("--seconds") + 1] = str(round(case["t"] + 38.0, 3))
                 params = [
                     str(cf.REPO / "apps/sim/build/sim_city.exe"),

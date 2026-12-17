@@ -39,7 +39,7 @@ def runs(role):
         def episode(case, start, speed, seconds, extra, seed):
             rig = "single" if dev else next(rigs)
             args = ["--graph", strip["graph"], "--map-name", name, "--route", strip["route"],
-                    "--seed", str(seed), "--seconds", str(seconds), "--traj-yaw",
+                    "--seed", str(seed), "--seconds", str(seconds), "--ets2-parity",
                     "--start", ",".join(map(str, start)), "--start-speed", str(speed), "--sample-every", "0.1",
                     "--set-speed", "90", "--max-standing-s", "120", "--overtake",
                     "auto" if case.startswith("natural") else "confirm", *extra]

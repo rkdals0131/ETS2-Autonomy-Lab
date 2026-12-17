@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from closed_loop import CB, MppiWorkers, Providers, PY, ROOT, gzip_episode, policy_command, repo_commit
+from closed_loop import CB, MppiWorkers, Providers, PY, ROOT, gzip_episode, parity_args, policy_command, repo_commit
 from catalog.development import read_plan
 
 sys.path.insert(0, str(ROOT/'apps/sim'))
@@ -41,7 +41,7 @@ def serve(channel):
             policy = workers.command(0, run, command)
             if not policy.startswith('pipe:'):
                 raise ValueError('개별 로그나 샘플 파이프를 지정한 정책은 상주 실행할 수 없습니다.')
-            args = [exe, *run['args'], *common, '--out', folder, '--provider-pipe', providers.pipe(index % 2),
+            args = [exe, *parity_args(run['args']), *common, '--out', folder, '--provider-pipe', providers.pipe(index % 2),
                     '--no-samples', '--traj-policy', policy]
             started = time.time()
             log = out/(name+'.log')

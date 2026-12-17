@@ -2,7 +2,7 @@
 
 [지도 제공기](../../bridge/map_lane_provider/README.md)와 [정책 환경](../learn/README.md)을 준비하고 루트에서 `pixi run test-city`로 빌드·시험한다.
 
-- `sim_city.exe`는 게임 없이 지도·교통·차량을 모사한다. V3의 [직접 제어](../../docs/requirements.md#req-ets-trajectory)와 궤적 추종(`--traj-yaw`는 방향각도 참조)을 구분한다.
+- `sim_city.exe`는 게임 없이 지도·교통·차량을 모사한다. 외부 정책은 [직접 제어](../../docs/requirements.md#req-ets-trajectory)만 사용한다.
 - `ets2sim.dll`과 `python/ets2sim.py`는 합성 도로에서 같은 초기 교통의 행동 쌍을 빠르게 수집한다. 차량 상태와 반응을 바꿔 볼 수 있다. `ETS2SIM_DLL`로 다른 빌드를 선택할 수 있다.
 - `mppi_world.dll`은 [MPPI의 장면 준비](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
 
@@ -28,7 +28,7 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 | `--policy-latency-ms` | 추론 한 건의 가상 처리 시간. 기본값 0 |
 | `--actuation-delay-ms` | 조향과 종방향 명령 전달 시간. 20 ms 제어 주기 단위로 올림하며 기본값은 0 |
 
-`sim_city` 또는 `closed_loop.py plan`과 `run`에서 `--ets2-parity`를 쓰면 정책 차량에 `--direct-control --sample-every 0.1 --policy-latency-ms 48 --actuation-delay-ms 18 --no-driver-taps`가 적용된다. 기존 계획에 남은 지연이나 주기보다 이 설정이 우선한다. 교사 주행은 원래 설정을 유지한다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
+`sim_city`, `closed_loop.py`, `vec_eval.py`의 MPPI·V3 교사·V3 주행은 `--ets2-parity`가 기본이다. 10 Hz로 정책에 요청하고 응답은 48 ms 뒤, 차량 명령은 18 ms 뒤부터 적용한다. 자동 가속 입력은 없다. 규칙 스택은 자체 정지 해제 판단을 따른다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
 
 [가상 시계](src/city/policy_clock.hpp)는 작업 중 들어온 장면 중에서 가장 최근 것만 보관한다. 추론을 시작할 수 있는 시각부터 지연을 계산하고 제어기는 원래 장면 시각부터 응답 나이를 계산한다. 실제 GPU 실행 시간은 처리량에만 영향을 준다. `metrics.json`의 `policy.age_ms`는 직접 제어가 적용된 프레임의 나이별 건수, `policy.dropped`는 대기 중 교체된 장면 수다. `episode.jsonl`의 `powertrain`은 SDK 기어, rpm, 적용 스로틀, 적용 브레이크, 리타더 단계, 엔진 브레이크, 경사각(rad) 순이다.
 

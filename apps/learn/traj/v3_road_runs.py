@@ -31,14 +31,13 @@ def visits(round_id, parent):
 def evaluate(round_id):
     model = ROOT/f"r{round_id}/best.pt"
     source = json.loads(Path("runs/v3-step0/teacher.json").read_text())["runs"]
-    for name in ("raw", "hybrid", "munich-fixed"):
+    for name in ("raw", "hybrid"):
         runs = []
         for row in source:
-            if row["strip"] not in DEV or (name == "munich-fixed" and row["strip"] != "s57-munchen"):
+            if row["strip"] not in DEV:
                 continue
-            args = row["args"]+(["--traj-no-lever"] if name == "munich-fixed" else [])
             opts = "--v3-audit --dump-level 1"+(" --v3-hybrid" if name == "hybrid" else "")
-            runs.append(dict(row, name=row["base"]+"__v3", args=args, mppi_args=opts))
+            runs.append(dict(row, name=row["base"]+"__v3", mppi_args=opts))
         write_plan(f"r{round_id}/{name}", runs, model)
 
 

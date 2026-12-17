@@ -78,7 +78,7 @@ struct DriveEpoch {
         last_why=why;said=true;return result;
     }
     bool update_lane(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,
-                     const std::array<double,2>& rear,int signal,bool driver_steering,const TrajectoryComparison* comparison);
+                     const std::array<double,2>& rear,int signal,bool driver_steering);
     void maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,SteerCycle& steer_cycle,
                    const std::array<double,2>& rear,bool start_done,double stopping_mps2,double planner_hold_m);
     DriveOutput tick(DriveCore& owner,const DriveInput& frame);
@@ -104,7 +104,7 @@ static int64_t stamp_ns(Clock::time_point now) {
 }
 
 bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,
-                             const std::array<double,2>& rear,int signal,bool driver_steering,const TrajectoryComparison* comparison) {
+                             const std::array<double,2>& rear,int signal,bool driver_steering) {
     auto& lane=owner.lane;
     auto& lane_side=owner.lane_side;
     auto& lane_problem=owner.lane_problem;
@@ -164,8 +164,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
             const auto [x,y]=rear;
             if(!target) return LaneChangeRequest::Target{};
             to=LateralController::update(*target,x,y,frame.ego_yaw,frame.speed,axles.wheelbase(),lateral_settings(*settings));
-            const bool requested=comparison?comparison->lever==side && wanted_signal==side:
-                mppi::entered_request(mppi_state,mppi::age(mppi_state,stamp_ns(frame.now)),frame.policy_settings,side,wanted_signal,mppi_driving,driver_steering);
+            const bool requested=mppi::entered_request(mppi_state,mppi::age(mppi_state,stamp_ns(frame.now)),frame.policy_settings,side,wanted_signal,mppi_driving,driver_steering);
             const bool entered=turn_signals.by==2 && requested &&
                 entered_adjacent(*lane,*target,x,y,to.s,side);
             // 이미 진입한 경우 현재 진입각으로 두 번째 병합을 시작하지 않는다.
@@ -192,7 +191,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     }
 
     // 직접 제어 중에는 운전자가 조향하거나 차로 끝을 지날 때에만 옆 차로를 다시 찾는다.
-    const bool mppi_ref_on=lane && (comparison || (mppi_driving && !mppi_state.invalid && mppi_state.answer && mppi_state.answer->path.size()>=2));
+    const bool mppi_ref_on=lane && mppi_driving && !mppi_state.invalid && mppi_state.answer && mppi_state.answer->path.size()>=2;
     if(mppi_ref_on) {
         const auto [x,y]=rear;
         const auto p=lane->project(x,y,std::max(0.0,lane->progress-30),lane->progress+100);
@@ -202,12 +201,11 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
             const double front_m=frame.axles.front_x+settings->front_overhang_m-axles.rear_x;
             const bool refind=mppi::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
             std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
-            const bool moved_lane=!refind && comparison && comparison->moved(*lane,p.s,offset,lane_change.changing);
-            if((refind || moved_lane) && frame.map) found=find_lane();
+            if(refind && frame.map) found=find_lane();
             if(auto& [fresh,side]=found;fresh) {
-                result.refound=left_to;result.comparison_refind=moved_lane;
+                result.refound=left_to;
                 log<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(left_to<0?"left":"right")<<" ("<<offset<<" m): lane in use path "
-                         <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file ("<<(moved_lane?"comparison trajectory":driver_steering?"the driver steers":"the lane ends under the truck")<<")"<<'\n';
+                         <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file ("<<(driver_steering?"the driver steers":"the lane ends under the truck")<<")"<<'\n';
                 lane=std::move(fresh);lane_side=side;result.lane_found=true;mppi_off_path=0;
             } else if(mppi_off_path!=lane->path_id) {
                 mppi_off_path=lane->path_id;result.kept=true;
@@ -215,8 +213,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
                          <<(lane_change.changing?" (the lane change's target)":" (no lane change to that side under way)")<<'\n';
             }
         } else mppi_off_path=0;
-        if(comparison) comparison->project(*lane);
-        else mppi_ref.project(*lane,mppi_state.answer->path);
+        mppi_ref.project(*lane,mppi_state.answer->path);
     } else {mppi_ref.clear();mppi_off_path=0;}
     return mppi_ref_on;
 }
@@ -353,7 +350,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const auto& mppi_state=frame.policy;
     const auto& mppi_settings=frame.policy_settings;
     const bool mppi_drive=frame.direct;
-    const auto* comparison=mppi_drive?nullptr:frame.comparison;
     const auto* settings=&frame.settings;
     const auto now=frame.now;
     const auto now_ns=stamp_ns(now);
@@ -391,9 +387,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(!acc) speed_pid.integral=0;
     const int signal=frame.lever && std::abs(*frame.lever)==1?*frame.lever:0;
     const auto wanted_signal=frame.wanted_signal;
-    const bool mppi_ref_on=update_lane(owner,frame,result,log,rear,signal,driver_steering,comparison);
+    const bool mppi_ref_on=update_lane(owner,frame,result,log,rear,signal,driver_steering);
     const auto ref_at=[&](double s) {
-        if(mppi_ref_on) if(const auto r=comparison?comparison->reference(s):mppi_ref.reference(s)) return *r;
+        if(mppi_ref_on) if(const auto r=mppi_ref.reference(s)) return *r;
         return merge?merge->at(s):LaneMerge::Reference{0,0,0};
     };
     // ---- The frame's set speed (cruise speed, speed limit; the limits ahead below, with the
@@ -531,7 +527,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             in.wheelbase_m=axles.wheelbase();
             in.trailer_connected=frame.trailer;
             in.hitch_angle_rad=frame.hitch;
-            if(comparison && comparison->lateral) comparison->lateral(in);
             const auto lcc_start=cost_time();
             const auto& out=lcc_mpc.update(in);
             if(frame.timing) frame.timing->lcc_ms+=elapsed_ms(lcc_start);
@@ -922,9 +917,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             if(adjusted.arrival_hold && !mppi_arrival_hold) log<<"MPPI: holding at arrival"<<'\n';
             if(adjusted.curve_floor!=mppi_curve_floor) log<<"MPPI curve braking: "<<(adjusted.curve_floor?"on":"off")<<'\n';
             mppi_arrival_hold=adjusted.arrival_hold;mppi_curve_floor=adjusted.curve_floor;
-        } else if(comparison && acc_mode_last!=AccMpc::Emergency) {
-            in.accel_request_mps2=acc_leads::protect_stopped_vehicle(comparison->accel(style.accel_mps2),
-                dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,frame.speed);
         } else {
             mppi_curve_floor=false;mppi_arrival_hold=false;
             // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).

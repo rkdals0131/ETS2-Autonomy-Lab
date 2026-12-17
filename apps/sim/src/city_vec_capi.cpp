@@ -14,7 +14,7 @@ struct Request {
 struct State {
     double t,distance,x,y,z,yaw,v,a,hitch,applied;
     int64_t path;
-    int32_t collisions,red,emergencies,refinds,done;
+    int32_t collisions,red,emergencies,done;
     const char* end;
 };
 
@@ -84,7 +84,7 @@ CITY_API int city_vec_state(Pool* pool,int slot,State* state) {
         const auto e=s.sim->ego();
         const auto lat=s.sim->lateral_now();
         *state={s.sim->time(),m.distance_m,e.x,e.y,e.z,e.yaw,e.v,e.a,e.hitch,lat.applied,lat.path_id,
-            m.collisions,m.red_violations,m.acc_emergencies,m.lateral.policy_refinds,s.finished,m.end_reason.c_str()};
+            m.collisions,m.red_violations,m.acc_emergencies,s.finished,m.end_reason.c_str()};
     });
 }
 
