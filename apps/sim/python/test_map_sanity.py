@@ -62,6 +62,16 @@ class MapSanityTest(unittest.TestCase):
         self.assertNotIn("junction_exit", check(lanes)["counts"])
         self.assertIn("corridor_step", check(lanes)["counts"])
 
+    def test_item_route(self):
+        """초기 C1 경로에 GPS 점열이 없을 때도 그래프의 목적지까지 통행성을 검사한다."""
+        from unittest.mock import patch
+        from map_sanity import check_run
+        lanes = strip()
+        graph = dict(lanes=lanes, route={"goal": [85., 0.]})
+        row = dict(args=["--graph", "g", "--start", "2,0,0", "--route", "r"])
+        with patch("map_sanity.load", side_effect=[graph, {"items": [{"uid": "2"}]}]):
+            self.assertTrue(check_run(row)["ok"])
+
     def test_short_approach(self):
         """위상상 도달해도 두 번 점등할 거리가 없는 출발 차로를 경고한다."""
         lanes = strip()

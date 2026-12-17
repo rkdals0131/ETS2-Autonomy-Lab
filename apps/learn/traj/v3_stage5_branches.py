@@ -120,9 +120,9 @@ def candidates(decoder, scene, answer, rng, reversal=False):
             return "merge", [a, b], commands, y
 
 
-def extract(role, row, folder):
+def extract(role, row, folder, root=ROOT):
     """결과를 보기 전에 같은 시점의 두 후보를 선택한다."""
-    dest = ROOT / "cases" / role / row["name"]
+    dest = root / "cases" / role / row["name"]
     if (dest / "cases.json").exists():
         return data.read(dest / "cases.json")
     dest.mkdir(parents=True, exist_ok=True)
@@ -251,8 +251,8 @@ def submit_branch(pool, driver, local, controls):
     pool.submit_actions(local, controls, lever, np.zeros(len(local), np.uint8), request)
 
 
-def copy_candidates(pool, decoder, role, source, case, targets, batch):
-    src = ROOT / "cases" / role / case["row"]["name"]
+def copy_candidates(pool, decoder, role, source, case, targets, batch, root):
+    src = root / "cases" / role / case["row"]["name"]
     idx = case["index"]
     start = scenes.finite_scene(pool.scene(source))
     if any(start.get(key) != value for key, value in data.read(src / f"{idx}.json").items()):
@@ -342,14 +342,14 @@ def replay_sources(pool, width, jobs, sources, stack):
         i += 1
 
 
-def drive(role, parent, jobs, cases, width=16):
+def drive(role, parent, jobs, cases, width=16, *, root=ROOT, sources=None):
     """같은 원주행의 모든 분기점을 시각순으로 방문한다. 각 후보는 새 파일에만 쓴다."""
     cf.reject_locked(parent)
     todo = {}
     for case in cases:
         row = data.checked(role, case["row"])
         for k in (0, 1):
-            folder = ROOT / "branches" / role / f"{row['name']}-{case['index']}-{k}"
+            folder = root / "branches" / role / f"{row['name']}-{case['index']}-{k}"
             if folder.exists():
                 cf.require_complete(folder)
                 continue
@@ -357,7 +357,8 @@ def drive(role, parent, jobs, cases, width=16):
             points.setdefault(case["index"], (case, {}))[1][k] = folder
     if not todo:
         return
-    sources = {row["name"]: folder for row, folder in data.sources(role)}
+    if sources is None:
+        sources = {row["name"]: folder for row, folder in data.sources(role)}
     driver = V3Driver(parent, batch_size=width, commands=False)
     decoder = teacher.CoupledDecoder()
     timing, batch = Counter(), {}
@@ -371,7 +372,7 @@ def drive(role, parent, jobs, cases, width=16):
                     if len(batch)+len(targets) > width:
                         play(pool, driver, batch, timing)
                     t = time.perf_counter()
-                    copy_candidates(pool, decoder, role, slot, case, targets, batch)
+                    copy_candidates(pool, decoder, role, slot, case, targets, batch, root)
                     timing["prepare_s"] += time.perf_counter()-t
                     if len(batch) == width:
                         play(pool, driver, batch, timing)

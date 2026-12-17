@@ -31,3 +31,18 @@ pixi run verify REQ-ETS-INFER-LATENCY
 ```
 
 이전 기록은 `git show d83ecea:apps/learn/README.md`에서 확인한다.
+
+## Stage 5B 균형 수집
+
+루트에서 [수집기](traj/v3_stage5_balance.py)로 학습 경로만 검사한다. 새 출력 경로를 지정하고, 원주행과 분기는 같은 빌드와 가중치를 쓴다.
+
+```powershell
+$py = 'apps/learn/.venv-cuda/Scripts/python.exe'
+$model = 'apps/learn/runs/v3-stage5/v3/r0_s5/best.pt'
+$out = 'apps/sim/out/5b-rehearsal'
+& $py apps/learn/traj/v3_stage5_balance.py --out "$out/plan.json" --model $model --rounds 1 --seed 570000
+& $py apps/sim/python/vec_eval.py --plan "$out/plan.json" --out "$out/visits" --batch-size 16
+& $py apps/learn/traj/v3_stage5_balance.py --visits "$out/visits" --out "$out/pairs" --model $model --cap 13
+```
+
+다차로 출구·출발·가감속 반전·트레일러 회전·합류에서 경로별로 돌아가며 뽑는다. 본수집 목표는 각 700쌍이다. 여러 시드의 원주행에서 유형별 부족분을 확인하고 8초 이후 수익이 없는 쌍은 제외한다. 로더에는 `pairs/cache/train/pairs`와 그 원본 목록 `pairs/train-observed.json`을 함께 둔다.

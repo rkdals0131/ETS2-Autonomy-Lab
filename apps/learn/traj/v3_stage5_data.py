@@ -133,7 +133,7 @@ def sample(scene):
 
 
 class Outcome:
-    def __init__(self, row, folder, samples, *, branch=None):
+    def __init__(self, row, folder, samples, *, branch=None, origin=None):
         cf.require_complete(folder)
         m = read(folder / "metrics.json")
         self.end, self.reason = m["sim_s"], m["end_reason"]
@@ -144,7 +144,8 @@ class Outcome:
             if branch is not None:
                 role, t = branch
                 if t > 0 and trace[0, 0] > t:
-                    origin = next(p for r, p in sources(role) if r["name"] == row["name"])
+                    if origin is None:
+                        origin = next(p for r, p in sources(role) if r["name"] == row["name"])
                     parent = loop.episode(origin)
                     trace = np.concatenate((parent[parent[:, 0] <= t], trace))
             route = cf.REPO / row["args"][row["args"].index("--route") + 1]
@@ -262,17 +263,22 @@ def stream_a(role, row, folder):
     print(role, row["name"], len(kept), flush=True)
 
 
-def pack_pair(role, case, source=PAIR_ROOT):
+def pack_pair(role, case, source=PAIR_ROOT, *, origin=None):
     row = checked(role, case["row"])
     src = source / "cases" / role / row["name"] / f"{case['index']}.npz"
-    out = PAIR_ROOT / "cache" / role / "pairs" / (row["name"] + f"-{case['index']}.npz")
+    out = source / "cache" / role / "pairs" / (row["name"] + f"-{case['index']}.npz")
     if out.exists():
         return True
     returns, reasons = [], []
     for k in (0, 1):
         folder = source / "branches" / role / f"{row['name']}-{case['index']}-{k}"
         with (folder / "post.jsonl").open() as f:
-            result = Outcome(row, folder, list(map(json.loads, f)), branch=(role, case["t"]))
+            samples = list(map(json.loads, f))
+        if not samples:
+            cf.require_complete(folder)
+            print(f"8초 이후 표본 없음 {folder}", flush=True)
+            return False
+        result = Outcome(row, folder, samples, branch=(role, case["t"]), origin=origin)
         value, reason = result.post(case["t"])
         if result.end < case["t"] + 8.0 - 1e-6 or value is None:
             print(f"8초 뒤 수익을 관측하지 못함 {folder} {result.reason}", flush=True)

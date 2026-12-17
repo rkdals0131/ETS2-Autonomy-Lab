@@ -29,7 +29,7 @@ def shards(folder, role):
             yield folder / (checked(role, row)["name"] + ".npz")
         return
     if folder.name == "pairs":
-        for case in read(DATA/"pairs"/f"{role}-observed.json"):
+        for case in read(folder.parents[2]/f"{role}-observed.json"):
             row = checked(role, case["row"])
             yield folder / f"{row['name']}-{case['index']}.npz"
         return

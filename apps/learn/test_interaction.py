@@ -811,6 +811,60 @@ class InteractionTest(unittest.TestCase):
             self.assertIn("execute", changes)
             self.assertNotEqual(changes[-1], "execute")
 
+    def test_no_branch_future(self):
+        """8초 전에 한 후보가 이탈하면 종단 가치 쌍을 만들지 않는다.
+        [분기 결과](traj/v3_stage5_data.py)"""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from traj import v3_stage5_data as data
+        name = data.cf.v3_collect.TRAIN[0]
+        row = dict(name="early", strip=name, args=["--map-name", name])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            branch = root/"branches/train/early-0-0"
+            data.save(branch/"metrics.json", {"end_reason": "left_strip", "sim_s": 5.})
+            (branch/"post.jsonl").touch()
+            self.assertFalse(data.pack_pair("train", dict(row=row, index=0, t=0.), root))
+
+    def test_pair_caps(self):
+        """희소한 출발 사례를 합류 후보로 채우지 않고 서로 다른 경로에 먼저 배정한다.
+        [선별](traj/v3_stage5_balance.py)"""
+        from traj.v3_stage5_balance import select
+        rows = [(dict(strip=name), [dict(kind="merge", index=i) for i in range(5)])
+                for name in ("a", "b")]
+        rows[0][1].append(dict(kind="start", index=7))
+        result = select(rows, 2, 57)
+        self.assertCountEqual([r["kind"] for r in result], ["merge", "merge", "start"])
+        self.assertEqual({r["row"]["strip"] for r in result if r["kind"] == "merge"}, {"a", "b"})
+
+    def test_boundary_between_traffic_samples(self):
+        """0.2초의 6 cm 이탈은 0.5초에 회랑으로 복귀해도 검출한다. 충돌용 차체는 유지한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        [교사](traj/v3_teacher.py) [차체](traj/v3.py)"""
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+        from traj.v3 import physics, boundary_corners
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["ego"].update(trailer=None, size=dict(front_m=4.658, rear_m=2.295, width_m=2.5))
+        scene["route"] = [[0., 0.], [260., 0.]]
+        scene["objects"] = []
+        obs, _ = observe(scene)
+        world = teacher.observe(teacher.CoupledDecoder(), scene)
+        world.st.edge_left[:] = obs["corridor"][:, 6] = 1.75
+        world.st.edge_right[:] = obs["corridor"][:, 7] = -1.75
+        o = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
+        paths = torch.zeros(1, 2, 80, 6)
+        paths[0, 0, 1, 1] = .56
+        paths[0, 1, 1, 1] = .54
+        corners = boundary_corners(paths, o["rig_bodies"])
+        torch.testing.assert_close(corners[0, 0, 0, 0, :, 0], torch.tensor([-1., -1., 5.2, 5.2]))
+        self.assertAlmostEqual(float(obs["rig_bodies"][0, 0]+obs["rig_bodies"][0, 4]), 4.658, places=5)
+        edge = physics(o, paths, torch.zeros_like(paths[..., :2]))[0, :, 5]
+        torch.testing.assert_close(edge, torch.tensor([.06, .04]))
+        target = teacher.body_scores(scene, world, paths[0, ..., :4].numpy())[-1]
+        np.testing.assert_allclose(target, [.06, .04], atol=1e-5)
+
     def test_v3_parallel_lane_progress(self):
         """현재 차로와 옆 차로의 진행률 비교
         [단위 시험](../../docs/requirements.md#req-ets-progress)"""

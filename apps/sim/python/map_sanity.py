@@ -250,7 +250,10 @@ def check_run(row):
     goal = graph["route"]["goal"]
     if "--route" in args:
         route = load(ROOT / args[args.index("--route")+1])
-        goal = route["polyline"][-1][:2]
+        if route.get("polyline"):
+            goal = route["polyline"][-1][:2]
+        elif not route.get("items"):
+            raise ValueError("Missing GPS route polyline")
     speed = float(args[args.index("--start-speed")+1]) if "--start-speed" in args else 30.
     return audit(graph, start, goal, speed_kmh=speed)
 
