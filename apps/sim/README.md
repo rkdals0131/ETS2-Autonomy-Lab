@@ -6,6 +6,14 @@
 - `ets2sim.dll`과 `python/ets2sim.py`는 합성 도로에서 같은 초기 교통의 행동 쌍을 빠르게 수집한다. 차량 상태와 반응을 바꿔 볼 수 있다. `ETS2SIM_DLL`로 다른 빌드를 선택할 수 있다.
 - `mppi_world.dll`은 [MPPI의 장면 준비](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
 
+## Windows V3 배치 주행
+
+Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi run test-city`로 `city_vec.dll`을 빌드한다.
+루트에서 `apps/learn/.venv-cuda/Scripts/python.exe -E apps/sim/python/vec_eval.py --plan apps/sim/scenarios/stage5_demo.json --out apps/sim/out/vec-demo --ets2-parity --model apps/learn/runs/v3-stage5/v3/r0_s5/best.pt --mode hybrid --batch-size 16`을 실행한다.
+개발용 V3 직접 제어 계획만 지원한다. `--model`과 `--mode`를 생략하면 계획의 가중치와 RAW·Hybrid 설정을 유지한다. 배치 크기는 1, 4, 8, 16, 32 중 고른다.
+새 폴더에 주행별 `metrics.json`, 정책 기록과 기존 GPS 요약, 배치 비용 `profile.json`을 남긴다. 반복 시험은 `--summary-only`로 워크벤치 이력만 보관한다.
+장면 덤프와 `--v3-audit`는 추가 비용이 든다. `CityVec.snapshot_copy`는 원본의 시드와 제출한 행동을 재생하므로 분기 시점이 늦을수록 오래 걸린다.
+
 ## 도시 주행의 차량과 가상 시간
 
 [전진 플랜트의 반영 범위](../../docs/vehicle/31_plant_parameters.md)를 참고한다. 고속도로 합성 실험의 가속도 상한과 저속 양보 후진은 별도 모형을 쓴다.

@@ -109,7 +109,7 @@ _OUTPUTS = dict(traj=(80, 4), controls=(80, 2), scores=(K,), heads=(K, 9), zero_
                 ids=(N,), choice=(), all_zero=(), lever=(), intent=())
 
 
-def _output(result, obs, state):
+def _output(result, obs, state, audit):
     speed, wheel, prev, intent, valid = state.unbind(1)
     scores, heads = result["scores"], result["heads"]
     zero = ~scores.bool().any(1)
@@ -121,6 +121,8 @@ def _output(result, obs, state):
     mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
     ids = result["ids"].masked_fill(~result["active"], -1)
     tensors = (traj, controls, scores, heads, mask, ids, result["choice"].masked_fill(zero | ~valid.bool(), -1), zero, lever, intent)
+    if audit:
+        tensors += (result["controls"],)
     # 패딩 행은 반환하거나 슬롯에 제출하지 않는다.
     return torch.cat([x.float().flatten() for x in tensors])
 
@@ -138,6 +140,7 @@ class Actions:
     all_zero: np.ndarray
     lever: np.ndarray
     intent: np.ndarray
+    commands: np.ndarray | None = None
 
     def submit(self, pool):
         pool.submit_actions(self.traj, self.controls, self.lever, self.all_zero, self.intent)
@@ -146,7 +149,8 @@ class Actions:
 class V3Batch:
     """입력 행 순서와 독립적인 고정 배치. 요청 이력과 레버는 풀에서 읽고 제출한 뒤에만 갱신한다."""
 
-    def __init__(self, checkpoint, size, hybrid=False, value_weight=None):
+    def __init__(self, checkpoint, size, hybrid=False, value_weight=None, audit=False):
+        self.audit = audit
         self.hybrid = hybrid
         self.value_weight = value_weight
         self.size = size
@@ -169,7 +173,7 @@ class V3Batch:
     def _forward(self):
         with _SceneReductions():
             result = self.net(self.obs, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
-        return _output(result, self.obs, self.context)
+        return _output(result, self.obs, self.context, self.audit)
 
     @torch.inference_mode()
     def _capture(self):
@@ -187,7 +191,8 @@ class V3Batch:
         self.response = torch.empty_like(self.out, device="cpu", pin_memory=True)
         self.arrays = {}
         start_col = 0
-        for key, shape in _OUTPUTS.items():
+        outputs = dict(_OUTPUTS, commands=(K, 80, 2)) if self.audit else _OUTPUTS
+        for key, shape in outputs.items():
             end = start_col + self.size*math.prod(shape)
             self.arrays[key] = self.response[start_col:end].view(self.size, *shape).numpy()
             start_col = end
@@ -203,7 +208,8 @@ class V3Batch:
             self.state[i] = (row.v, row.steer, row.lever if fresh else 0, row.intent if fresh else 0, 1)
 
     @torch.inference_mode()
-    def infer(self, count):
+    def enqueue(self, count):
+        """현재 풀의 복사와 추론을 제출한다. collect 전에 같은 버퍼를 다시 채우면 안 된다."""
         if not 0 < count <= self.size:
             raise ValueError("활성 환경 수가 배치 범위를 벗어났습니다.")
         if count < self.size:
@@ -219,7 +225,13 @@ class V3Batch:
         c.record()
         self.response.copy_(self.out, non_blocking=True)
         d.record()
-        d.synchronize()
+        self.active = count
+
+    @torch.inference_mode()
+    def collect(self):
+        """다른 풀의 C++ 주기를 진행한 뒤 이 풀의 결과만 기다린다."""
+        count = self.active
+        self.events[-1].synchronize()
         if not np.isfinite(self.response.numpy()).all():
             raise ArithmeticError("V3 배치 출력에 유한하지 않은 값이 있습니다.")
         result = {k: v[:count] for k, v in self.arrays.items()}
@@ -228,6 +240,10 @@ class V3Batch:
         for key in ("all_zero", "zero_mask"):
             result[key] = result[key].astype(np.uint8)
         return Actions(**result)
+
+    def infer(self, count):
+        self.enqueue(count)
+        return self.collect()
 
     def timings_ms(self):
         a, b, c, d = self.events

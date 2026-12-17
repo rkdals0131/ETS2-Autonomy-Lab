@@ -50,6 +50,16 @@ def lane_lever(traj, corridor, previous=0):
     return int(side[hits[0]]) if hits.size else 0
 
 
+def audit_metrics(w, labels, traj, choice):
+    """배포와 배치 진단 모두에서 선택이 끝난 후보를 같은 교사 기준으로 집계한다."""
+    safe = labels.safety[-K:]
+    metrics = decision_metrics(safe, labels.score[-K:], choice)
+    _, offset, *_ = road_teacher.project(w.pf, traj[:, :2])
+    return dict(**metrics, legal=metrics["strict_legal"], available=int((safe >= 1.).all(-1).sum()), safety=safe[choice].tolist(),
+                teacher_scores=labels.score[-K:].tolist(), lateral_8s=float(offset[-1]),
+                observed_m=float(w.end), goal_m=None if not np.isfinite(w.goal) else float(w.goal))
+
+
 class V3Driver:
     def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None):
         self.net = V3()
@@ -197,12 +207,7 @@ class V3Driver:
                 if labels.score[best] == 0.:
                     best = int(labels.paths[..., 3].sum(1).argmin())
                 self.record(scene, w, commands, labels, best, answer, student_count=K)
-            safe = labels.safety[-K:]
-            metrics = decision_metrics(safe, labels.score[-K:], choice)
-            _, offset, *_ = road_teacher.project(w.pf, traj[:, :2])
-            self.last.update(**metrics, legal=metrics["strict_legal"], available=int((safe >= 1.).all(-1).sum()), safety=safe[choice].tolist(),
-                             teacher_scores=labels.score[-K:].tolist(), lateral_8s=float(offset[-1]),
-                             observed_m=float(w.end), goal_m=None if not np.isfinite(w.goal) else float(w.goal))
+            self.last.update(audit_metrics(w, labels, traj, choice))
             self.previous = scene["t"], road.to_world(scene["pose"], traj[:, :2])
             if self.audit:
                 self.last["measured_edge_m"] = measured_edge(scene, w)
