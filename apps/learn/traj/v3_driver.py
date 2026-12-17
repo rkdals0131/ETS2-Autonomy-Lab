@@ -1,5 +1,8 @@
 """V3의 실게임·배치 SIL·오프라인 추론. 한 호출당 CUDA 그래프를 한 번 재생한다."""
+import base64
 from dataclasses import dataclass
+import hashlib
+from pathlib import Path
 import math
 import time
 
@@ -152,9 +155,14 @@ class V3Driver:
         self.value_weight = value_weight
         self.size = size
         self.include_commands = bool(commands or self.decoder)
+        self.checkpoint_id = None
         if isinstance(checkpoint, V3):
             self.net = checkpoint
         else:
+            path = Path(checkpoint).resolve()
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()[:12]
+            self.checkpoint_id = dict(path=str(path), sha256=digest)
             self.net = V3()
             load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
         self.net.half().cuda().eval()
@@ -324,6 +332,22 @@ class V3Driver:
     def diagnostics(self, obs):
         self.infer(obs)
         return {k: v[:1].clone() for k, v in self.result.items()}
+
+    def replay_record(self):
+        """Serialize the single live input after sending the response, including signal history."""
+        return dict(checkpoint_id=self.checkpoint_id, value_weight=self.value_weight,
+                    corridor_meta=views(self.rows[0])["corridor_meta"].tolist(),
+                    zero_mask=self.last["choice_terms"]["zero_mask"],
+                    packed=base64.b64encode(self.host.numpy()).decode("ascii"))
+
+    def restore_record(self, record):
+        data = np.frombuffer(base64.b64decode(record["packed"], validate=True), dtype=np.float32)
+        if data.shape != self.host.numpy().shape:
+            raise ValueError("V3 observation layout mismatch")
+        self.host.numpy()[:] = data
+        if not np.array_equal(views(self.rows[0])["corridor_meta"], record["corridor_meta"]):
+            raise ValueError("V3 corridor mismatch")
+        return self.replay(1)
 
     def solve(self, scene, preview=None):
         start = time.perf_counter()

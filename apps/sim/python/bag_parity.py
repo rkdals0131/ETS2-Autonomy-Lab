@@ -1,4 +1,4 @@
-"""Replay only externally screened ETS2 recordings. All coordinates are ROS world metres."""
+"""Replay only screened ETS2 recordings. All coordinates are ROS world metres."""
 import argparse
 from collections import Counter
 from datetime import datetime
@@ -23,31 +23,53 @@ from viewer import replay
 SEALED = ("s56-lyon", "s57-reims", "s63-stuttgart", "s68-hamburg", "s68-leipzig", "maps-dec13/game-13")
 
 
-def sealed_extents():
-    """Coordinate screening only. Do not instantiate scenarios or evaluate sealed routes."""
-    areas = {}
+def close_segments(a, b, c, d, radius=150.):
+    """Closed segment distance including an interior crossing and zero-length samples."""
+    def side(p, q, r):
+        return (q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])
+
+    def near(p, q, r):
+        x, y = q[0]-p[0], q[1]-p[1]
+        u, v = r[0]-p[0], r[1]-p[1]
+        t = min(1., max(0., (x*u+y*v)/(x*x+y*y or 1.)))
+        return (u-t*x)**2+(v-t*y)**2 <= radius**2
+
+    return (side(a,b,c)*side(a,b,d) < 0 and side(c,d,a)*side(c,d,b) < 0
+            or near(a,b,c) or near(a,b,d) or near(c,d,a) or near(c,d,b))
+
+
+def cells(a, b, margin=0):
+    for i in range(math.floor((min(a[0], b[0])-margin)/150), math.floor((max(a[0], b[0])+margin)/150)+1):
+        for j in range(math.floor((min(a[1], b[1])-margin)/150), math.floor((max(a[1], b[1])+margin)/150)+1):
+            yield i, j
+
+
+def sealed_index():
+    """Coordinates stay private to the proximity check."""
+    grid = {}
     for key in SEALED:
         path = key if "/" in key else f"maps-{key.split('-')[0]}/{key}"
-        lanes = json.loads((ROOT/f"apps/sim/out/{path}.json").read_text(encoding="utf8"))["lanes"]
-        x, y = zip(*((p[0], p[1]) for l in lanes for p in l["points"]))
-        r = max(l["width_m"] for l in lanes)/2
-        areas[key] = [min(x)-r, min(y)-r, max(x)+r, max(y)+r]
-    return areas
+        for lane in json.loads((ROOT/f"apps/sim/out/{path}.json").read_text(encoding="utf8"))["lanes"]:
+            pts = lane["points"]
+            for a, b in zip(pts, pts[1:] or pts):
+                for cell in cells(a,b,150):
+                    grid.setdefault(cell, []).append((a[:2],b[:2]))
+    return grid
 
 
-def locate(bag, areas):
-    """Stop on possible overlap with a 150 m buffer. Never save excluded tracks."""
-    x = y = math.inf
-    X = Y = -math.inf
+def locate(bag, grid):
+    prev = None
     for _, _, msg in sil_replay.messages(bag, "ground_truth/ego/pose"):
         p = msg.pose.position
         if not math.isfinite(p.x+p.y):
             return None
-        x, y, X, Y = min(x,p.x), min(y,p.y), max(X,p.x), max(Y,p.y)
-        for a,b,c,d in areas.values():
-            if x-150 <= c and X+150 >= a and y-150 <= d and Y+150 >= b:
+        point = p.x, p.y
+        a = prev if prev and math.dist(prev, point) <= 100 else point
+        for cell in cells(a, point):
+            if any(close_segments(a,point,c,d) for c,d in grid.get(cell, ())):
                 return "exclude"
-    return "allow" if x <= X else None
+        prev = point
+    return "allow" if prev else None
 
 
 def screening(index, name):
@@ -110,7 +132,7 @@ def segment_key(version, points):
     return hashlib.sha256(json.dumps([version, points], allow_nan=False).encode()).hexdigest()
 
 
-def segment(trace, game, sd, cache, *, bag=None, row=None):
+def segment(trace, game, sd, cache, *, bag=None, row=None, checkpoint=None):
     """Reuse the installed provider's version and DLC key and emit its C1 graph."""
     base = [str(city_strips.DEFAULT_DOTNET), str(city_strips.DEFAULT_PROVIDER), "--game", game]
     version = city_strips.run(base + ["--segment-key", "1"]).strip()
@@ -123,7 +145,8 @@ def segment(trace, game, sd, cache, *, bag=None, row=None):
         poses.write_text(json.dumps(points), encoding="utf8")
     if bag is not None:
         row["area"] = str(folder/"area-signals.json")
-        row["local"] = local_map(bag, folder, game)
+        row["local"] = local_map(bag, folder, game, dest=Path(row["output"])/"segments", checkpoint=checkpoint)
+        return row["local"]["segments"]
     if not strip.exists():
         city_strips.run(base + ["--sdmap-cache", str(sd), "--trace-route", str(poses), "--out", str(route)])
         city_strips.make(argparse.Namespace(maps=folder, route=str(route), name="trace",
@@ -197,14 +220,15 @@ def endpoints(data):
     return result, marks
 
 
-def response(bag, out, row):
+def response(bag, out, row, *, historical=False):
     frames_by_stamp, commands = sil_replay.extract_frames(bag, out)
     if row["inputs"][2] and row["inputs"][3] and row["topics"]["drive/debug"]:
         import replay_drive
         try:
             replay_drive.observations(bag, frames_by_stamp, commands, out,
                                       sil_replay.messages, sil_replay.stamp)
-            scores = replay_drive.drive([out], out/"control", ROOT/"apps/sim/build/drive_replay.exe", "delivered")
+            scores = replay_drive.drive([out], out/"control", ROOT/"apps/sim/build/drive_replay.exe", "delivered",
+                                        historical=historical)
             row["recorded_control"] = scores[out.name]
         except Exception as exc:
             row["control_error"] = str(exc)
@@ -313,7 +337,136 @@ def trajectory(bag):
                        hard_samples=sum(a < -3 for a in braking), ttc_under_1_5=risks, rear_2s=results, rear_events=events)
 
 
-def local_map(bag, folder, game):
+def road_segments(graph, track, dest=None):
+    """Join consecutive map matches by directed C1 links. Never bridge an unmatched sample."""
+    from collections import deque
+    lanes = {l["id"]: l for l in graph["lanes"]}
+    chunks = []
+    active = []
+    breaks = Counter()
+    for t, pose, uid, ds in track:
+        if not uid or ds > 100:
+            if active:
+                chunks.append(active)
+                active = []
+            breaks["jump" if ds > 100 else "outside"] += ds
+        if not uid:
+            continue
+        if active and active[-1][2] != uid:
+            prev = active[-1][2]
+            todo = deque([(prev, [], 0.)])
+            seen = {prev}
+            while todo:
+                key, via, distance = todo.popleft()
+                if key == uid:
+                    active.extend((t, pose, u, 0.) for u in via[:-1])
+                    break
+                lane = lanes[key]
+                for target in [*lane["next"], lane.get("left"), lane.get("right")]:
+                    if not target or target in seen:
+                        continue
+                    other = lanes[target]
+                    if other.get("player_blocked") or other.get("small_vehicles_only"):
+                        continue
+                    length = distance + (0 if target == uid else other["length_m"])
+                    if length <= ds + lane["width_m"]:
+                        seen.add(target)
+                        todo.append((target, via+[target], length))
+            else:
+                chunks.append(active)
+                active = []
+                breaks["disconnected"] += ds
+        if not active:
+            # Depot exits and turns can enter the lane footprint before the
+            # vehicle is aligned. Retain the missed metres in the denominator.
+            lane = lanes[uid]
+            _, s, angle = map_sanity.project(pose, lane["points"])
+            if abs(math.remainder(angle-pose[2], 360)) > 30 or any(
+                    s <= stop["s"] < s+4.658 for stop in lane.get("semaphores", [])):
+                breaks["unaligned"] += ds
+                continue
+        active.append((t, pose, uid, ds if active else 0.))
+    if active:
+        chunks.append(active)
+
+    results = []
+    for chunk in chunks:
+        distance = sum(x[3] for x in chunk)
+        if not distance:
+            continue
+        route = list(dict.fromkeys(x[2] for x in chunk))
+        ids = set(route)
+        strip = []
+        for k in route:
+            lane = dict(lanes[k], on_route=True, route_item=True)
+            for side in ("left", "right"):
+                if lane.get(side) not in ids:
+                    lane[side] = None
+            if "next_offset_m" in lane:
+                lane["next_offset_m"] = [d for u,d in zip(lane["next"],lane["next_offset_m"]) if u in ids]
+            for side in ("next", "prev"):
+                lane[side] = [u for u in lane[side] if u in ids]
+            strip.append(lane)
+        start, goal = chunk[0][1], chunk[-1][1][:2]
+        part = dict(graph, lanes=strip, entries=[route[0]], exits=[chunk[-1][2]],
+                    route=dict(source="trace", start=start[:2], goal=goal, length_m=distance))
+        report = map_sanity.audit(part, start, goal)
+        result = dict(t=[chunk[0][0],chunk[-1][0]], distance_m=distance, start=start,
+                      ok=report["ok"], issues=report["counts"])
+        if dest:
+            dest.mkdir(parents=True, exist_ok=True)
+            path = dest/f"segment-{len(results)}.json"
+            path.write_text(json.dumps(part,separators=(",",":")), encoding="utf8")
+            result["graph"] = str(path)
+        results.append(result)
+    return dict(segments=results, breaks_m=breaks, connected_m=sum(s["distance_m"] for s in results if s["ok"]))
+
+
+def replay_decisions(requests, log_dir, checkpoint=None):
+    """Only receipt-confirmed decisions. Reuse exact input bytes, including history and intent."""
+    import gzip
+    import re
+    sys.path.insert(0, str(ROOT/"apps/learn"))
+    from traj.v3_driver import V3Driver
+    matched = count = 0
+    maximum = 0.
+    driver = None
+    for name, wanted in requests.items():
+        if not re.fullmatch(r"mppi-\d{8}-\d{6}\.jsonl\.gz", name):
+            raise ValueError("Invalid policy log name")
+        with gzip.open(log_dir/name, "rt", encoding="utf8") as f:
+            for line in f:
+                row = json.loads(line)
+                step = row["policy_step"]
+                if step not in wanted:
+                    continue
+                ident = row["checkpoint_id"]
+                branch = row["branch"]
+                weight = row["value_weight"]
+                if branch not in ("v3-raw", "v3-hybrid"):
+                    raise ValueError("Expected V3 decision")
+                if driver is None or driver.checkpoint_id["sha256"] != ident["sha256"] or driver.value_weight != weight:
+                    path = Path(checkpoint or ident["path"]).resolve()
+                    if not checkpoint and not path.is_relative_to((ROOT/"apps/learn/runs").resolve()):
+                        raise ValueError("Specify --checkpoint for external models")
+                    driver = V3Driver(path, hybrid=branch=="v3-hybrid", value_weight=weight, commands=False)
+                    if driver.checkpoint_id["sha256"] != ident["sha256"]:
+                        raise ValueError("Checkpoint mismatch")
+                driver.select_mode(branch=="v3-hybrid")
+                action = driver.restore_record(row)
+                if wanted[step] != (branch,row["choice"],row["lever"]):
+                    raise ValueError("Bag and policy log disagree")
+                count += 1
+                matched += int(action.choice[0]) == row["choice"]
+                maximum = max(maximum, float(np.max(np.abs(action.scores[0]-row["scores"]))))
+                if not np.array_equal(action.zero_mask[0], row["zero_mask"]) or action.lever[0] != row["lever"]:
+                    raise ValueError("Safety mask or lever mismatch")
+    if count != sum(map(len,requests.values())):
+        raise ValueError("Missing policy decision")
+    return dict(count=count, matched=matched, match_rate=matched/count, score_max=maximum)
+
+
+def local_map(bag, folder, game, *, dest=None, geometry_only=False, checkpoint=None):
     """Independent area coverage, including off-route roads. Never treat it as route completion."""
     path = folder/"area-signals.json"
     poses = folder/"poses.json"
@@ -324,8 +477,6 @@ def local_map(bag, folder, game):
     graph = map_sanity.load(path)
     cells, lights = {}, {}
     for lane in graph["lanes"]:
-        if lane.get("player_blocked") or lane.get("small_vehicles_only"):
-            continue
         pts = lane["points"]
         for a, b in zip(pts, pts[1:]):
             if a[:2] == b[:2]:
@@ -334,14 +485,21 @@ def local_map(bag, folder, game):
             for i in range(math.floor((min(a[0],b[0])-4)/10), math.floor((max(a[0],b[0])+4)/10)+1):
                 for j in range(math.floor((min(a[1],b[1])-4)/10), math.floor((max(a[1],b[1])+4)/10)+1):
                     cells.setdefault((i,j), []).append((a,b,h,lane))
+        if lane.get("player_blocked") or lane.get("small_vehicles_only"):
+            continue
         for event in lane.get("semaphores", []):
             if event["type"] == "traffic_light" and len(pts) >= 2:
                 key = (int(event["prefab"],16), event["semaphore"])
                 lights.setdefault(key, []).append(city_strips._at(pts, city_strips._cum(pts), event["s"]))
 
-    def nearest(p, h):
+    def nearest(p, h, reasons=None):
         best, match = 4., None
-        for a,b,angle,lane in cells.get((math.floor(p[0]/10), math.floor(p[1]/10)), ()):
+        nearby = cells.get((math.floor(p[0]/10), math.floor(p[1]/10)), ())
+        for a,b,angle,lane in nearby:
+            if lane.get("player_blocked") or lane.get("small_vehicles_only"):
+                if reasons is not None and map_sanity.project(p, (a,b))[0] <= lane["width_m"]/2:
+                    reasons.add("restricted")
+                continue
             if math.cos(h-angle) < .707:
                 continue
             d, _, _ = map_sanity.project(p, (a,b))
@@ -350,33 +508,54 @@ def local_map(bag, folder, game):
         return best, match
 
     previous = None
+    track = []
     total = inside = jumps = 0.
     rank = Counter()
     offsets, decel, delay = [], [], []
     states, queues, green = {}, {}, {}
     matched_signals = set()
+    outside = Counter()
+    yard_at = -math.inf
+    versions, ferries = set(), []
     answers = Counter()
+    requests = {}
     topics = "ground_truth/ego/pose map/lane_file/main ground_truth/semaphores planning/mppi"
     if lights:
         topics += " ground_truth/traffic"
+    if geometry_only:
+        topics = "ground_truth/ego/pose"
+    topics += " planning/yard_status game/events"
     for t, topic, m in sil_replay.messages(bag, topics, period={"ground_truth/ego/pose":.1,
                 "ground_truth/traffic":.2, "ground_truth/semaphores":.1}):
         if topic == "ground_truth/ego/pose":
             p = m.pose.position
             xy = (p.x,p.y)
-            if previous:
-                ds = math.dist(previous, xy)
-                # A discontinuity at a reload is not distance travelled.
-                if ds > 100:
-                    jumps += ds
-                    previous = xy
-                    continue
+            ds = math.dist(previous, xy) if previous else 0.
+            yaw = sil_replay.yaw(m.pose.orientation)
+            reasons = set()
+            d, lane = nearest(xy, yaw, reasons)
+            uid = lane["id"] if lane and d <= lane["width_m"]/2 else None
+            if ds > 100:
+                jumps += ds
+            else:
                 total += ds
-                if ds:
-                    d, lane = nearest(xy, sil_replay.yaw(m.pose.orientation))
-                    if lane and d <= lane["width_m"]/2:
-                        inside += ds
+                if uid:
+                    inside += ds
+                else:
+                    reason = ("yard" if t-yard_at <= 1 else "restricted" if reasons
+                              else "outside_width" if lane else "no_aligned_lane")
+                    outside[reason] += ds
+            if ds or not track:
+                track.append((t, [*xy, math.degrees(yaw)], uid, ds))
             previous = xy
+        elif topic == "planning/yard_status":
+            drive = json.loads(m.data).get("drive") or {}
+            if drive.get("game_version"):
+                versions.add(drive["game_version"])
+            yard_at = t if drive.get("in_yard") else -math.inf
+        elif topic == "game/events":
+            if "ferry" in json.loads(m.data).get("id", ""):
+                ferries.append(t)
         elif topic == "map/lane_file/main":
             lane = json.loads(m.data).get("content") or {}
             points = lane.get("points", [])
@@ -394,6 +573,8 @@ def local_map(bag, folder, game):
             a = json.loads(m.data)
             if a.get("kind") == "answer":
                 answers["choice" if "choice" in a else "no_choice"] += 1
+                if "policy_log" in a:
+                    requests.setdefault(a["policy_log"], {})[a["policy_step"]] = (a["branch"], a["choice"], a["lever"])
         elif topic == "ground_truth/semaphores" and m.available:
             visible = set(zip(m.prefab_uid, m.number))
             states = {k:v for k,v in states.items() if k in visible}
@@ -431,7 +612,10 @@ def local_map(bag, folder, game):
                                 decel.append(m.accel_mps2[i])
                 if stopped:
                     queues[key] = t, min(stopped)[1]
-    return dict(distance_m=total, jump_m=jumps, inside_m=inside, road_rank=rank, map_samples=len(offsets),
+    decisions = replay_decisions(requests, ROOT/"bridge/recordings/logs/mppi", checkpoint) if requests else None
+    return dict(policy_replay=decisions, **road_segments(graph, track, dest), distance_m=total,
+                outside_m=outside, game_versions=sorted(versions), ferry_events=ferries,
+                jump_m=jumps, inside_m=inside, road_rank=rank, map_samples=len(offsets),
                 lane_side_mae_cm=float(np.mean(offsets)) if offsets else None,
                 lane_side_p95_cm=float(np.percentile(offsets,95)) if offsets else None,
                 matched_signals=len(matched_signals), approach_decel=distribution(decel), green_delay=distribution(delay), answers=answers)
@@ -461,21 +645,34 @@ def aggregate(rows):
     rear = [e for r in results for e in r.get("rear_tests", []) if e]
     slowed = {k:sum(e["initial"]-e[k]>=1 for e in rear) for k in ("observed","normal","assertive")}
     branches = [b for r in results for b in r.get("branches", []) if "ranked" in b]
+    connected = sum(a["connected_m"] for a in areas)
     return dict(seconds=sum(r.get("seconds", 0) for r in results), distance_m=distance, inside_m=inside,
+                connected_m=connected, connected_fraction=connected/inside if inside else None,
                 jumps_m=sum(a["jump_m"] for a in areas), road_rank=ranks, answers=answers,
                 responses=len(responses), rmse=pooled, rear_matched=len(rear), slowed=slowed,
                 ranked=sum(b["ranked"] for b in branches), flips=sum(b["flips"] for b in branches))
 
 
+def high_speed_regression(totals):
+    """Original 19-recording cohort. Require actual endpoints for both channels."""
+    metrics = totals["rmse"].get("8s/60+ kmh", {})
+    return all(metrics.get(field, {}).get("rmse", math.inf) <= limit
+               for field, limit in (("v", .694), ("hitch", .0044)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--screen", action="store_true", help="Read map bounds and ego poses for isolation")
+    source.add_argument("--screen", action="store_true", help="Compare ego tracks to lane segments for isolation")
     source.add_argument("--index", type=Path, help="External decisions (allow/exclude) or sealed and extents boxes in ROS metres")
     parser.add_argument("--name", help="Only this recording directory")
     parser.add_argument("--game", default=city_strips.DEFAULT_GAME)
     parser.add_argument("--sd", type=Path, default=ROOT/"apps/sim/out/rosbag-sil-parity/sdmap-cache.bin")
+    parser.add_argument("--pre-546c216", action="append", default=[], metavar="RECORDING",
+                        help="Use historical RoadMppi lane selection only for the named recording")
     parser.add_argument("--inventory", action="store_true")
+    parser.add_argument("--check-high-speed", action="store_true",
+                        help="Check the fixed original replay cohort against high speed 8 s limits")
     parser.add_argument("--checkpoint", type=Path, help="RAW model for projected rear encounters")
     parser.add_argument("--branches", type=int, default=0, help="Compare all 16 candidates for the first N rear events per bag")
     args = parser.parse_args()
@@ -483,7 +680,7 @@ def main():
     root = ROOT/"apps/sim/out/rosbag-sil-parity"
     run = root/datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     run.mkdir(parents=True)
-    areas = sealed_extents() if args.screen else None
+    areas = sealed_index() if args.screen else None
     counts, rows = Counter(), {}
     failed = 0
     if args.branches and not args.checkpoint:
@@ -506,14 +703,17 @@ def main():
         row = rows[name] = {}
         out = run/name
         out.mkdir()
+        row["output"] = str(out)
         try:
             row.update(inventory(bag))
             print(name, round(row["seconds"], 1), *row["inputs"], flush=True)
             if not args.inventory and row["inputs"][0]:
                 trace, row["traffic"] = trajectory(bag)
                 if len(trace) > 1:
-                    row["map"] = segment(trace, args.game, args.sd.resolve(), root/"cache", bag=bag, row=row)
-                    if not row["map"]["sanity"]["ok"]:
+                    parts = segment(trace, args.game, args.sd.resolve(), root/"cache", bag=bag, row=row,
+                                    checkpoint=args.checkpoint)
+                    local = row["local"]
+                    if not parts or local["connected_m"] < .95*local["inside_m"]:
                         failed += 1
         except Exception as exc:
             row["input_error"] = str(exc)
@@ -531,13 +731,17 @@ def main():
                     failed += 1
         if not args.inventory and row.get("inputs", [False]*5)[1]:
             try:
-                row["response"] = response(bag, out, row)
+                row["response"] = response(bag, out, row, historical=name in args.pre_546c216)
                 failed += int("control_error" in row or row["response"] is None)
             except Exception as exc:
                 row["response_error"] = str(exc)
                 failed += 1
         (out/"report.json").write_text(json.dumps(row, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf8")
-    report = dict(counts=counts, totals=aggregate(rows), recordings=rows, errors=failed)
+    totals = aggregate(rows)
+    if args.check_high_speed:
+        totals["high_speed_ok"] = high_speed_regression(totals)
+        failed += int(not totals["high_speed_ok"])
+    report = dict(counts=counts, totals=totals, recordings=rows, errors=failed)
     (run/"summary.json").write_text(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf8")
     print(run, counts, "errors", failed)
     return int(bool(failed or counts["unknown"] or not counts))

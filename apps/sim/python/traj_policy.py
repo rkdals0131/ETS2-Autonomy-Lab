@@ -54,6 +54,7 @@ class Mppi:
             self.planner.reset_episode(seed)
         else:
             self.planner = P.RoadMppi(cfg, device=device, seed=seed)
+        self.live_v3 = bool(v3 and not collect_rig)
         self.collect_rig = collect_rig
         if v3_teacher:
             from traj.v3_teacher import Teacher
@@ -87,6 +88,7 @@ class Mppi:
                 _winapi.CloseHandle(handle)
 
     def open_log(self, log):
+        self.log_name = Path(log).name if log else None
         self.log = gzip.open(log, "wt", encoding="utf-8", newline="\n", compresslevel=1) if log else None
         self.next_flush = time.perf_counter()+1.
 
@@ -103,12 +105,17 @@ class Mppi:
         self.ms.append((time.perf_counter() - t0) * 1000)
         last = self.planner.last
         answer = {**answer, "branch": last["branch"], "solve_ms": round(self.ms[-1], 1)}
+        if self.live_v3 and self.log:
+            answer.update(policy_log=self.log_name, policy_step=len(self.ms), choice=last["choice"])
         COUNTS["branch " + last["branch"]] += 1
         return answer
 
     def log_answer(self, scene):
         if self.log:
-            self.log.write(json.dumps({"t": scene.get("t"), **self.planner.last}, separators=(",", ":")) + "\n")
+            row = {"t": scene.get("t"), **self.planner.last}
+            if self.live_v3:
+                row.update(self.planner.replay_record(), policy_step=len(self.ms))
+            self.log.write(json.dumps(row, separators=(",", ":")) + "\n")
             now = time.perf_counter()
             if now >= self.next_flush:
                 self.log.flush()

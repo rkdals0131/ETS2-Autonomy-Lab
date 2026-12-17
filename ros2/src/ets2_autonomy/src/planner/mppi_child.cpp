@@ -48,7 +48,7 @@ nlohmann::json MppiChild::answer_message(const std::string& line,int64_t stamp_n
     nlohmann::json a;
     try {a=nlohmann::json::parse(line);} catch(const std::exception& e) {out["error"]=std::string("answer does not parse: ")+e.what();return out;}
     if(!a.is_object()) {out["error"]="answer is not an object";return out;}
-    for(const char* key:{"controls","lever","branch","traj"}) if(a.contains(key)) out[key]=a.at(key);
+    for(const char* key:{"controls","lever","branch","traj","choice","policy_log","policy_step"}) if(a.contains(key)) out[key]=a.at(key);
     if(a.contains("solve_ms")) out["child_ms"]=a.at("solve_ms");
     return out;
 }

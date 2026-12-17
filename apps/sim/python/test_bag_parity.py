@@ -37,12 +37,18 @@ class BagParityTest(unittest.TestCase):
     def test_stop_before_next_message(self):
         """두 지점 사이에 봉인 구역이 걸리면 이후 프레임을 읽지 않는다."""
         def poses():
-            for x in (-500, 500):
+            for x in (-40, 40):
                 pose = SimpleNamespace(position=SimpleNamespace(x=x, y=0))
                 yield 0., "", SimpleNamespace(pose=pose)
             self.fail("Continued after crossing")
         with patch.object(bp.sil_replay, "messages", return_value=poses()):
-            self.assertEqual(bp.locate(None, {"zone": [-1,-1,1,1]}), "exclude")
+            self.assertEqual(bp.locate(None, {(0,0): [((0,149),(1,149))]}), "exclude")
+
+    def test_line_distance(self):
+        """대각선의 외접 사각형 안에 있어도 실제 선에서 멀면 제외하지 않는다."""
+        self.assertFalse(bp.close_segments((0,500),(1,500),(0,0),(500,500)))
+        self.assertTrue(bp.close_segments((0,150),(1,150),(0,0),(500,0)))
+        self.assertTrue(bp.close_segments((0,1),(0,-1),(-1,0),(1,0),0))
 
     def test_segment(self):
         """같은 양 끝점을 잇는 우회 경로와 지도 버전 변경을 캐시에서 구별한다."""
@@ -95,6 +101,43 @@ class BagParityTest(unittest.TestCase):
             prediction = np.genfromtxt(output, names=True, delimiter=",")
             self.assertGreater(prediction["mass"], 0)
             self.assertAlmostEqual(float(prediction["roll_v"]), frame["v"], delta=.2)
+
+    def test_retry_at_next_road(self):
+        """끊긴 두 도로는 각각 검사하고 점프 거리를 포함하지 않는다."""
+        lanes = [dict(id=str(i), kind="road", item=str(i), length_m=40., width_m=4.,
+                      points=[[x,0],[x+40,0]], next=[], prev=[]) for i,x in enumerate([0,200])]
+        r = bp.road_segments(dict(lanes=lanes), [
+            (0, [1,0,0], "0", 0), (1, [10,0,0], "0", 9),
+            (2, [201,0,0], "1", 191), (3, [210,0,0], "1", 9)])
+        self.assertEqual(r["connected_m"], 18)
+        self.assertEqual(len(r["segments"]), 2)
+
+    def test_reversed_pair(self):
+        """양쪽 조건 모두 수익이 있고 순서가 반대인 쌍만 역전으로 분류한다.
+        [교통 분기](../../learn/traj/v3_stage5_branches.py)"""
+        sys.path.insert(0, str(bp.ROOT/"apps/learn"))
+        from traj import v3_stage5_branches as b
+        for other,label in (([.8,.1],"reversed"),([.1,.2],"stable"),([.1,.1],"tie")):
+            with patch.object(b.data,"pair_values",side_effect=[([.2,.4],[]),(other,[])]):
+                self.assertEqual(b.compare_pair("train", {}, None, None), label)
+
+    def test_direction_after_shift(self):
+        """후진 누적 횟수가 남아도 현재 전진 2단이면 전진하고, 중립에서는 표시 기어를 쓴다.
+        [차량 재생](../src/plant_replay.cpp)"""
+        frame = dict(epoch=1, clutch=0, gear=2, display=2, v=1, rpm=800, torque=0,
+                     x=0, y=0, yaw=0, hitch=0, applied=0, gas=.1, pedal=0, retarder=0,
+                     grade=0, trailer=True, lowered=False, job={},
+                     u=dict(steer=0, throttle=.1, brake=0, ret=0, motor=False, reverse=1, up=0))
+        with tempfile.TemporaryDirectory() as tmp:
+            source, output = Path(tmp)/"frames.jsonl", Path(tmp)/"plant.csv"
+            rows = [dict(frame, stamp=t) for t in (0,16666000)]
+            rows.extend(dict(frame, epoch=2, gear=0, display=-1, v=0, stamp=33332000+i*16666000)
+                        for i in range(100))
+            source.write_text("".join(json.dumps(r)+"\n" for r in rows))
+            subprocess.run([bp.ROOT/"apps/sim/build/plant_replay.exe", source, output, "8"], check=True)
+            v = np.genfromtxt(output, names=True, delimiter=",")["roll_v"]
+            self.assertGreater(v[0], 0)
+            self.assertLess(v[-1], 0)
 
     def test_horizon(self):
         """중간에 끊긴 적분은 다음 구간과 합치지 않고 단독 트랙터의 관절각을 제외한다."""

@@ -735,6 +735,35 @@ class InteractionTest(unittest.TestCase):
             self.assertEqual(outcome.post(0), (None, "blocked_road"))
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_live_policy_log_replay(self):
+        """실게임 응답과 압축 로그를 연결해 같은 체크포인트로 선택과 점수를 재현한다.
+        [통합 시험](../../docs/requirements.md#req-ets-trajectory)
+        [재추론](../sim/python/bag_parity.py)"""
+        import tempfile
+        from pathlib import Path
+        from traj.v3_stage5_branches import data
+        from mppi.planner import warm_scenes
+        from traj_policy import Mppi
+        from bag_parity import replay_decisions
+        model = data.cf.REPO / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
+        with tempfile.TemporaryDirectory() as tmp:
+            for hybrid in (False, True):
+                log = Path(tmp)/f"mppi-20261218-00000{int(hybrid)}.jsonl.gz"
+                m = Mppi(v3=model, v3_hybrid=hybrid, log=log)
+                requested = {}
+                try:
+                    for i in range(3):
+                        scene = dict(warm_scenes()[0], t=.1*i)
+                        a = m(scene)
+                        m.log_answer(scene)
+                        requested[a["policy_step"]] = (a["branch"],a["choice"],a["lever"])
+                finally:
+                    m.log.close()
+                result = replay_decisions({a["policy_log"]: requested}, log.parent)
+                self.assertEqual(result["matched"], 3)
+                self.assertEqual(result["score_max"], 0)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     def test_city_json_and_memory(self):
         """같은 PlannerCore 장면에서 JSON 단건과 메모리 배치가 관측 이력과 직접 제어를 보존한다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)
