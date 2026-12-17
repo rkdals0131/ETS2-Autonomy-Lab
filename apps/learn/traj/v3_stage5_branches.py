@@ -1,12 +1,13 @@
 """원주행을 한 번 진행하면서 각 분기점에서 8초 후보와 이후 30초 정책 주행을 병렬로 실행한다."""
 
 import argparse
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack, closing
 import json
 from pathlib import Path
 import sys
+import time
 
 import numpy as np
 import torch
@@ -16,7 +17,7 @@ if not __package__:
 from traj import scene as scenes, road_teacher, v3_stage5_data as data, v3_teacher as teacher
 from traj.v3_stage5_data import PAIR_ROOT as ROOT, cf, loop
 from city_vec import CityVec
-from traj.v3_driver import V3Driver, lane_signals
+from traj.v3_driver import V3Driver
 from mppi import planner, road
 
 
@@ -67,7 +68,7 @@ def exit_change(w):
     return (w.pf.s > 0) & (w.pf.s <= limit) & (~w.st.own_on | multi) & (left | right)
 
 
-def candidates(decoder, scene, answer, rng):
+def candidates(decoder, scene, answer, rng, reversal=False):
     w = teacher.observe(decoder, scene)
     change = exit_change(w)
     slow = scene["ego"]["v"] < 1.5
@@ -75,7 +76,9 @@ def candidates(decoder, scene, answer, rng):
     if slow and not start:
         return
     crossing = junction_or_merge(scene)
-    if not (start or change.any() or crossing):
+    ego = scene["ego"]
+    turn = (ego.get("trailer") or {}).get("l2_m", 0) > 0 and abs(ego["yaw_rate"]) >= .08
+    if not (start or change.any() or crossing or reversal or turn):
         return
     commands = teacher.lattice(decoder, scene, w, answer, rng)
     y = teacher.evaluate(decoder, scene, w, commands)
@@ -97,7 +100,18 @@ def candidates(decoder, scene, answer, rng):
     if change.any():
         pair = lane_pair(w, change, progress, d, ok, y.score)
         if pair:
-            return "lane", pair, commands, y
+            kind = "multi_exit" if teacher.exit_targets(w)[2] else "lane"
+            return kind, pair, commands, y
+    if reversal:
+        a = best(commands[:, 0, 1] >= .3)
+        b = best(commands[:, 0, 1] <= -.3)
+        if a is not None and b is not None:
+            return "oscillation", [a, b], commands, y
+    if turn:
+        a = best(ok)
+        b = best((np.abs(d-d[a]) > .5) & (np.abs(progress-progress[a]) < 4))
+        if b is not None:
+            return "turn", [a, b], commands, y
     if crossing:
         a = best(ok)
         distance = np.linalg.norm(end[:, :2] - end[a, :2], axis=-1)
@@ -117,12 +131,16 @@ def extract(role, row, folder):
     history = deque(maxlen=21)
     prev, cases, last = None, [], {}
     start_used = False
+    recent = deque(maxlen=2)
     for i, r in enumerate(data.records(folder)):
         scene, answer = r["scene"], r["answer"]
         if scene["ego"]["v"] >= 1.5:
             start_used = False
-        if i % 10 == 0:
-            pair = candidates(decoder, scene, answer, rng)
+        accel = answer["controls"]["accel"][0]
+        reversal = abs(accel) >= .3 and any(abs(a) >= .3 and a*accel < 0 for a in recent)
+        recent.append(accel)
+        if i % 10 == 0 or reversal:
+            pair = candidates(decoder, scene, answer, rng, reversal)
             if pair and not (pair[0] == "start" and start_used) and i - last.get(pair[0], -100) >= 50:
                 kind, idx, controls, y = pair
                 if kind == "start":
@@ -159,7 +177,7 @@ def prepare(source):
 
 
 def plan(role, count, jobs):
-    pool = {k: [] for k in ("start", "lane", "merge")}
+    pool = {k: [] for k in data.BUCKETS}
     rows = {}
     # 이 표본은 부모 V3 정책이 방문한 상태에서만 추출한다.
     inputs = ((role, r, p) for r, p in data.sources(role) if r["policy"] != "mppi")
@@ -181,7 +199,7 @@ def plan(role, count, jobs):
     data.save(ROOT / f"{role}-branches.json", selected)
 
 
-def complete(role, parent, jobs):
+def complete(role, parent, jobs, width=16):
     """8초 이전에 끝난 경우는 기록만 남기고 다른 장면을 추가한다."""
     pending = data.read(ROOT / f"{role}-branches.json")
     seen = {(c["source"], c["index"]) for c in pending}
@@ -208,76 +226,123 @@ def complete(role, parent, jobs):
         if pending:
             i += 1
             data.save(ROOT / f"{role}-extra-{i}.json", pending)
-            drive(role, parent, jobs, pending)
+            drive(role, parent, jobs, pending, width)
     data.save(ROOT / f"{role}-observed.json", observed)
 
 
-def apply_recorded(pool, answer):
-    """원주행 한 번을 진행할 때, 기록된 0.2초 궤적과 0.1초 제어 요청을 제출한다."""
-    path = np.asarray(answer["traj"], np.float32)
-    command = answer["controls"]
-    if command["dt"] != .1 or path.shape != (42, 5):
+def apply_recorded(pool, answers):
+    paths = np.asarray([a["traj"] for a in answers], np.float32)
+    commands = [a["controls"] for a in answers]
+    n = len(answers)
+    if any(c["dt"] != .1 for c in commands) or paths.shape != (n, 42, 5):
         raise ValueError("직접 제어로 수집한 8초 계획이 필요합니다.")
-    trajectory = np.zeros((1, 80, 4), np.float32)
-    trajectory[0, 1::2] = path[2:, 1:]
-    controls = np.column_stack((command["steer"][:-1], command["accel"])).astype("f")
-    lever = answer.get("lever", 0)
-    pool.submit_actions(trajectory, controls[None], np.array([lever], np.int32),
-                        np.zeros(1, np.uint8), np.array([answer.get("intent", lever)], np.int32))
+    trajectory = np.zeros((n, 80, 4), np.float32)
+    trajectory[:, 1::2] = paths[:, 2:, 1:]
+    controls = np.array([[c["steer"][:-1], c["accel"]] for c in commands], "f").transpose(0, 2, 1).copy()
+    lever = np.array([a.get("lever", 0) for a in answers], np.int32)
+    intent = np.array([a.get("intent", l) for a, l in zip(answers, lever)], np.int32)
+    pool.submit_actions(trajectory, controls, lever, np.zeros(n, np.uint8), intent)
 
 
 def submit_branch(pool, driver, local, controls):
     """Reprojected plan and current corridor use the same confirmation state as deployment."""
     driver.pack(pool)
-    n = len(local)
-    previous, intent = torch.from_numpy(driver.state[:n, 2:4]).float().unbind(1)
-    corridor = torch.from_numpy(data.v3_obs.views(driver.rows[:n])["corridor"])
-    zero = torch.zeros(n, dtype=torch.bool)
-    lever, request = lane_signals(torch.from_numpy(local), corridor, previous, intent, zero)
-    pool.submit_actions(local, controls, lever.int().numpy(), zero.byte().numpy(), request.int().numpy())
+    lever, request = driver.fixed_signals(local)
+    pool.submit_actions(local, controls, lever, np.zeros(len(local), np.uint8), request)
 
 
-def play(pool, driver, decoder, role, case, targets):
-    """원본을 정지하고 같은 시각의 후보들을 실행한다. 8초 후부터 정책에 제어를 돌려준다."""
+def copy_candidates(pool, decoder, role, source, case, targets, batch):
     src = ROOT / "cases" / role / case["row"]["name"]
     idx = case["index"]
-    start = scenes.finite_scene(pool.scene(0))
+    start = scenes.finite_scene(pool.scene(source))
     if any(start.get(key) != value for key, value in data.read(src / f"{idx}.json").items()):
         raise ValueError(f"분기 시작 상태가 기록과 다릅니다. {src} {idx}")
     with np.load(src / f"{idx}.npz") as z:
         paths, commands = z["paths"], z["controls"]
     angle = decoder.states(start, commands)[-1].numpy()
     controls = np.stack((angle / planner.WHEEL_PER_APPLIED, commands[..., 1]), axis=-1).astype("f")
-    xy = [road.to_world(start["pose"], p[:, :2]) for p in paths]
-    yaw = paths[..., 2] + start["pose"][2]
-    with ExitStack() as files:
-        logs = {}
-        for k, folder in targets.items():
-            data.save(folder / "job.json", dict(k=k, case=case))
-            logs[k+1] = files.enter_context((folder / "post.jsonl").open("x", encoding="utf8"))
-            pool.snapshot_copy(0, k+1, out=folder, duration=38.)
-        while slots := pool.step_until_policy(slots=logs):
-            j = round((pool.rows[0].t - case["t"]) * 10)
-            if j < 80:
-                # 이전에 정한 후보의 남은 구간을 현재 장면의 좌표와 시각으로 옮긴다.
-                local = np.empty((len(slots), 80-j, 4), "f")
-                for i, slot in enumerate(slots):
-                    k, pose = slot-1, pool.scene(slot)["pose"]
-                    local[i, :, :2] = road.to_ego(pose, xy[k][j:])
-                    local[i, :, 2] = yaw[k, j:] - pose[2]
-                    local[i, :, 3] = paths[k, j:, 3]
-                submit_branch(pool, driver, local, controls[np.subtract(slots, 1), j:])
-            else:
-                driver.pack(pool)
-                driver.enqueue(len(slots))
-                for slot in slots:
-                    print(json.dumps(data.sample(pool.scene(slot))), file=logs[slot])
-                driver.collect().submit(pool)
-    for folder in targets.values():
+    for k, folder in targets.items():
+        data.save(folder / "job.json", dict(k=k, case=case))
+        slot = len(batch)
+        pool.snapshot_copy(source, slot, out=folder, duration=38.)
+        path = paths[k].astype(float)
+        path[:, :2] = road.to_world(start["pose"], path[:, :2])
+        path[:, 2] += start["pose"][2]
+        batch[slot] = path, controls[k], folder
+
+
+def play(pool, driver, batch, timing):
+    """한 묶음의 분기는 시작 시각이 달라도 같은 상대 스텝을 실행한다."""
+    logs = {slot: [] for slot in batch}
+    active = list(batch)
+    step = 0
+    while active:
+        start = time.perf_counter()
+        active = driver.request(pool, active)
+        timing["step_s"] += time.perf_counter()-start
+        if not active:
+            break
+        timing["frames"] += len(active)
+        if step < 80:
+            local = np.empty((len(active), 80-step, 4), "f")
+            for i, slot in enumerate(active):
+                pose = pool.scene(slot, sample=True)["pose"]
+                path = batch[slot][0][step:]
+                local[i, :, :2] = road.to_ego(pose, path[:, :2])
+                local[i, :, 2] = path[:, 2] - pose[2]
+                local[i, :, 3] = path[:, 3]
+            submit_branch(pool, driver, local, np.stack([batch[s][1][step:] for s in active]))
+        else:
+            driver.enqueue_pool(pool)
+            start = time.perf_counter()
+            for slot in active:
+                logs[slot].append(data.sample(pool.scene(slot, sample=True)))
+            timing["sample_s"] += time.perf_counter()-start
+            driver.collect().submit(pool)
+        step += 1
+    start = time.perf_counter()
+    for slot, (_, _, folder) in batch.items():
         cf.require_complete(folder)
+        with (folder / "post.jsonl").open("x", encoding="utf8") as f:
+            f.writelines(json.dumps(row)+"\n" for row in logs[slot])
+    timing["write_s"] += time.perf_counter()-start
+    batch.clear()
 
 
-def drive(role, parent, jobs, cases):
+def replay_sources(pool, width, jobs, sources, stack):
+    """한 원주행은 한 번만 재생한다. 복제 직후 원본에 쓰기 전에 대기 행을 다시 정렬한다."""
+    live = {}
+    for slot, (name, points) in enumerate(jobs, width):
+        row = next(iter(points.values()))[0]["row"]
+        args = loop.parity_args(row["args"])
+        for opt in ("--graph", "--junctions", "--route", "--signals"):
+            if opt in args:
+                pos = args.index(opt)+1
+                args[pos] = str(cf.REPO / args[pos])
+        args[args.index("--seconds")+1] = str(points[max(points)][0]["t"] + 38.)
+        pool.configure(slot, args, hybrid=False)
+        live[slot] = points, stack.enter_context(closing(data.records(sources[name])))
+    i = 0
+    while live:
+        slots = pool.step_until_policy(slots=live)
+        if len(slots) != len(live):
+            raise RuntimeError(f"분기 전에 원주행이 끝났습니다. {i}")
+        copied = False
+        for slot in slots:
+            points, records = live[slot]
+            if i in points:
+                yield slot, points.pop(i)
+                copied = True
+                if not points:
+                    del live[slot]
+        if live:
+            if copied:
+                slots = pool.step_until_policy(slots=live)
+            apply_recorded(pool, [next(live[s][1])["answer"] for s in slots])
+        i += 1
+
+
+def drive(role, parent, jobs, cases, width=16):
     """같은 원주행의 모든 분기점을 시각순으로 방문한다. 각 후보는 새 파일에만 쓴다."""
     cf.reject_locked(parent)
     todo = {}
@@ -293,31 +358,26 @@ def drive(role, parent, jobs, cases):
     if not todo:
         return
     sources = {row["name"]: folder for row, folder in data.sources(role)}
-    driver = V3Driver(parent, batch_size=2)
+    driver = V3Driver(parent, batch_size=width, commands=False)
     decoder = teacher.CoupledDecoder()
-    with CityVec(3, threads=jobs) as pool:
-        for name, points in todo.items():
-            row = next(iter(points.values()))[0]["row"]
-            args = loop.parity_args(row["args"])
-            for opt in ("--graph", "--junctions", "--route", "--signals"):
-                if opt in args:
-                    pos = args.index(opt)+1
-                    args[pos] = str(cf.REPO / args[pos])
-            last = max(points)
-            # 마지막 기록 시각도 종료 전에 분기할 수 있도록 원주행의 시간 한계를 뒤로 둔다.
-            args[args.index("--seconds")+1] = str(points[last][0]["t"] + 38.)
-            pool.configure(0, args, hybrid=False)
-            with closing(data.records(sources[name])) as records:
-                for i in range(last+1):
-                    if not pool.step_until_policy(slots=[0], prepare=driver.capture if driver.graph is None else None):
-                        raise RuntimeError(f"분기 전에 원주행이 끝났습니다. {name} {i}")
-                    if i in points:
-                        play(pool, driver, decoder, role, *points[i])
-                        if i == last:
-                            break
-                        pool.step_until_policy(slots=[0])
-                    apply_recorded(pool, next(records)["answer"])
-            print(name, len(points), flush=True)
+    timing, batch = Counter(), {}
+    start = time.perf_counter()
+    items = list(todo.items())
+    parents = min(len(items), width // 2)
+    with CityVec(width + parents, threads=jobs) as pool:
+        for j in range(0, len(items), parents):
+            with ExitStack() as stack:
+                for slot, (case, targets) in replay_sources(pool, width, items[j:j+parents], sources, stack):
+                    if len(batch)+len(targets) > width:
+                        play(pool, driver, batch, timing)
+                    t = time.perf_counter()
+                    copy_candidates(pool, decoder, role, slot, case, targets, batch)
+                    timing["prepare_s"] += time.perf_counter()-t
+                    if len(batch) == width:
+                        play(pool, driver, batch, timing)
+        if batch:
+            play(pool, driver, batch, timing)
+    print("branch", dict(timing, wall_s=time.perf_counter()-start), flush=True)
 
 
 if __name__ == "__main__":
@@ -325,13 +385,14 @@ if __name__ == "__main__":
     parser.add_argument("task", choices=["plan", "drive", "complete"])
     parser.add_argument("role", choices=["train", "dev"])
     parser.add_argument("--parent", type=Path)
-    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--batch-size", type=int, choices=(2, 4, 8, 16, 32), default=16)
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
     torch.set_num_threads(1)
     if args.task == "plan":
         plan(args.role, 240 if args.role == "train" else 50, args.jobs)
     elif args.task == "drive":
-        drive(args.role, args.parent, args.jobs, data.read(ROOT / f"{args.role}-branches.json")[: args.limit])
+        drive(args.role, args.parent, args.jobs, data.read(ROOT / f"{args.role}-branches.json")[: args.limit], args.batch_size)
     elif args.task == "complete":
-        complete(args.role, args.parent, args.jobs)
+        complete(args.role, args.parent, args.jobs, args.batch_size)

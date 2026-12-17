@@ -43,6 +43,7 @@ def library():
         "configure": (count, handle, count, count, pointer(ct.c_char_p), count),
         "step": (count, handle, pointer(Request), pointer(count), pointer(ct.c_uint8)),
         "pack": (count, handle, count, count, array(np.float32), pointer(Details)),
+        "sample": (count, handle, count, pointer(ct.c_char_p)),
         "scene": (count, handle, count, pointer(ct.c_char_p)),
         "submit": (count, handle, count, count, array(np.float32), array(np.float32), array(np.int32), array(np.uint8), array(np.int32)),
         "branch_mode": (count, handle, count, count),
@@ -118,10 +119,10 @@ class CityVec:
             raise ValueError("관측 버퍼에 요청 수만큼 쓸 수 있는 행이 필요합니다.")
         self._call(self.lib.city_vec_pack, self.count, host.shape[1], host, self.details)
 
-    def scene(self, slot):
+    def scene(self, slot, *, sample=False):
         """대조 시험과 장면 저장용이다. 추론에는 pack을 사용한다."""
         data = ct.c_char_p()
-        self._call(self.lib.city_vec_scene, slot, ct.byref(data))
+        self._call(self.lib.city_vec_sample if sample else self.lib.city_vec_scene, slot, ct.byref(data))
         return json.loads(data.value)
 
     def submit_actions(self, traj, controls, lever, all_zero, intent=None):

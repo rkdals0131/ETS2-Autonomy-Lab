@@ -83,7 +83,7 @@ _OUTPUTS = dict(traj=(80, 4), controls=(80, 2), scores=(K,), heads=(K, 9), zero_
                 ids=(N,), choice=(), all_zero=(), lever=(), intent=(), commands=(K, 80, 2))
 
 
-def _output(result, obs, state):
+def _output(result, obs, state, commands=True):
     speed, wheel, prev, intent, valid = state.unbind(1)
     scores, heads = result["scores"], result["heads"]
     zero = ~scores.bool().any(1)
@@ -95,7 +95,9 @@ def _output(result, obs, state):
     a, b, c, d = (heads[..., :4] == 0).unbind(-1)
     mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
     ids = result["ids"].masked_fill(~result["active"], -1)
-    tensors = (traj, controls, scores, heads, mask, ids, result["choice"].masked_fill(zero | ~valid.bool(), -1), zero, lever, request, result["controls"])
+    tensors = (traj, controls, scores, heads, mask, ids, result["choice"].masked_fill(zero | ~valid.bool(), -1), zero, lever, request)
+    if commands:
+        tensors += (result["controls"],)
     # 패딩 행은 반환하거나 슬롯에 제출하지 않는다.
     return torch.cat([x.float().flatten() for x in tensors])
 
@@ -113,7 +115,7 @@ class Actions:
     all_zero: np.ndarray
     lever: np.ndarray
     intent: np.ndarray
-    commands: np.ndarray
+    commands: np.ndarray | None = None
 
     def submit(self, pool):
         pool.submit_actions(self.traj, self.controls, self.lever, self.all_zero, self.intent)
@@ -139,7 +141,7 @@ class Actions:
 class V3Driver:
     """입력 행 순서와 독립적인 고정 배치. 요청 이력과 레버는 풀에서 읽고 제출한 뒤에만 갱신한다."""
 
-    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1):
+    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True):
         size = batch_size
         self.expert = expert
         self.decoder = teacher.CoupledDecoder() if audit or expert else None
@@ -149,6 +151,7 @@ class V3Driver:
         self.hybrid = hybrid
         self.value_weight = value_weight
         self.size = size
+        self.include_commands = bool(commands or self.decoder)
         if isinstance(checkpoint, V3):
             self.net = checkpoint
         else:
@@ -168,7 +171,7 @@ class V3Driver:
 
     def _forward(self):
         self.result = self.net(self.obs, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
-        return _output(self.result, self.obs, self.context)
+        return _output(self.result, self.obs, self.context, self.include_commands)
 
     @torch.inference_mode()
     def _capture(self):
@@ -187,10 +190,32 @@ class V3Driver:
         self.arrays = {}
         start_col = 0
         for key, shape in _OUTPUTS.items():
+            if key == "commands" and not self.include_commands:
+                continue
             end = start_col + self.size*math.prod(shape)
             self.arrays[key] = self.response[start_col:end].view(self.size, *shape).numpy()
             start_col = end
         self.capture_s = time.perf_counter()-start
+
+    def fixed_signals(self, paths, start=0):
+        """Re-evaluate a fixed plan on the current lane after each branch step."""
+        rows = slice(start, start+len(paths))
+        previous, intent = torch.from_numpy(self.state[rows, 2:4]).float().unbind(1)
+        corridor = torch.from_numpy(views(self.rows[rows])["corridor"])
+        zero = torch.zeros(len(paths), dtype=torch.bool)
+        lever, request = lane_signals(torch.from_numpy(paths), corridor, previous, intent, zero)
+        return lever.int().numpy(), request.int().numpy()
+
+    def request(self, pool, slots=None):
+        return pool.step_until_policy(slots=slots, prepare=self.capture if self.graph is None else None)
+
+    def enqueue_pool(self, pool):
+        """Pack exactly the pending rows. Call collect before reusing this driver."""
+        start = time.perf_counter()
+        self.pack(pool)
+        elapsed = time.perf_counter() - start
+        self.enqueue(pool.count)
+        return elapsed
 
     def pack(self, pool):
         pool.pack(self.rows)
@@ -235,7 +260,8 @@ class V3Driver:
             result[key] = result[key].astype(np.uint8)
         actions = Actions(**result)
         # 진단과 교사 채점도 실제로 실행된 정지 명령을 마지막 후보에서 읽는다.
-        actions.commands[actions.all_zero.astype(bool), -1] = 0., -4.
+        if actions.commands is not None:
+            actions.commands[actions.all_zero.astype(bool), -1] = 0., -4.
         return actions
 
     def replay(self, count):
@@ -292,7 +318,7 @@ class V3Driver:
         ego = obs["ego_hist"][-1]
         self.state[0] = ego[3], ego[6], 0, 0, 1
         a = self.replay(1)
-        return int(a.choice[0]), a.scores[0].copy(), a.traj[0].copy(), a.controls[0].copy(), a.commands[0].copy()
+        return int(a.choice[0]), a.scores[0].copy(), a.traj[0].copy(), a.controls[0].copy(), a.commands[0].copy() if a.commands is not None else None
 
     @torch.inference_mode()
     def diagnostics(self, obs):
@@ -312,7 +338,8 @@ class V3Driver:
         actions = self.replay(1)
         inferred = time.perf_counter()
         answer = actions.answer(scene, 0)
-        self.heads, self.commands = actions.heads[0], actions.commands[0]
+        self.heads = actions.heads[0]
+        self.commands = actions.commands[0] if actions.commands is not None else None
         self.intent = int(actions.intent[0])
         self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000)
         self.history.remember(scene, answer["traj"])

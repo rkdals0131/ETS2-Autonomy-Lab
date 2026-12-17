@@ -67,6 +67,23 @@ CITY_API int city_vec_scene(Pool* pool,int index,const char** data) {
     });
 }
 
+// 종단 가치용 표본은 차로·교통 객체와 경로의 나머지 점을 직렬화하지 않는다.
+CITY_API int city_vec_sample(Pool* pool,int index,const char** data) {
+    return city::call(pool,[&]{
+        const auto& slot=pool->slots.at(index);
+        if(!slot.sim || !slot.sim->requested()) throw std::logic_error("대기 중인 장면이 없습니다.");
+        const auto& s=slot.sim->requested()->data;
+        nlohmann::json sample;
+        for(const auto key:{"t","pose","ego","stop","road_end"})
+            if(s.contains(key)) sample[key]=s.at(key);
+        const auto& route=s.at("route");
+        sample["route"]=nlohmann::json::array();
+        if(route.size()>=2) sample["route"]={route[0],route[1]};
+        pool->diagnostic=sample.dump();
+        *data=pool->diagnostic.c_str();
+    });
+}
+
 CITY_API int city_vec_submit(Pool* pool,int count,int steps,const float* trajectory,const float* controls,
                               const int32_t* levers,const uint8_t* all_zero,const int32_t* intent) {
     return city::call(pool,[&]{

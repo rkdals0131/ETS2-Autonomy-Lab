@@ -50,7 +50,7 @@ class Mppi:
                 raise RuntimeError("V3Driver requires CUDA")
             from traj.v3_driver import V3Driver
             expert = P.RoadMppi(cfg, device=device, seed=seed) if collect_rig else None
-            self.planner = V3Driver(v3, v3_hybrid, v3_audit, expert, value_weight=v3_value_weight)
+            self.planner = V3Driver(v3, v3_hybrid, v3_audit, expert, value_weight=v3_value_weight, commands=False)
             self.planner.reset_episode(seed)
         else:
             self.planner = P.RoadMppi(cfg, device=device, seed=seed)

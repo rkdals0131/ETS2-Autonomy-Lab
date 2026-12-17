@@ -735,6 +735,42 @@ class InteractionTest(unittest.TestCase):
             self.assertEqual(outcome.post(0), (None, "blocked_road"))
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_city_json_and_memory(self):
+        """같은 PlannerCore 장면에서 JSON 단건과 메모리 배치가 관측 이력과 직접 제어를 보존한다.
+        [통합 시험](../../docs/requirements.md#req-ets-trajectory)
+        [메모리 전달](../sim/src/city_vec_capi.cpp) [관측](../sim/src/v3_observation.cpp)"""
+        from traj.v3_stage5_branches import CityVec, V3Driver, data
+        root = data.cf.REPO
+        model = root / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
+        if not model.exists() or not (root / "apps/sim/build/city_vec.dll").exists():
+            self.skipTest("Stage 5A and CityVec required")
+        live, batch = V3Driver(model, commands=False), V3Driver(model)
+        for row in data.read(root/"apps/sim/scenarios/stage5_demo.json")["runs"]:
+            if row["case"] not in ("open", "stop", "city"):
+                continue
+            args = row["args"]
+            for opt in ("--graph", "--junctions", "--route", "--signals"):
+                if opt in args:
+                    args[args.index(opt)+1] = str(root / args[args.index(opt)+1])
+            live.reset_episode(0)
+            with CityVec(1) as pool:
+                pool.configure(0, args, hybrid=False)
+                for _ in range(12):
+                    batch.request(pool)
+                    scene = pool.scene(0)
+                    self.assertEqual(data.sample(scene), data.sample(pool.scene(0, sample=True)))
+                    expected = live.solve(scene)
+                    batch.enqueue_pool(pool)
+                    action = batch.collect()
+                    np.testing.assert_array_equal(live.rows, batch.rows)
+                    np.testing.assert_array_equal(live.state, batch.state)
+                    need = scene.get("exit_need") or {}
+                    np.testing.assert_array_equal(data.v3_obs.views(batch.rows[0])["corridor_meta"][5:],
+                                                  np.float32([need.get("delta", 0), need.get("distance_m", -1)]))
+                    self.assertEqual(expected, action.answer(scene, 0))
+                    action.submit(pool)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     def test_branch_signalling_matches_live_policy(self):
         """디종 추월의 첫 8초에 배포 응답과 같은 궤적·제어를 분기에 주면 차로 채택도 같다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)

@@ -13,7 +13,6 @@ import numpy as np
 from vec_eval import CB, CityVec, V3Driver, groups, torch
 from catalog.development import read_plan
 from traj.v3_obs import views
-from traj.v3_driver import lane_lever
 from traj import v3
 from mppi import road as coords
 
@@ -91,11 +90,9 @@ def candidate(driver, k, i):
     controls = result['controls'][:, k : k + 1]
     _, wheel = v3.rollout(driver.obs, controls)
     traj = result['paths'][:, k, :, :4]
-    lever = lane_lever(traj, driver.obs['corridor'], driver.context[:, 2].float())
     return (
         traj[i].float().cpu().numpy(),
         torch.stack((wheel[i, 0] / v3.P.WHEEL_PER_APPLIED, controls[i, 0, :, 1]), -1).float().cpu().numpy(),
-        int(lever[i]),
     )
 
 
@@ -184,10 +181,10 @@ class Session:
         branch = self.source is not None
         for hybrid, slots in self.modes.items():
             if self.driver is None:
-                self.driver = V3Driver(model, hybrid=hybrid, batch_size=width, value_weight=weight)
+                self.driver = V3Driver(model, hybrid=hybrid, batch_size=width, value_weight=weight, commands=False)
             d = self.driver
             d.select_mode(hybrid)
-            active = pool.step_until_policy(slots=slots, prepare=d.capture if d.graph is None else None)
+            active = d.request(pool, slots)
             for j in set(slots) - set(active):
                 state = pool.state(j)
                 self.latest[j] = dict(self.latest.get(j, {}), **state, name=self.names[j])
@@ -195,8 +192,8 @@ class Session:
             for start in range(0, len(active), width):
                 ids = active[start : start + width]
                 pool.step_until_policy(slots=ids)
-                d.pack(pool)
-                actions = d.replay(len(ids))
+                d.enqueue_pool(pool)
+                actions = d.collect()
                 for i, j in enumerate(ids):
                     k, step = None, 0
                     if j == width + 1 and self.forced is not None:
@@ -208,7 +205,7 @@ class Session:
                             self.origin = pose['x'], pose['y'], pose['yaw']
                         step = round((pool.rows[i].t - self.t0) * 10)
                         if step < 10:
-                            path, cmd, lever = self.script
+                            path, cmd = self.script
                             actions.controls[i] = cmd[np.minimum(np.arange(80) + step, 79)]
                             pose = pool.state(j)
                             current = pose['x'], pose['y'], pose['yaw']
@@ -217,7 +214,8 @@ class Session:
                             shifted[:, 2] += self.origin[2] - current[2]
                             actions.traj[i] = shifted
                             actions.all_zero[i] = 0
-                            actions.intent[i] = actions.lever[i] = lever
+                            lever, intent = d.fixed_signals(shifted[None], i)
+                            actions.lever[i], actions.intent[i] = lever[0], intent[0]
                         else:
                             k = self.forced = None
                     f = frame(pool, d, actions, i, k if k is not None and step == 0 else None)

@@ -15,6 +15,7 @@ from .v3_road_data import safety_legal
 from mppi import planner
 
 ROOT = cf.LEARN / "runs/v3-stage5"
+BUCKETS = ("start", "lane", "multi_exit", "oscillation", "turn", "merge")
 CACHE_ROOT = ROOT / "5b"
 PAIR_ROOT = CACHE_ROOT / "pairs"
 sys.path.insert(0, str(cf.REPO / "apps/sim/python"))
@@ -295,7 +296,7 @@ def audit(role, pair_root=PAIR_ROOT):
     samples, bad, red = 0, 0, []
     distribution = Counter()
     values, reasons, terminal = [], [], []
-    gaps = {k: [] for k in ("start", "lane", "merge")}
+    gaps = {k: [] for k in BUCKETS}
     for row in sources_by_name.values():
         path = cache / "returns" / (row["name"] + ".npz")
         if not path.exists():

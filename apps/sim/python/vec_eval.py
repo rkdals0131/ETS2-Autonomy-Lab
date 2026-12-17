@@ -142,7 +142,8 @@ class Group:
         self.out = Path(args.out).resolve()
         n = min(args.batch_size, len(todo))
         self.pool = stack.enter_context(CityVec(n, args.threads))
-        self.net = V3Driver(model, batch_size=args.batch_size, hybrid=self.hybrid, value_weight=weight)
+        self.net = V3Driver(model, batch_size=args.batch_size, hybrid=self.hybrid, value_weight=weight,
+                            commands=self.audit or any(r.get("dump") for r in todo))
         self.slots = {}
         self.pending = []
         self.timing = defaultdict(float)
@@ -190,7 +191,7 @@ class Group:
         while self.slots:
             start = time.perf_counter()
             first = net.graph is None
-            requested = pool.step_until_policy(prepare=net.capture if first else None)
+            requested = net.request(pool)
             # 캡처와 지도 준비가 겹치는 첫 주기는 일반 주행 시간과 분리한다.
             self.timing["startup_s" if first else "step_s"] += time.perf_counter()-start
             # 한 슬롯이 끝나면 빈자리에 다음 주행을 넣고 요청을 다시 모은다.
@@ -205,11 +206,8 @@ class Group:
                 continue
             if not requested:
                 break
-            start = time.perf_counter()
-            net.pack(pool)
-            self.observe_ms = (time.perf_counter()-start)*1000
+            self.observe_ms = net.enqueue_pool(pool)*1000
             self.timing["pack_s"] += self.observe_ms/1000
-            net.enqueue(len(requested))
             self.pending = requested
             self.timing["calls"] += len(requested)
             self.timing["batches"] += 1
