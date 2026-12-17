@@ -40,7 +40,7 @@ def runs(role):
             rig = "single" if dev else next(rigs)
             args = ["--graph", strip["graph"], "--map-name", name, "--route", strip["route"],
                     "--seed", str(seed), "--seconds", str(seconds), "--ets2-parity",
-                    "--start", ",".join(map(str, start)), "--start-speed", str(speed), "--sample-every", "0.1",
+                    "--start", ",".join(map(str, start)), "--start-speed", str(speed),
                     "--set-speed", "90", "--max-standing-s", "120", "--overtake",
                     "auto" if case.startswith("natural") else "confirm", *extra]
             for key in ("junctions", "signals"):

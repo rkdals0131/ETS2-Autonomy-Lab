@@ -1,7 +1,7 @@
 #pragma once
 // 게임과 동일한 DriveCore에서 조향과 페달, 보조 제동을 계산한다.
 // 어댑터는 실제 시계와 관측을 가상 시간과 지도·교통·차량 관측으로 대체한다.
-// 궤적 추종 비교와 차로 중심에 고정하는 snap은 직접 제어 경로와 구분한다.
+// 차로 중심을 따라가는 snap은 규칙 주행의 기하 시험에서만 쓴다.
 #include "city/city_traffic.hpp"
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
@@ -152,7 +152,7 @@ struct CityMetrics {
         std::vector<float> steer_rate;              // |applied steering change| / dt per control cycle, units/s
         long long mpc_status[5]{};                  // frames per LccMpc status (Off, Mpc, QpFallback, LowSpeed, BadInput)
         int changes_started=0,changes_done=0,changes_interrupted=0,lane_takeovers=0,lane_finds=0;
-        // 차로 변경 중 목표 차로 유지, 변경 없이 기존 차로 유지, 궤적 추종 비교에서의 재탐색 횟수.
+        // 차로 변경 중 목표 차로를 유지한 횟수와 변경 없이 기존 차로를 유지한 횟수.
         int changes_kept=0,lanes_kept=0;
         double lateral_ms=0,mpc_ms=0,junction_ms=0;
     } lateral;

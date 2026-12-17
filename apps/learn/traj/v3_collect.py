@@ -202,7 +202,7 @@ def plan(output, role, seconds):
             args = ["--graph", strip["graph"], "--map-name", name, "--route", strip["route"],
                     "--seed", str(seed), "--seconds", str(seconds), "--no-traffic", "--ets2-parity",
                     "--start", ",".join(map(str, start)), "--start-speed", str(speed), "--start-offset-m", str(shift),
-                    "--sample-every", "0.1", "--set-speed", "90", "--overtake", "auto"]
+                    "--set-speed", "90", "--overtake", "auto"]
             for key in ("junctions", "signals"):
                 if strip.get(key):
                     args.extend(["--"+key, strip[key]])

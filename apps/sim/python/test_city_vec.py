@@ -33,7 +33,7 @@ def fixed(count):
 def options(case, seed, duration):
     runs = json.loads((ROOT/"apps/sim/scenarios/stage5_demo.json").read_text(encoding="utf8"))["runs"]
     args = next(r["args"] for r in runs if r["case"] == case)
-    return [*args, "--seed", str(seed), "--seconds", str(duration), "--ets2-parity"]
+    return [*args, "--seed", str(seed), "--seconds", str(duration)]
 
 
 def signature(vec, i):

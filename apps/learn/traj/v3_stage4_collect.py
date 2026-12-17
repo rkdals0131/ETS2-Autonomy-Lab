@@ -66,7 +66,7 @@ def plan(role, policy, seconds):
             args = ["--graph", strip["graph"], "--route", strip["route"], "--map-name", name,
                     "--seed", str(seed), "--seconds", str(seconds), "--start", ",".join(map(str, start)),
                     "--start-speed", str((22, 30, 38)[(i+j)%3] if train else 30), "--set-speed", "90",
-                    "--sample-every", "0.1", "--ets2-parity", "--overtake", "auto", "--max-standing-s", "120",
+                    "--ets2-parity", "--overtake", "auto", "--max-standing-s", "120",
                     "--complete-prefabs", "--ai-style", style, "--density", "14", "--spawn-route", "480",
                     "--spawn-branch", "240", "--traffic-window", "220,300", "--ai-speed", "45"]
             for key in ("junctions", "signals"):

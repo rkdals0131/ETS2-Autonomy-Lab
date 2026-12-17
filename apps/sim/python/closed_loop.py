@@ -526,11 +526,16 @@ def load(out, runs, route_root=None):
                 end = "unverified_arrival"
             elif not gps_finish(trace, m["goal_xy"], route, m.get("rig")):
                 end = "off_goal"
+        cfg = m.get("execution")
+        if cfg and r["policy"] == "v3" and "branch" not in cfg:
+            cmd = (m.get("policy") or {}).get("command", "").split()
+            if "--v3" in cmd:
+                cfg["branch"] = "v3-hybrid" if "--v3-hybrid" in cmd else "v3-raw"
         rows.append({"name": r["name"], "base": r["base"], "strip": r["strip"], "route_kind": r["route_kind"], "seed": r["seed"],
                      "policy": r["policy"], "end": end, "sim_end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),
                      "goal_xy": m.get("goal_xy"), "final_goal_distance_m": m.get("final_goal_distance_m"),
                      "collisions": m.get("collisions", 0), "reds": m.get("red_violations", 0),
-                     "execution": m.get("execution"),
+                     "execution": cfg,
                      "policy_ms": (m.get("policy") or {}).get("ms"), "policy_calls": (m.get("policy") or {}).get("calls"),
                      "stopped_s": m.get("stopped_s"), "deadlock_events": (m.get("deadlocks") or {}).get("count"),
                      "emergencies": m.get("acc_emergencies"), "changes": (m.get("lateral") or {}).get("lane_changes"),
@@ -634,15 +639,15 @@ def summary(args):
     lines += ["", f"| policy vs {args.baseline} | pairs | same end | abs dt median / max s (same end) | abs dd median m | same collision | same reds |", "|---|---|---|---|---|---|---|"]
     for p, v in pr.items():
         lines.append(f"| {p} | {v['pairs']} | {v['same_end']} | {f(v['dt_median_s'], 1)} / {f(v['dt_max_s'], 1)} | {f(v['dd_median_m'], 1)} | {v['same_collisions']} | {v['same_reds']} |")
-    lines.extend(["", "## 실행 설정", "", "| 주행 | 제어 | 정책 주기 (s) | 정책 / 명령 지연 (ms) | 차량 | 운전자 가속 입력 |", "|---|---|---:|---:|---|---|"])
+    lines.extend(["", "## 실행 설정", "", "| 주행 | 실행 정책 | 제어 | 정책 주기 (s) | 정책 / 명령 지연 (ms) | 차량 | 운전자 가속 입력 |", "|---|---|---|---:|---:|---|---|"])
     for row in rows:
         cfg = row.get("execution")
         if not cfg:
-            lines.append(f"| {row['name']} | 기록 없음 | | | | |")
+            lines.append(f"| {row['name']} | 기록 없음 | | | | | |")
             continue
         rig = cfg["rig"]
         vehicle = "solo" if not rig["trailer"] else "single-lowered" if rig["tag_down"] else "single"
-        lines.append(f"| {row['name']} | {cfg['control']} | {cfg['sample_every_s']} | "
+        lines.append(f"| {row['name']} | {cfg.get('branch', row['policy'])} | {cfg['control']} | {cfg['sample_every_s']} | "
                      f"{cfg['policy_latency_ms']} / {cfg['actuation_delay_ms']} | {vehicle} {rig['mass_kg']} kg | "
                      f"{'켜짐' if cfg['driver_taps'] else '꺼짐'} |")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -659,8 +664,8 @@ def main(argv=None):
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
     a.add_argument("--mppi-args", default="", help="more traj_policy.py arguments of the mppi runs (--samples, --device)")
-    a.add_argument("--policy-sim-args", default="", help="more sim_city arguments of the policy runs (the teacher's stay as planned), "
-                   "e.g. the decision period and the scene's reach: \"--sample-every 0.1 --route-ahead 250 --lane-radius 150 --object-radius 120\"")
+    a.add_argument("--policy-sim-args", default="", help="정책 장면의 관측 범위 등 sim_city 추가 옵션. "
+                   "예를 들어 --route-ahead 250 --lane-radius 150 --object-radius 120")
     a.add_argument("--auto-share", type=float, default=0.0)
     a.add_argument("--lanes", default="first", choices=["all", "first"])
     a.add_argument("--turns", default="all", choices=["all", "none"])
