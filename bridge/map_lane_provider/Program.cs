@@ -219,13 +219,27 @@ sealed class FollowState(World world, string output, double distance, double sce
     int revision = 0, pathId = 0;
     bool unwritten = false;
     string? lastError = null;
-    readonly LaneLoss loss = new LaneLoss();
+    LaneLoss loss = new LaneLoss();
     (int path, ulong prefab) held = default;
     // Follow mode also keeps the same-direction lane on each side (<out>.left.json,
     // <out>.right.json; no file without one) for the driver's lane change by turn signal
     // and for re-acquiring the lane the driver changed to before this lane resets.
     readonly Neighbour[] sides = new[] {new Neighbour(-1, publish is null ? SidePath(output, "left") : "-1", publish), new Neighbour(1, publish is null ? SidePath(output, "right") : "1", publish)};
     readonly Scene? scene = sceneRadius > 0 ? new Scene(publish is null ? SidePath(output, "scene") : "2", sceneRadius, publish) : null;
+
+    // 속도 제한과 재탐색 타이머, 아직 발행하지 않은 차로까지 분기한다.
+    public FollowState Fork(World view, Action<string, object?> send)
+    {
+        var copy = new FollowState(view, output, distance, sceneRadius, extendBelow, keepBehind, send)
+        {
+            rolling = rolling?.Fork(view), revision = revision, pathId = pathId, unwritten = unwritten,
+            lastError = lastError, held = held, loss = loss.Fork()
+        };
+        copy.inFile = ReferenceEquals(inFile, rolling) ? copy.rolling : inFile?.Fork(view);
+        for (int i = 0; i < sides.Length; ++i) copy.sides[i] = sides[i].Fork(view, send);
+        if (scene is not null) copy.scene!.CopyFrom(scene);
+        return copy;
+    }
 
     public void ReportError(Exception ex)
     {
@@ -435,6 +449,7 @@ sealed class LaneLoss
     }
     // The write failed: the next cycle writes again.
     public void Retry() => state = null;
+    public LaneLoss Fork() => (LaneLoss)MemberwiseClone();
     public void Found() {state = null;Since = null;Keeping = false;}
 }
 
@@ -457,7 +472,30 @@ sealed class World : IDisposable
     readonly Dictionary<string, Vector3?> compOff = new();
     Dictionary<string, bool>? lightProfiles;
     readonly Dictionary<string, string[]> profileSlots = new();
-    readonly HashSet<SectorCoordinate> loaded = new();
+    HashSet<SectorCoordinate> loaded = new();
+    // DLL 안에서는 설치 파일과 같은 구역의 읽기 전용 결과를 한 번만 연다.
+    // 열린 구역, 경로와 차로 추적 상태는 차량마다 따로 둔다.
+    sealed record Region(Map Map, ItemIndex Index, SpeedIndex Signs, PlayerLimiters Walls);
+    Dictionary<string, Region>? regions;
+
+    public World SimulationView()
+    {
+        if (regions is null)
+        {
+            PrefabPaths();
+            _ = SpeedRules;
+            TrafficLightProfile("");
+            limiterSchemes = PlayerLimiters.Schemes(this);
+            regions = new();
+        }
+        var view = (World)MemberwiseClone();
+        view.loaded = new(loaded);
+        if (pendingSectors is not null) view.pendingSectors = new(pendingSectors);
+        view.attached = new(attached);
+        view.Route = Route?.Fork();
+        return view;
+    }
+
     public Map Map {get; private set;} = new();
     public RouteGuide? Route;   // --route: the exits to take at prefabs on the planned route
     // Roads and prefabs by 64 m cell of the current map, for Locate (it scanned every road).
@@ -633,6 +671,8 @@ sealed class World : IDisposable
     void Load(HashSet<SectorCoordinate> set, Dictionary<string, string>? schemes)
     {
         pendingSectors = set;pendingOpens = opens;
+        // SIL은 벽시계에 따른 작업 완료 여부와 무관하게 다음 갱신에서 지도를 교체한다.
+        if (regions is not null) return;
         var list = set.ToList();var paths = mapPaths.ToList();
         pending = Task.Run(() =>
         {
@@ -650,6 +690,14 @@ sealed class World : IDisposable
     // or a synchronous reopen came after it started (then it is dropped; Prefetch again).
     public bool Swap()
     {
+        if (regions is not null && pendingSectors is {} next)
+        {
+            pendingSectors = null;
+            if (opens != pendingOpens) return false;
+            loaded = next;
+            Open();
+            return true;
+        }
         if (pending is not {IsCompleted: true}) return false;
         var task = pending;pending = null;
         if (!task.IsCompletedSuccessfully) {MapLog.Error.WriteLine($"map: background open failed: {task.Exception?.GetBaseException().Message}");return false;}
@@ -692,6 +740,19 @@ sealed class World : IDisposable
     void Open()
     {
         var watch = Stopwatch.StartNew();
+        if (regions is not null)
+        {
+            var key = string.Join(';', loaded.OrderBy(s => s.X).ThenBy(s => s.Z).Select(s => $"{s.X},{s.Z}"));
+            if (!regions.TryGetValue(key, out var region))
+            {
+                var map = ReadSectors(mapFs, loaded.ToList());
+                region = new(map, ItemIndex.Build(map), new SpeedIndex(this, map), new PlayerLimiters(map, limiterSchemes!));
+                regions.Add(key, region);
+            }
+            (Map, index, speedIndex, limiters) = (region.Map, region.Index, region.Signs, region.Walls);
+            ++opens;
+            return;
+        }
         Map = ReadSectors(mapFs, loaded.ToList());
         index = ItemIndex.Build(Map);++opens;
         foreach (var r in currentReaders) r.Dispose();
@@ -895,7 +956,7 @@ sealed class World : IDisposable
     // the sign's facing (its -Z axis): road uid and lane index, or prefab uid and curve. On a prefab, Curves also
     // holds the curves that run there together with it (within 1 m more: the curves that fan out of one entry
     // lane). Cached by sign uid.
-    readonly Dictionary<ulong, (ulong Item, int Lane, double Distance, int[] Curves)?> attached = new();
+    Dictionary<ulong, (ulong Item, int Lane, double Distance, int[] Curves)?> attached = new();
     public (ulong Item, int Lane, double Distance, int[] Curves)? Attach(SpeedIndex.SignRule sign)
     {
         if (attached.TryGetValue(sign.Uid, out var cached)) return cached;
@@ -1331,6 +1392,23 @@ sealed class LaneWalker
     // already loaded sectors once (a second miss counts as nothing ahead).
     readonly RouteAhead ahead;
     ulong aheadLoaded;
+    public LaneWalker(World world, LaneWalker src)
+    {
+        this.world = world;
+        // RouteAhead는 매 탐색 직전에 초기화하는 캐시다. 경로 진행 위치는 Walker에 있다.
+        ahead = new(world);aheadLoaded = src.aheadLoaded;
+        (roadUid, startT, increasing, lane, roadPending) = (src.roadUid, src.startT, src.increasing, src.lane, src.roadPending);
+        (prefabUid, prefabCurve, gap) = (src.prefabUid, src.prefabCurve, src.gap);
+        (nodeUid, fromUid, frontier, heading, roadType, rank) = (src.nodeUid, src.fromUid, src.frontier, src.heading, src.roadType, src.rank);
+        (EndReason, EndSite, pendingEnd, started) = (src.EndReason, src.EndSite, src.pendingEnd, src.started);
+        (PathId, Piece, Record) = (src.PathId, src.Piece, src.Record);
+        (PrefabCount, Choices, Blends, RouteTaken) = (src.PrefabCount, src.Choices, src.Blends, src.RouteTaken);
+        (MaxJoin, MaxJoinTurn, MaxBlend) = (src.MaxJoin, src.MaxJoinTurn, src.MaxBlend);
+        visited = new(src.visited);visitOrder = new(src.visitOrder);controls = new(src.controls);Areas = new(src.Areas);
+        RouteEvents = new(src.RouteEvents);LaneNotes = new(src.LaneNotes);Junctions = new(src.Junctions);
+        SpeedMarks = new(src.SpeedMarks);Trace = new(src.Trace);
+    }
+
     public LaneWalker(World world, StartPoint start, Vector3 position, Vector3 forward)
     {
         this.world = world;startT = start.T;lane = start.Lane;increasing = start.Increasing;ahead = new(world);
@@ -2353,6 +2431,12 @@ sealed class Neighbour(int side, string file, Action<string, object?>? publish =
     double triedAtS = double.NaN;
     bool unwritten;
     string? failure;
+    public Neighbour Fork(World view, Action<string, object?> send) => new(side, file, send)
+    {
+        Lane = Lane?.Fork(view), revision = revision, retryAfterS = retryAfterS,
+        triedAtS = triedAtS, unwritten = unwritten, failure = failure
+    };
+
     public void Update(World world, RollingLane main, double truckS, float height, double x, double y, bool mainUpdated, bool reset, double distance, double keepBehind, double clockS, ref int pathId)
     {
         Decide(world, main, truckS, height, mainUpdated, reset, distance, keepBehind, clockS, ref pathId);
@@ -2439,12 +2523,20 @@ sealed class Scene(string file, double radius, Action<string, object?>? publish 
     sealed record Shape(Vector2 Centre, float Reach, List<Line> Lines, List<Signal> Signals);
     readonly Dictionary<ulong, Shape> shapes = new();
     // Loose bounds of every road and prefab of the open map, rebuilt when the map reopens.
-    readonly List<(ulong Uid, Vector2 Centre, float Reach)> index = new();
+    List<(ulong Uid, Vector2 Centre, float Reach)> index = new();
     Map? indexed;
     Vector2 last = new(float.NaN);
     long signature;
     int revision;
     public string? LastError;
+    public void CopyFrom(Scene src)
+    {
+        // 만들어진 도로 형상과 색인은 읽기 전용이다. 캐시 항목의 추가·제거는 분리한다.
+        foreach (var entry in src.shapes) shapes.Add(entry.Key, entry.Value);
+        index = src.index;indexed = src.indexed;
+        (last, signature, revision, LastError) = (src.last, src.signature, src.revision, src.LastError);
+    }
+
     public (bool written, double ms, int items) Update(World world, Vector3 position)
     {
         long started = Stopwatch.GetTimestamp();
@@ -2499,7 +2591,7 @@ sealed class Scene(string file, double radius, Action<string, object?>? publish 
     }
     void Index(Map map)
     {
-        index.Clear();
+        index = new();
         foreach (var item in map.MapItems.Values)
             try
             {
@@ -2657,6 +2749,21 @@ sealed class RollingLane
     public double EndS => Points.Count == 0 ? 0 : Points[^1].S;
     public bool Extendable => EndReason == "distance_limit";
     RollingLane(LaneWalker walker, StartPoint origin, int pathId, SpeedRules? rules) {Walker = walker;walker.PathId = pathId;Origin = origin;Width = origin.Width;PathId = pathId;speedRules = rules;}
+    public RollingLane Fork(World view)
+    {
+        var copy = new RollingLane(new LaneWalker(view, Walker), Origin, PathId, speedRules)
+        {
+            SpeedStartKmh = SpeedStartKmh, SpeedHistoryNote = SpeedHistoryNote, speed = speed.Clone(), speedKmh = speedKmh,
+            RoadStart = RoadStart, road = road, EndReason = EndReason, EndSite = EndSite
+        };
+        copy.Points.AddRange(Points);copy.Events.AddRange(Events);copy.RouteEvents.AddRange(RouteEvents);
+        copy.LaneRanks.AddRange(LaneRanks);copy.LaneEnds.AddRange(LaneEnds);copy.Junctions.AddRange(Junctions);
+        copy.SpeedEvents.AddRange(SpeedEvents);copy.RoadEvents.AddRange(RoadEvents);copy.Pieces.AddRange(Pieces);
+        copy.speedStates.AddRange(speedStates);
+        foreach (var next in pending) copy.pending.Enqueue(next);
+        return copy;
+    }
+
     // seed: the speed state of the lane the truck left at a lane change (follow mode), instead of the history.
     public static RollingLane Start(World world, Vector3 position, Vector3 forward, int pathId, SpeedState? seed = null)
     {

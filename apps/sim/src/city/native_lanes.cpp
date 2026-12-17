@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <filesystem>
 #include <numbers>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 
 namespace city {
@@ -16,9 +18,11 @@ struct Provider {
     enum class Kind:int { Null, Boolean, Integer, Number, Text, Pair, Triple, Array, Object, Error };
     using Put=Json* (*)(void*,Json*,const char*,Kind,int64_t,double,double,double,const char*);
     using Create=void* (CORECLR_DELEGATE_CALLTYPE *)(const char*,const char*,void*,Put);
+    using Fork=void* (CORECLR_DELEGATE_CALLTYPE *)(void*,void*);
     using Update=int (CORECLR_DELEGATE_CALLTYPE *)(void*,double,double,double,double,double);
     using Destroy=void (CORECLR_DELEGATE_CALLTYPE *)(void*);
     Create create;
+    Fork fork;
     Update update;
     Destroy destroy;
 
@@ -51,6 +55,7 @@ struct Provider {
             return fn;
         };
         create=reinterpret_cast<Create>(bind(L"Create"));
+        fork=reinterpret_cast<Fork>(bind(L"Fork"));
         update=reinterpret_cast<Update>(bind(L"Update"));
         destroy=reinterpret_cast<Destroy>(bind(L"Destroy"));
     }
@@ -62,10 +67,12 @@ const Provider& provider() {
 }
 
 class NativeLanes final:public LiveMap {
+    const std::string game_,route_;
+    std::shared_ptr<const NativeLanes> initial_;
     void* handle_=nullptr;
     std::string error_;
     std::shared_ptr<planning::LaneFiles> files_=std::make_shared<planning::LaneFiles>();
-    Json scene_;
+    std::shared_ptr<Json> scene_;
     long long scene_version_=0;
     std::array<bool,3> dirty_{};
     long long limit_path_=0,span_path_=0;
@@ -76,7 +83,7 @@ class NativeLanes final:public LiveMap {
     // .NET에서 받은 값은 문자열 문서로 만들지 않고 코어가 읽는 자료구조에 바로 쓴다.
     // 부모의 다음 형제 원소를 추가하기 전에 자식 방문이 끝난다.
     Json& root(const std::string& key) {
-        if(key=="2") {++scene_version_;return scene_;}
+        if(key=="2") {++scene_version_;scene_=std::make_shared<Json>();return *scene_;}
         const auto dot=key.find('.');
         const auto i=size_t(std::stoi(key)+1);
         if(files_.use_count()>1) files_=std::make_shared<planning::LaneFiles>(*files_);
@@ -109,12 +116,13 @@ class NativeLanes final:public LiveMap {
         } catch(const std::exception& ex) {self.error_=ex.what();return nullptr;}
     }
     const planning::LaneFile& file(int side) const {return planning::lane_file(*files_,side);}
-public:
-    NativeLanes(const std::string& game,const std::string& route) {
-        handle_=provider().create(game.c_str(),route.c_str(),this,put);
+    void copy_state(const NativeLanes& src) {
+        initial_=src.initial_;files_=src.files_;scene_=src.scene_;scene_version_=src.scene_version_;
+        limit_path_=src.limit_path_;span_path_=src.span_path_;limits_=src.limits_;spans_=src.spans_;start_=src.start_;
+        handle_=provider().fork(src.handle_,this);
+        if(!handle_) throw std::runtime_error("지도 진행 상태 복제 실패 "+error_);
     }
-    ~NativeLanes() override {provider().destroy(handle_);}
-    void update(double x,double y,double z,double yaw,double t) override {
+    void advance(double x,double y,double z,double yaw,double t) {
         // 기존 오프라인 입력의 위치 4자리, 회전 8자리, 시간 3자리와 같은 정밀도.
         const auto round=[](double v,double scale){return std::nearbyint(v*scale)/scale;};
         const double heading=round((yaw*180/std::numbers::pi-90)/360,1e8)*2*std::numbers::pi;
@@ -126,6 +134,33 @@ public:
             f.lane.reset();
             if(!f.data.is_null() && !f.data.contains("no_lane")) f.lane=LanePath::of_data(f.data);
         }
+    }
+public:
+    NativeLanes(const std::string& game,const std::string& route):game_(game),route_(route) {}
+    NativeLanes(const NativeLanes& other):game_(other.game_),route_(other.route_) {copy_state(other);}
+    NativeLanes& operator=(const NativeLanes&)=delete;
+    ~NativeLanes() override {if(handle_) provider().destroy(handle_);}
+    std::unique_ptr<LiveMap> fork() const override {return std::make_unique<NativeLanes>(*this);}
+    void update(double x,double y,double z,double yaw,double t) override {
+        if(handle_) return advance(x,y,z,yaw,t);
+        // 같은 출발 자세의 지도 입력에는 교통이나 운전자 시드가 관여하지 않는다.
+        // 첫 위치에서만 읽기 전용 관측을 공유하고 이후 차로 추적은 개별 실행한다.
+        using Key=std::tuple<std::string,std::string,double,double,double,double,double>;
+        static std::mutex mutex;
+        static std::map<Key,std::weak_ptr<const NativeLanes>> starts;
+        std::lock_guard lock(mutex);
+        std::erase_if(starts,[](const auto& item){return item.second.expired();});
+        auto& seed=starts[{game_,route_,x,y,z,yaw,t}];
+        if(auto source=seed.lock()) {
+            copy_state(*source);
+            initial_=std::move(source);
+            return;
+        }
+        handle_=provider().create(game_.c_str(),route_.c_str(),this,put);
+        if(!handle_) throw std::runtime_error("지도 공급기 초기화 실패 "+error_);
+        advance(x,y,z,yaw,t);
+        initial_=std::make_shared<const NativeLanes>(*this);
+        seed=initial_;
     }
     std::shared_ptr<const planning::LaneFiles> lanes() override {return files_;}
     std::unique_ptr<LanePath> load(int side) override {
@@ -156,7 +191,7 @@ public:
         return span_path_==id?spans_:std::vector<junction_turn::Span>{};
     }
     junction_turn::Scene scene() override {
-        return scene_.is_null()?junction_turn::Scene{}:junction_turn::Scene{&scene_,scene_version_};
+        return {scene_.get(),scene_version_};
     }
 };
 } // namespace

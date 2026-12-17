@@ -438,6 +438,8 @@ sealed class RouteGuide
         if (File.Exists(this.file)) Reload(); else MapLog.Error.WriteLine($"route: {this.file} not there yet");
     }
     public static RouteGuide Load(string file) => new(file);
+    // Reload는 경로 배열을 교체한다. 분기마다 갱신 시각과 선택한 버전을 보관한다.
+    public RouteGuide Fork() => (RouteGuide)MemberwiseClone();
     // Any route file of the contract, whatever its source: only prefab items with a uid and their
     // entry and exit nodes matter here (a "gap" across a ferry, extra fields and a file that says
     // "unavailable" without items are fine; the latter clears the route).

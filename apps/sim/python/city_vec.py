@@ -1,5 +1,6 @@
 """Windows 도시 SIL의 동기화 지점과 연속 배열을 노출하는 C ABI 래퍼."""
 import ctypes as ct
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import json
 import os
@@ -91,8 +92,13 @@ class CityVec:
         self._call(self.lib.city_vec_configure, slot, len(args), argv, int(hybrid))
         self.count = 0
 
-    def step_until_policy(self):
-        """요청이 있는 슬롯 번호를 오름차순으로 반환한다. rows[:count]는 다음 호출 전까지 유효하다."""
+    def step_until_policy(self, *, prepare=None):
+        """슬롯을 순서대로 반환한다. 첫 장면을 만드는 동안 호출 스레드에서 정책을 준비할 수 있다."""
+        if prepare is not None:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                ready = worker.submit(self.step_until_policy)
+                prepare()
+                return ready.result()
         n = ct.c_int()
         self._call(self.lib.city_vec_step, self.rows, ct.byref(n))
         self.count = n.value

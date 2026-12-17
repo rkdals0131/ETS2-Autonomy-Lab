@@ -183,8 +183,10 @@ class Group:
             self.pending = []
         while self.slots:
             start = time.perf_counter()
-            requested = pool.step_until_policy()
-            self.timing["step_s"] += time.perf_counter()-start
+            first = net.graph is None
+            requested = pool.step_until_policy(prepare=net.capture if first else None)
+            # 캡처와 지도 준비가 겹치는 첫 주기는 일반 주행 시간과 분리한다.
+            self.timing["startup_s" if first else "step_s"] += time.perf_counter()-start
             # 한 슬롯이 끝나면 빈자리에 다음 주행을 넣고 요청을 다시 모은다.
             # 이미 응답을 기다리는 슬롯의 가상 시각은 이때 진행하지 않는다.
             refill = False

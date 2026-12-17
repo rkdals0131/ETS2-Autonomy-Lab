@@ -2,6 +2,8 @@
 #include "city/live_map.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include <filesystem>
+#include <map>
 
 namespace city {
 Workers::Workers(int count) {
@@ -101,6 +103,24 @@ void Slot::branch_from(const Slot& other) {
     if(other.sim->requested()) advance();
 }
 
+// 여러 모델 풀이 같은 스트립을 쓰면 그래프의 수명만 공유한다.
+// 마지막 슬롯이 사라지면 지도는 해제되고, 다음 요청에서는 파일을 새로 읽는다.
+static std::shared_ptr<const Graph> shared_graph(const CityConfig& cfg) {
+    namespace fs=std::filesystem;
+    using Key=std::tuple<fs::path,fs::path,bool>;
+    static std::mutex mutex;
+    static std::map<Key,std::weak_ptr<const Graph>> graphs;
+    const Key key{fs::absolute(cfg.graph_file).lexically_normal(),
+                  cfg.junction_dump.empty()?fs::path{}:fs::absolute(cfg.junction_dump).lexically_normal(),cfg.complete_prefabs};
+    std::lock_guard lock(mutex);
+    std::erase_if(graphs,[](const auto& item){return item.second.expired();});
+    auto& cached=graphs[key];
+    if(auto graph=cached.lock()) return graph;
+    auto graph=std::make_shared<const Graph>(Graph::load(cfg.graph_file,cfg.junction_dump,cfg.complete_prefabs));
+    cached=graph;
+    return graph;
+}
+
 void Pool::configure(int index,int argc,const char* const* argv,bool hybrid) {
     auto& slot=slots.at(index);
     Slot next;
@@ -108,13 +128,7 @@ void Pool::configure(int index,int argc,const char* const* argv,bool hybrid) {
     cfg=parse_options(argc,argv,true);
     if(!cfg.direct_control || cfg.lateral!="drive") throw std::invalid_argument("배치 실행에는 직접 제어와 drive 모드가 필요합니다.");
     if(cfg.static_lane_file.empty() && cfg.game_dir.empty()) throw std::invalid_argument("지도 원본 폴더가 없습니다.");
-    for(const auto& item:slots) {
-        const auto& c=item.config;
-        if(item.graph && c.graph_file==cfg.graph_file && c.junction_dump==cfg.junction_dump && c.complete_prefabs==cfg.complete_prefabs) {
-            next.graph=item.graph;break;
-        }
-    }
-    if(!next.graph) next.graph=std::make_shared<const Graph>(Graph::load(cfg.graph_file,cfg.junction_dump,cfg.complete_prefabs));
+    next.graph=shared_graph(cfg);
     next.hybrid=hybrid;
     slot=std::move(next);
     std::erase(waiting,index);

@@ -15,18 +15,31 @@ public sealed class NativeFollow
                       long integer = 0, double x = 0, double y = 0, double z = 0,
                       [MarshalAs(UnmanagedType.LPUTF8Str)] string? text = null);
 
+    // TruckLib의 아카이브 리더와 지연 생성하는 지도 캐시를 설치 경로별로 공유한다.
+    // 마지막 슬롯이 닫힐 때 파일 핸들도 돌려준다.
+    sealed class Assets
+    {
+        public World? Source;
+        public readonly Dictionary<string, RouteGuide> Routes = new(StringComparer.OrdinalIgnoreCase);
+        public int Users;
+    }
+    static readonly Dictionary<string, Assets> games = new(StringComparer.OrdinalIgnoreCase);
+    readonly Assets assets;
     readonly string game, route;
     readonly Put put;
     readonly nint target;
     World? world;
     FollowState? follow;
 
-    NativeFollow(nint game, nint route, nint target, nint put)
+    NativeFollow(string game, string route, nint target, Put put)
     {
-        this.game = Marshal.PtrToStringUTF8(game)!;
-        this.route = Marshal.PtrToStringUTF8(route)!;
-        this.target = target;
-        this.put = Marshal.GetDelegateForFunctionPointer<Put>(put);
+        this.game = game;this.route = route;this.target = target;this.put = put;
+        lock (games)
+        {
+            if (!games.TryGetValue(this.game, out var source)) games[this.game] = source = new();
+            assets = source;
+            assets.Users++;
+        }
     }
 
     // 지도 공급기의 익명 이벤트와 차로 점을 그대로 방문한다. 본선, 양쪽 차로,
@@ -68,10 +81,49 @@ public sealed class NativeFollow
         catch (Exception e) { put(target, 0, null, Kind.Error, text: e.ToString()); }
     }
 
+    void Release()
+    {
+        lock (games)
+        {
+            if (--assets.Users != 0) return;
+            games.Remove(game);
+        }
+        assets.Source?.Dispose();
+    }
+
     [UnmanagedCallersOnly]
     public static nint Create(nint game, nint route, nint target, nint put)
     {
-        return GCHandle.ToIntPtr(GCHandle.Alloc(new NativeFollow(game, route, target, put)));
+        try { return GCHandle.ToIntPtr(GCHandle.Alloc(new NativeFollow(
+            Path.GetFullPath(Marshal.PtrToStringUTF8(game)!), Marshal.PtrToStringUTF8(route)!, target,
+            Marshal.GetDelegateForFunctionPointer<Put>(put)))); }
+        catch (Exception ex)
+        {
+            Marshal.GetDelegateForFunctionPointer<Put>(put)(target, 0, null, Kind.Error, text: ex.ToString());
+            return 0;
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    public static nint Fork(nint handle, nint target)
+    {
+        var src = (NativeFollow)GCHandle.FromIntPtr(handle).Target!;
+        var copy = new NativeFollow(src.game, src.route, target, src.put);
+        try
+        {
+            lock (src.assets)
+            {
+                copy.world = src.world!.SimulationView();
+                copy.follow = src.follow!.Fork(copy.world, copy.Publish);
+            }
+            return GCHandle.ToIntPtr(GCHandle.Alloc(copy));
+        }
+        catch (Exception ex)
+        {
+            copy.Release();
+            src.put(target, 0, null, Kind.Error, text: ex.ToString());
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly]
@@ -83,14 +135,24 @@ public sealed class NativeFollow
         {
             var position = new Vector3((float)x, (float)z, -(float)y);
             var forward = new Vector3(-(float)Math.Sin(heading), 0, -(float)Math.Cos(heading));
-            if (api.world is null)
+            var assets = api.assets;
+            lock (assets)
             {
-                api.world = new World(api.game, position);
-                if (api.route.Length > 0) api.world.Route = RouteGuide.Load(api.route);
-                api.world.Preload(position);
-                api.follow = new FollowState(api.world, "0", 1000, 180, 600, 300, api.Publish);
+                if (api.world is null)
+                {
+                    assets.Source ??= new World(api.game);
+                    api.world = assets.Source.SimulationView();
+                    if (api.route.Length > 0)
+                    {
+                        if (!assets.Routes.TryGetValue(api.route, out var route))
+                            assets.Routes[api.route] = route = RouteGuide.Load(api.route);
+                        api.world.Route = route.Fork();
+                    }
+                    api.world.Preload(position);
+                    api.follow = new FollowState(api.world, "0", 1000, 180, 600, 300, api.Publish);
+                }
+                api.follow!.Step((position, forward), t, Stopwatch.GetTimestamp(), null, false);
             }
-            api.follow!.Step((position, forward), t, Stopwatch.GetTimestamp(), null, false);
             return 0;
         }
         catch (Exception ex)
@@ -104,7 +166,7 @@ public sealed class NativeFollow
     public static void Destroy(nint handle)
     {
         var h = GCHandle.FromIntPtr(handle);
-        try { ((NativeFollow)h.Target!).world?.Dispose(); }
+        try { ((NativeFollow)h.Target!).Release(); }
         finally { h.Free(); }
     }
 }
