@@ -1,6 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -16,11 +17,12 @@ public:
 
     void offer(Scene scene) {
         if(pending_) ++dropped;
-        pending_=std::move(scene);
+        // 분기 시 제출 대기 중인 동일 장면은 공유하되 대기열의 진행은 독립적이다.
+        pending_=std::make_shared<const Scene>(std::move(scene));
     }
 
     // 추론 시작과 응답 제출 사이에 다른 환경도 같은 시각까지 전진할 수 있다.
-    const Scene* request() const {return started_?&*started_:nullptr;}
+    const Scene* request() const {return started_.get();}
 
     void submit(nlohmann::json reply) {
         const auto& s=*request();
@@ -39,7 +41,7 @@ public:
         }
         // 이 시각에 추론을 시작할 장면은 이미 결정됐다. 배치 응답을 기다리는 동안
         // 같은 프레임에 발행되는 새 장면은 다음 대기 슬롯에만 넣는다.
-        if(pending_ && !started_) started_=std::exchange(pending_,std::nullopt);
+        if(!started_) started_=std::move(pending_);
     }
 
     template<class Solve,class Deliver>
@@ -52,7 +54,7 @@ public:
     }
 private:
     int64_t free_at_=0;
-    std::optional<Scene> pending_,started_;
+    std::shared_ptr<const Scene> pending_,started_;
     std::optional<Answer> running_;
 };
 } // namespace city

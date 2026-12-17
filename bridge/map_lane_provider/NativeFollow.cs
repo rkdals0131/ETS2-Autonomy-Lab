@@ -30,6 +30,7 @@ public sealed class NativeFollow
     readonly nint target;
     World? world;
     FollowState? follow;
+    object? scene;
 
     NativeFollow(string game, string route, nint target, Put put)
     {
@@ -77,6 +78,9 @@ public sealed class NativeFollow
     // 일부 필드만 채운 차로를 제어기가 읽기 전에 오류를 호출자에게 알린다.
     void Publish(string key, object? data)
     {
+        // 장면의 점과 신호는 이미 만들어진 읽기 전용 형상만 참조한다.
+        // 이 슬롯의 C++ 버퍼로 옮길 때는 다른 차량의 지도 조회를 막지 않는다.
+        if (key == "2") { scene = data; return; }
         try { Visit(0, key, data); }
         catch (Exception e) { put(target, 0, null, Kind.Error, text: e.ToString()); }
     }
@@ -152,6 +156,11 @@ public sealed class NativeFollow
                     api.follow = new FollowState(api.world, "0", 1000, 180, 600, 300, api.Publish);
                 }
                 api.follow!.Step((position, forward), t, Stopwatch.GetTimestamp(), null, false);
+            }
+            if (api.scene is { } scene)
+            {
+                api.scene = null;
+                api.Visit(0, "2", scene);
             }
             return 0;
         }
