@@ -135,9 +135,9 @@ class Observation(QWidget):
         self.table.setHorizontalHeaderLabels(['후보', '점수', '탈락 사유'])
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(22)
-        self.table.setFixedWidth(236)
-        self.table.setColumnWidth(0, 59)
-        self.table.setColumnWidth(1, 62)
+        self.table.setFixedWidth(265)
+        self.table.setColumnWidth(0, 81)
+        self.table.setColumnWidth(1, 70)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -212,7 +212,7 @@ class Observation(QWidget):
         self.controls()
 
     def controls(self):
-        self.play.setEnabled(not self.running or self.paused)
+        self.play.setEnabled(not self.running)
         self.pause.setEnabled(self.running)
         self.pause.setText('계속' if self.paused else '일시정지')
         self.stop.setEnabled(bool(self.job or self.running))
@@ -443,7 +443,7 @@ class Observation(QWidget):
                     ('distance', '거리'),
                 ]
                 self.diff.setText(
-                    'A / B (B−A)    '
+                    'A / B (B-A)    '
                     + '    '.join(
                         f"{label} {a[k]:.2f}/{b[k]:.2f} ({b[k] - a[k]:+.2f})"
                         for k, label in fields
