@@ -69,7 +69,7 @@ sealed class PlayerLimiters
         var result = new Dictionary<string, string>();
         foreach (var (name, (title, body)) in SchemeUnits(world))
             if (Regex.IsMatch(body, @"\bplayer_limiter\s*:\s*true\b")) result[name] = title;
-        Console.Error.WriteLine($"player limiters: {result.Count} building schemes ({string.Join(", ", result.Select(x => $"{x.Key} \"{x.Value}\""))}) in {watch.ElapsedMilliseconds} ms");
+        MapLog.Error.WriteLine($"player limiters: {result.Count} building schemes ({string.Join(", ", result.Select(x => $"{x.Key} \"{x.Value}\""))}) in {watch.ElapsedMilliseconds} ms");
         return result;
     }
     // Every building scheme: unit name -> (name field, unit text).
@@ -83,7 +83,7 @@ sealed class PlayerLimiters
             foreach (Match unit in Regex.Matches(text, @"building_scheme\s*:\s*bld_scheme\.([\w.]+)\s*\{(.*?)\n\s*\}", RegexOptions.Singleline))
                 result[unit.Groups[1].Value] = (Regex.Match(unit.Groups[2].Value, @"\bname\s*:\s*""([^""]*)""") is {Success: true} m ? m.Groups[1].Value : unit.Groups[1].Value, unit.Groups[2].Value);
         }
-        catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
+        catch (Exception ex) {MapLog.Error.WriteLine($"{file}: {ex.Message}");}
         return result;
     }
 

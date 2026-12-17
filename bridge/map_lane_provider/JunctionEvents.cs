@@ -51,7 +51,7 @@ sealed class JunctionEvent
             blinkers = Blinkers.Select(b => new {s = R(b.S), s_end = R(b.SEnd), side = b.Side}), stop_line_s = StopLineS is double l ? R(l) : (double?)null};
         if (!StopSign && !GiveWaySign) return basic;
         // The optional flags after the contract's fields (only when true).
-        var o = JsonSerializer.SerializeToElement(basic).EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value);
+        var o = basic.GetType().GetProperties().ToDictionary(p => p.Name, p => p.GetValue(basic));
         if (StopSign) o["stop_sign"] = true;
         if (GiveWaySign) o["give_way_sign"] = true;
         return o;

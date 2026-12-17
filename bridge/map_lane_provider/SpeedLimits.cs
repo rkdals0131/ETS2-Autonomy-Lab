@@ -129,7 +129,7 @@ sealed class SpeedRules
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var tables = world.SpeedTables();
         (rules, signs, laneClasses, countries, truckLimits, carLimits) = (tables.Rules, tables.Signs, tables.LaneClasses, tables.Countries, tables.TruckLimits, tables.CarLimits);
-        Console.Error.WriteLine($"speed rules: {rules.Count} traffic rules, {signs.Count} sign models with a rule, {laneClasses.Count} lane types, {countries.Count} countries ({truckLimits.Count(t => t.Value.Count > 0)} with truck limits) in {watch.ElapsedMilliseconds} ms");
+        MapLog.Error.WriteLine($"speed rules: {rules.Count} traffic rules, {signs.Count} sign models with a rule, {laneClasses.Count} lane types, {countries.Count} countries ({truckLimits.Count(t => t.Value.Count > 0)} with truck limits) in {watch.ElapsedMilliseconds} ms");
     }
     static string Strip(string s, string prefix) => s.StartsWith(prefix) ? s[prefix.Length..] : s;
     static string? First(Unit u, string key) => u.Values.TryGetValue(key, out var l) && l.Count > 0 ? l[0] : null;
@@ -137,7 +137,7 @@ sealed class SpeedRules
     static IEnumerable<Unit> Units(World world, string file)
     {
         string text;
-        try {text = world.DefText(file);} catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");yield break;}
+        try {text = world.DefText(file);} catch (Exception ex) {MapLog.Error.WriteLine($"{file}: {ex.Message}");yield break;}
         foreach (Match m in Regex.Matches(text, @"(\w+)\s*:\s*([\w.]+)\s*\{(.*?)\n\s*\}", RegexOptions.Singleline))
         {
             var values = new Dictionary<string, List<string>>();
@@ -362,7 +362,7 @@ static class SpeedNotes
         foreach (var sign in world.SpeedIndex.Signs(samples).DistinctBy(s => s.Uid))
         {
             var at = world.Attach(sign);
-            if (Debug && Vector2.Distance(Lane.Flat(sign.Position), Lane.Flat(sink[a])) < 300) Console.Error.WriteLine($"speed sign {sign.Uid:x} {sign.Effect.Token}: on {(at is {} x ? $"{x.Item:x}/{string.Join(',', x.Curves)} {x.Distance:F1} m" : "no lane")}, piece {item:x}/{lane}");
+            if (Debug && Vector2.Distance(Lane.Flat(sign.Position), Lane.Flat(sink[a])) < 300) MapLog.Error.WriteLine($"speed sign {sign.Uid:x} {sign.Effect.Token}: on {(at is {} x ? $"{x.Item:x}/{string.Join(',', x.Curves)} {x.Distance:F1} m" : "no lane")}, piece {item:x}/{lane}");
             if (at is {} on && on.Item == item && on.Curves.Contains(lane) && Project(sink, a, b, Lane.Flat(sign.Position), clampStart, clampEnd) is {} p) result.Add((sign, p));
         }
         // Signs at one place (a limit and an end of expressway on one pole): the resets and class changes before the limits.
@@ -591,7 +591,7 @@ static class SpeedHistory
                 notes.AddRange(rules);
             }
             foreach (var (_, _, note) in notes.OrderBy(n => n.Item1).ThenBy(n => n.Item2)) state.Apply(note);
-            if (Debug) Console.Error.WriteLine($"speed history: {(piece.Road is Road rr ? $"road {rr.Uid:x} lane {piece.Lane}" : $"prefab {piece.View!.Prefab.Uid:x} curves [{string.Join(',', piece.Curves!)}]")}: "
+            if (Debug) MapLog.Error.WriteLine($"speed history: {(piece.Road is Road rr ? $"road {rr.Uid:x} lane {piece.Lane}" : $"prefab {piece.View!.Prefab.Uid:x} curves [{string.Join(',', piece.Curves!)}]")}: "
                 + $"{string.Join(' ', notes.Where(n => n.Item3.Kind != "road").Select(n => $"{n.Item3.Kind}:{n.Item3.Token}:{n.Item3.Uid:x}"))} -> {state.Describe(world.SpeedRules)}");
         }
         return (state, inside, pieces.Count, length);

@@ -169,24 +169,72 @@ try
 
     int Follow(World world, (Vector3 position, Vector3 forward) first, string output, double distance, double sceneRadius, double extendBelow)
     {
+        var state = new FollowState(world, output, distance, sceneRadius, extendBelow, keepBehind);
+        // The game's GPS route (<out>.route.json), read from the running game; not in replay. Every
+        // revision written also goes to <out>.route-history.jsonl (one line each, started anew here).
+        using var gameRoute = options.ContainsKey("--game-route") && snapshotSource != "-" ? new GameRoute(FollowState.SidePath(output, "route"), Path.ChangeExtension(FollowState.SidePath(output, "route-history"), ".jsonl")) : null;
+        for (var placement = first; ; )
+        {
+            long started = Stopwatch.GetTimestamp();
+            state.Step(placement, poseTimeS, started, gameRoute, snapshotSource == "-");
+            if (snapshotSource != "-") Thread.Sleep(TimeSpan.FromSeconds(Math.Max(0, period - Stopwatch.GetElapsedTime(started).TotalSeconds)));
+            while (true)
+            {
+                try {var next = Placement(); if (next is null) return 0; placement = next.Value; break;}
+                catch (Exception ex) when (snapshotSource != "-")
+                {
+                    // The game may be paused, loading or closed: keep the last file and retry.
+                    state.ReportError(ex);
+                    Thread.Sleep(TimeSpan.FromSeconds(period));
+                }
+            }
+        }
+    }
+}
+catch (Exception ex) {Console.Error.WriteLine(ex.Message);return 1;}
+
+
+static JsonDocument ReadSnapshot()
+{
+    using var pipe = new NamedPipeClientStream(".", "ot", PipeDirection.InOut, PipeOptions.Asynchronous);
+    pipe.Connect(3000);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    var request = Encoding.UTF8.GetBytes("{\"cmd\":\"snapshot\"}\n");
+    pipe.WriteAsync(request, timeout.Token).AsTask().GetAwaiter().GetResult();
+    using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, leaveOpen: true);
+    using var reply = JsonDocument.Parse(reader.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult() ?? throw new IOException("Core closed the pipe"));
+    if (!reply.RootElement.GetProperty("ok").GetBoolean()) throw new IOException(reply.RootElement.GetProperty("error").GetString());
+    return JsonDocument.Parse(reply.RootElement.GetProperty("result").GetRawText());
+}
+
+
+// 파일·표준 입력과 도시 DLL이 같은 차로 추적 상태를 한 주기씩 갱신한다.
+// DLL에서는 변경된 지도 자료를 콜백으로 직접 전달한다.
+sealed class FollowState(World world, string output, double distance, double sceneRadius, double extendBelow, double keepBehind,
+                         Action<string, object?>? publish = null)
+{
+    public static string SidePath(string output, string side) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!, Path.GetFileNameWithoutExtension(output) + "." + side + Path.GetExtension(output));
     // inFile: the lane the main file holds (null: none of this run, or the no-lane file).
     RollingLane? rolling = null, inFile = null;
     int revision = 0, pathId = 0;
     bool unwritten = false;
     string? lastError = null;
-    var loss = new LaneLoss();
+    readonly LaneLoss loss = new LaneLoss();
     (int path, ulong prefab) held = default;
     // Follow mode also keeps the same-direction lane on each side (<out>.left.json,
     // <out>.right.json; no file without one) for the driver's lane change by turn signal
     // and for re-acquiring the lane the driver changed to before this lane resets.
-    var sides = new[] {new Neighbour(-1, SidePath(output, "left")), new Neighbour(1, SidePath(output, "right"))};
-    var scene = sceneRadius > 0 ? new Scene(SidePath(output, "scene"), sceneRadius) : null;
-    // The game's GPS route (<out>.route.json), read from the running game; not in replay. Every
-    // revision written also goes to <out>.route-history.jsonl (one line each, started anew here).
-    using var gameRoute = options.ContainsKey("--game-route") && snapshotSource != "-" ? new GameRoute(SidePath(output, "route"), Path.ChangeExtension(SidePath(output, "route-history"), ".jsonl")) : null;
-    for (var placement = first; ; )
+    readonly Neighbour[] sides = new[] {new Neighbour(-1, publish is null ? SidePath(output, "left") : "-1", publish), new Neighbour(1, publish is null ? SidePath(output, "right") : "1", publish)};
+    readonly Scene? scene = sceneRadius > 0 ? new Scene(publish is null ? SidePath(output, "scene") : "2", sceneRadius, publish) : null;
+
+    public void ReportError(Exception ex)
     {
-        long started = Stopwatch.GetTimestamp();
+        if (ex.Message != lastError) Console.WriteLine(JsonSerializer.Serialize(new {revision, path_id = pathId, updated = false, error = ex.Message}));
+        lastError = ex.Message;
+    }
+
+    public void Step((Vector3 position, Vector3 forward) placement, double? poseTimeS, long started, GameRoute? gameRoute, bool report)
+    {
         bool updated = false, reset = false;
         string? error = null;
         (double s, double distance) projection = (0, 0);
@@ -205,7 +253,7 @@ try
             if (rolling is not null && projection.distance > rolling.Width * .75 && rolling.Holds(projection) && rolling.TurnAt(projection.s) is {} turn && held != (rolling.PathId, turn.Prefab))
             {
                 held = (rolling.PathId, turn.Prefab);
-                Console.Error.WriteLine($"path {rolling.PathId}: kept with the truck {projection.distance:F2} m off it in prefab {turn.Prefab:x}, where it turns {turn.Turn:F0} deg (up to {rolling.Width * .75 + Lane.WideTurn:F2} m)");
+                MapLog.Error.WriteLine($"path {rolling.PathId}: kept with the truck {projection.distance:F2} m off it in prefab {turn.Prefab:x}, where it turns {turn.Turn:F0} deg (up to {rolling.Width * .75 + Lane.WideTurn:F2} m)");
             }
             // Off the published lane (lane change, other road, end passed): start a new path here.
             if (rolling is null || !rolling.Holds(projection))
@@ -221,7 +269,7 @@ try
                 // lane started at the truck is that lane and goes the same way.
                 if (RollingLane.SideTaken(sides.Select(s => s.Lane), next, x, y) is {} taken)
                 {
-                    Console.Error.WriteLine($"path {taken.PathId}: the side lane the truck is on ({taken.Project(x, y).distance:F2} m) goes on as the main lane");
+                    MapLog.Error.WriteLine($"path {taken.PathId}: the side lane the truck is on ({taken.Project(x, y).distance:F2} m) goes on as the main lane");
                     foreach (var side in sides) side.Release(taken);
                     rolling = taken;
                 }
@@ -244,7 +292,7 @@ try
             }
             if (updated) {++revision;unwritten = true;}
             if (unwritten)
-                try {rolling.Write(output, revision);unwritten = false;inFile = rolling;}
+                try {rolling.Write(output, revision, publish: publish);unwritten = false;inFile = rolling;}
                 catch (InvalidOperationException) {unwritten = false;throw;}
             double clockS = poseTimeS ?? Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
             foreach (var side in sides) side.Update(world, rolling, projection.s, placement.position.Y, x, y, updated, reset, distance, keepBehind, clockS, ref pathId);
@@ -267,10 +315,10 @@ try
                 if (loss.Next(inFile is not null, none?.Reason ?? "error", none?.Distance, ex.Message, placement.position.X, -placement.position.Z, DateTime.UtcNow) is {} write)
                     try
                     {
-                        if (write.Keep) inFile!.Write(output, ++revision, write.Info);
-                        else {RollingLane.WriteNone(output, ++revision, write.Info);inFile = null;}
+                        if (write.Keep) inFile!.Write(output, ++revision, write.Info, publish);
+                        else {RollingLane.WriteNone(output, ++revision, write.Info, publish);inFile = null;}
                     }
-                    catch (Exception io) when (io is IOException or UnauthorizedAccessException or InvalidOperationException) {Console.Error.WriteLine($"no lane file: {io.Message}");loss.Retry();}
+                    catch (Exception io) when (io is IOException or UnauthorizedAccessException or InvalidOperationException) {MapLog.Error.WriteLine($"no lane file: {io.Message}");loss.Retry();}
                 if (!loss.Keeping) foreach (var side in sides) side.Clear();
             }
         }
@@ -280,50 +328,20 @@ try
         (bool written, double ms, int items)? sceneUpdate = null;
         if (scene is not null)
             try {sceneUpdate = scene.Update(world, placement.position);scene.LastError = null;}
-            catch (Exception ex) {if (ex.Message != scene.LastError) Console.Error.WriteLine($"scene: {ex.Message}");scene.LastError = ex.Message;}
+            catch (Exception ex) {if (ex.Message != scene.LastError) MapLog.Error.WriteLine($"scene: {ex.Message}");scene.LastError = ex.Message;}
         (bool written, int items)? routeUpdate = null;
         if (gameRoute is not null)
             try {routeUpdate = gameRoute.Update();gameRoute.LastError = null;}
-            catch (Exception ex) {if (ex.Message != gameRoute.LastError) Console.Error.WriteLine($"game route: {ex.Message}");gameRoute.LastError = ex.Message;}
+            catch (Exception ex) {if (ex.Message != gameRoute.LastError) MapLog.Error.WriteLine($"game route: {ex.Message}");gameRoute.LastError = ex.Message;}
         // Replay mode reports every cycle so the driver can step in lockstep.
-        if (updated || routeUpdate?.written == true || snapshotSource == "-" || (error is not null && error != lastError))
+        if (publish is null && (updated || routeUpdate?.written == true || report || (error is not null && error != lastError)))
             Console.WriteLine(RouteGuide.Status(world, rolling, JsonSerializer.Serialize(new {revision, path_id = rolling?.PathId, updated, reset, start_s = rolling?.StartS, end_s = rolling?.EndS, truck_s = rolling is null ? (double?)null : projection.s,
                 ahead_m = rolling is null ? (double?)null : rolling.EndS - projection.s, offset_m = rolling is null ? (double?)null : projection.distance, point_count = rolling?.Points.Count,
                 end_reason = rolling?.EndReason, prefabs = rolling?.Walker.PrefabCount, left_path_id = sides[0].Lane?.PathId, right_path_id = sides[1].Lane?.PathId, sectors = world.Sectors, elapsed_ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 scene_written = sceneUpdate?.written, scene_ms = sceneUpdate?.ms, scene_items = sceneUpdate?.items, route_written = routeUpdate?.written, route_nodes = routeUpdate?.items, error, lost_since = loss.Since})));
         lastError = error;
-        if (snapshotSource != "-") Thread.Sleep(TimeSpan.FromSeconds(Math.Max(0, period - Stopwatch.GetElapsedTime(started).TotalSeconds)));
-        while (true)
-        {
-            try {var next = Placement(); if (next is null) return 0; placement = next.Value; break;}
-            catch (Exception ex) when (snapshotSource != "-")
-            {
-                // The game may be paused, loading or closed: keep the last file and retry.
-                if (ex.Message != lastError) Console.WriteLine(JsonSerializer.Serialize(new {revision, path_id = pathId, updated = false, error = ex.Message}));
-                lastError = ex.Message;
-                Thread.Sleep(TimeSpan.FromSeconds(period));
-            }
-        }
-    }
     }
 }
-catch (Exception ex) {Console.Error.WriteLine(ex.Message);return 1;}
-
-
-static JsonDocument ReadSnapshot()
-{
-    using var pipe = new NamedPipeClientStream(".", "ot", PipeDirection.InOut, PipeOptions.Asynchronous);
-    pipe.Connect(3000);
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-    var request = Encoding.UTF8.GetBytes("{\"cmd\":\"snapshot\"}\n");
-    pipe.WriteAsync(request, timeout.Token).AsTask().GetAwaiter().GetResult();
-    using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, leaveOpen: true);
-    using var reply = JsonDocument.Parse(reader.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult() ?? throw new IOException("Core closed the pipe"));
-    if (!reply.RootElement.GetProperty("ok").GetBoolean()) throw new IOException(reply.RootElement.GetProperty("error").GetString());
-    return JsonDocument.Parse(reply.RootElement.GetProperty("result").GetRawText());
-}
-
-static string SidePath(string output, string side) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!, Path.GetFileNameWithoutExtension(output) + "." + side + Path.GetExtension(output));
 
 // Lateral lane centres of a road look in the road frame (x right of the road direction).
 // Forward: traffic runs in the road direction. Drivable: not a tram/rail lane.
@@ -476,7 +494,7 @@ sealed class World : IDisposable
             var file = dlcFiles[i];
             stamps.Add(Stamp(file));
             var (opened, error) = dlcOpens[i].GetAwaiter().GetResult();
-            if (opened is not {} reader) {Console.Error.WriteLine($"{Path.GetFileName(file)}: {error}");continue;}
+            if (opened is not {} reader) {MapLog.Error.WriteLine($"{Path.GetFileName(file)}: {error}");continue;}
             bool map = reader.DirectoryExists("/map/europe"), def = reader.DirectoryExists("/def/world");
             if (!map && !def && !reader.DirectoryExists("/prefab2") && !reader.DirectoryExists("/prefab") && !reader.DirectoryExists("/road_template")) {reader.Dispose();continue;}
             archives.Add(reader);assets.Add(reader);
@@ -500,7 +518,7 @@ sealed class World : IDisposable
         fs = new AssetLoader(assets.ToArray());
         mapFs = new AssetLoader(maps.ToArray());
         foreach (var (name, look) in DefCache.Load("road-look-cache.bin", cacheKey, ParseLooks, LookDef.Write, LookDef.Read)) looks[name] = look;
-        Console.Error.WriteLine($"archives: {dlcs} dlc ({maps.Count - 1} with map sectors), {looks.Count} road look units in {watch.ElapsedMilliseconds} ms");
+        MapLog.Error.WriteLine($"archives: {dlcs} dlc ({maps.Count - 1} with map sectors), {looks.Count} road look units in {watch.ElapsedMilliseconds} ms");
     }
     List<(string Name, LookDef Look)> ParseLooks()
     {
@@ -522,7 +540,7 @@ sealed class World : IDisposable
     Dictionary<string, string> UnitTable(Dictionary<string, string> table, string attribute, string cacheName, string what)
     {
         if (table.Count > 0) return table;
-        string cache = Path.Combine(AppContext.BaseDirectory, cacheName);
+        string cache = Path.Combine((Path.GetDirectoryName(typeof(DefCache).Assembly.Location) ?? AppContext.BaseDirectory), cacheName);
         try
         {
             var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cache));
@@ -533,10 +551,10 @@ sealed class World : IDisposable
         foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("prefab") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
         foreach (var unit in SiiFile.Open(file, fs).Units)
             if (unit.Attributes.TryGetValue(attribute, out var desc)) table[unit.Name] = ((string)desc.ToString()).Trim('"');
-        Console.Error.WriteLine($"{what}: {table.Count} in {watch.ElapsedMilliseconds} ms");
+        MapLog.Error.WriteLine($"{what}: {table.Count} in {watch.ElapsedMilliseconds} ms");
         // Atomic replace: another provider process may read the cache at the same time.
         try {var staging = cache + "." + Environment.ProcessId + ".tmp";File.WriteAllText(staging, JsonSerializer.Serialize(new Dictionary<string, string>(table) {[""] = defKey}));File.Move(staging, cache, true);}
-        catch (Exception ex) {Console.Error.WriteLine($"{what} cache not written: {ex.Message}");}
+        catch (Exception ex) {MapLog.Error.WriteLine($"{what} cache not written: {ex.Message}");}
         return table;
     }
     // The locator comp_off of the prefab's model (.pmg; its first one in part order), in model space, which is the
@@ -552,7 +570,7 @@ sealed class World : IDisposable
             if (ModelPaths().TryGetValue(key, out var pmd))
                 found = YardExport.CompOff(TruckLib.Models.Model.Open(pmd, fs).Parts.SelectMany(p => p.Locators).Select(l => (l.Name.ToString(), l.Position)));
         }
-        catch (Exception ex) {Console.Error.WriteLine($"{key} model: {ex.Message}");}
+        catch (Exception ex) {MapLog.Error.WriteLine($"{key} model: {ex.Message}");}
         return compOff[key] = found;
     }
     public void Dispose()
@@ -627,13 +645,13 @@ sealed class World : IDisposable
     {
         if (pending is not {IsCompleted: true}) return false;
         var task = pending;pending = null;
-        if (!task.IsCompletedSuccessfully) {Console.Error.WriteLine($"map: background open failed: {task.Exception?.GetBaseException().Message}");return false;}
+        if (!task.IsCompletedSuccessfully) {MapLog.Error.WriteLine($"map: background open failed: {task.Exception?.GetBaseException().Message}");return false;}
         var (map, idx, walls, readers, ms) = task.Result;
         if (opens != pendingOpens) {foreach (var r in readers) r.Dispose();return false;}
         foreach (var r in currentReaders) r.Dispose();
         Map = map;index = idx;limiters = walls;currentReaders = readers;++opens;
         loaded.Clear();loaded.UnionWith(pendingSectors!);
-        Console.Error.WriteLine($"map: {loaded.Count} sectors opened in the background in {ms} ms" + (walls is null ? "" : $" ({walls.Count} limiter walls, {walls.Ms} ms)"));
+        MapLog.Error.WriteLine($"map: {loaded.Count} sectors opened in the background in {ms} ms" + (walls is null ? "" : $" ({walls.Count} limiter walls, {walls.Ms} ms)"));
         return true;
     }
     // Loads the sectors within margin of the positions. Returns true when the map was
@@ -649,7 +667,7 @@ sealed class World : IDisposable
             if (Swap() && want.IsSubsetOf(loaded)) return true;
         }
         // Logged: a synchronous reopen in a follow cycle is what the background loading avoids.
-        Console.Error.WriteLine($"map: synchronous open for {string.Join(' ', positions.Select(p => $"({p.X:F0},{p.Z:F0})"))} margin {margin:F0}"
+        MapLog.Error.WriteLine($"map: synchronous open for {string.Join(' ', positions.Select(p => $"({p.X:F0},{p.Z:F0})"))} margin {margin:F0}"
             + (pending is null ? ", nothing loading" : $", loading {pendingSectors!.Count} sectors without {string.Join(' ', want.Except(pendingSectors).Select(c => $"{c.X},{c.Z}"))}"));
         // Keep loaded neighbours of the new area so a rolling path does not reload them; drop the rest.
         var keep = loaded.Where(s => want.Any(w => Math.Abs(w.X - s.X) <= 1 && Math.Abs(w.Z - s.Z) <= 1)).ToList();
@@ -671,7 +689,7 @@ sealed class World : IDisposable
         index = ItemIndex.Build(Map);++opens;
         foreach (var r in currentReaders) r.Dispose();
         currentReaders = new();
-        Console.Error.WriteLine($"map: {loaded.Count} sectors [{(loaded.Count > 30 ? "..." : string.Join(' ', loaded.Select(s => $"{s.X},{s.Z}")))}] in {watch.ElapsedMilliseconds} ms");
+        MapLog.Error.WriteLine($"map: {loaded.Count} sectors [{(loaded.Count > 30 ? "..." : string.Join(' ', loaded.Select(s => $"{s.X},{s.Z}")))}] in {watch.ElapsedMilliseconds} ms");
     }
     // Ways the game draws no road for (Sites.cs): road looks with invisible: true (GPS lines across terminals,
     // yards and plazas; "invis road 1" blke40 ...) and the prefabs of that network, whose descriptors lie in an /invis/
@@ -703,13 +721,13 @@ sealed class World : IDisposable
             var g = Build("road." + road.RoadType);
             // Left-hand traffic keeps the lane positions and swaps their directions.
             if (road.LeftHandTraffic) g = g with {Forward = g.Forward.Select(f => !f).ToArray()};
-            Console.Error.WriteLine($"{key}: {g.Describe()}");
+            MapLog.Error.WriteLine($"{key}: {g.Describe()}");
             return geometries[key] = g;
         }
         catch (Exception ex)
         {
             unsupported[key] = ex is InvalidOperationException ? ex.Message : $"No lane geometry for {key}: {ex.Message}";
-            Console.Error.WriteLine(unsupported[key]);
+            MapLog.Error.WriteLine(unsupported[key]);
             throw new InvalidOperationException(unsupported[key]);
         }
     }
@@ -783,8 +801,8 @@ sealed class World : IDisposable
                     profileSlots[unit.Groups[1].Value] = slots.ToArray();
                 }
             }
-            catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
-            Console.Error.WriteLine($"semaphore profiles: {lightProfiles.Count}, {lightProfiles.Count(x => x.Value)} with traffic lights, in {watch.ElapsedMilliseconds} ms");
+            catch (Exception ex) {MapLog.Error.WriteLine($"{file}: {ex.Message}");}
+            MapLog.Error.WriteLine($"semaphore profiles: {lightProfiles.Count}, {lightProfiles.Count(x => x.Value)} with traffic lights, in {watch.ElapsedMilliseconds} ms");
         }
         return lightProfiles.TryGetValue(profile, out var light) ? light : null;
     }
@@ -861,7 +879,7 @@ sealed class World : IDisposable
             if (limiters is {} l && ReferenceEquals(l.Map, Map)) return l;
             // A synchronous open (start, a Require in the cycle): built here; a background open brings its own (Swap).
             limiters = new PlayerLimiters(Map, limiterSchemes ??= PlayerLimiters.Schemes(this));
-            Console.Error.WriteLine($"player limiters: {limiters.Count} walls in the {Sectors} sectors, {limiters.Ms} ms");
+            MapLog.Error.WriteLine($"player limiters: {limiters.Count} walls in the {Sectors} sectors, {limiters.Ms} ms");
             return limiters;
         }
     }
@@ -953,8 +971,8 @@ sealed class World : IDisposable
                     signModels[unit.Groups[1].Value] = $"{Field("model_desc")} {Field("sign_name")}".Trim();
                 }
             }
-            catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
-            Console.Error.WriteLine($"sign models: {signModels.Count} from {files.Count} files ({string.Join(' ', files.Take(8))})");
+            catch (Exception ex) {MapLog.Error.WriteLine($"{file}: {ex.Message}");}
+            MapLog.Error.WriteLine($"sign models: {signModels.Count} from {files.Count} files ({string.Join(' ', files.Take(8))})");
         }
         return signModels.GetValueOrDefault(token);
     }
@@ -965,7 +983,7 @@ sealed class World : IDisposable
         if (descriptors.TryGetValue(key, out var cached)) return cached;
         PrefabDescriptor? descriptor = null;
         try {if (PrefabPaths().TryGetValue(key, out var path)) descriptor = PrefabDescriptor.Open(path, fs);}
-        catch (Exception ex) {Console.Error.WriteLine($"{key}: {ex.Message}");}
+        catch (Exception ex) {MapLog.Error.WriteLine($"{key}: {ex.Message}");}
         return descriptors[key] = descriptor;
     }
     // Height (SCS Y) of the nearest road reference point on the ground plane (--export-lane-graph
@@ -1083,7 +1101,7 @@ sealed class World : IDisposable
     StartPoint Preferred(StartPoint pick, List<StartPoint> curves, Vector3 position, Vector3 forward)
     {
         var chosen = Prefer(pick, curves, c => Fault(c, position, forward), out var why);
-        if (chosen != pick) Console.Error.WriteLine($"locate: prefab {pick.Prefab!.Model} {pick.Prefab.Uid:x} curve {pick.Lane} {pick.Distance:F2} m from the truck {why}; curve {chosen.Lane} {chosen.Distance:F2} m instead");
+        if (chosen != pick) MapLog.Error.WriteLine($"locate: prefab {pick.Prefab!.Model} {pick.Prefab.Uid:x} curve {pick.Lane} {pick.Distance:F2} m from the truck {why}; curve {chosen.Lane} {chosen.Distance:F2} m instead");
         return chosen;
     }
     // pick unless it is at fault; then the nearest other curve without a fault, within half a lane plus WideTurn of
@@ -1106,7 +1124,7 @@ sealed class World : IDisposable
     {
         var walker = new LaneWalker(this, start, position, forward);
         bool goes;
-        try {using (Quiet.Here()) goes = walker.Step(new List<Vector3>(), new List<(int, string, SemaphoreKey?)>());}
+        try {using (MapLog.Mute()) goes = walker.Step(new List<Vector3>(), new List<(int, string, SemaphoreKey?)>());}
         catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {return ($"fails ({ex.Message})", false);}
         if (walker.Blocked) return ("runs into a player wall", false);
         if (walker.Piece is {Kind: 'p', OnRoute: false}) return ("misses the route's exit", true);
@@ -1326,7 +1344,7 @@ sealed class LaneWalker
     bool End(string reason)
     {
         EndReason = reason;
-        Console.Error.WriteLine($"end {reason} at node {nodeUid:x} after {fromUid:x}, SCS ({frontier.X:F1}, {frontier.Y:F1}, {frontier.Z:F1})");
+        MapLog.Error.WriteLine($"end {reason} at node {nodeUid:x} after {fromUid:x}, SCS ({frontier.X:F1}, {frontier.Y:F1}, {frontier.Z:F1})");
         return false;
     }
     // The ferry or site the lane ends at (Sites.cs; the lane file's end_site), null at other ends.
@@ -1336,7 +1354,7 @@ sealed class LaneWalker
     bool EndAt(SiteInfo site, bool routeEnds, string why)
     {
         EndSite = site;
-        Console.Error.WriteLine($"{why}: {site.Describe()}; the lane ends at its entry");
+        MapLog.Error.WriteLine($"{why}: {site.Describe()}; the lane ends at its entry");
         return End(site.Kind is "ferry" or "train" ? "ferry" : routeEnds ? "route_end" : "site_entry");
     }
     // An end decided while emitting a piece (its points kept): the next Step ends with it.
@@ -1365,7 +1383,7 @@ sealed class LaneWalker
             sink.Add(cut);
         }
         pendingEnd = "player_blocked";
-        Console.Error.WriteLine($"{where}: closed to the player by {wall.Scheme} {wall.Uid:x} at ({wall.Point.X:F1}, {wall.Point.Y:F1}); the lane ends there");
+        MapLog.Error.WriteLine($"{where}: closed to the player by {wall.Scheme} {wall.Uid:x} at ({wall.Point.X:F1}, {wall.Point.Y:F1}); the lane ends there");
         return true;
     }
     // The route ends with this item, left by node exit: the lane ends at its point nearest to where
@@ -1384,14 +1402,14 @@ sealed class LaneWalker
         float toGoal = Vector2.Distance(Lane.Flat(sink[best]), goal);
         if (distance > 20 || !started && along < 1)
         {
-            Console.Error.WriteLine($"{where}: the route ends here; its end ({end.X:F1}, {end.Y:F1}) is {distance:F1} m from the lane{(distance > 20 ? "" : " at its start")}: the lane goes on");
+            MapLog.Error.WriteLine($"{where}: the route ends here; its end ({end.X:F1}, {end.Y:F1}) is {distance:F1} m from the lane{(distance > 20 ? "" : " at its start")}: the lane goes on");
             return;
         }
         sink.RemoveRange(best + 1, sink.Count - best - 1);
         pendingEnd = "route_end";
         // The route ends at the entry of a site or ferry (a game route to a company ends at the depot prefab's node).
         if (world.Map.Nodes.TryGetValue(exit, out var at) && Other(at, uid) is Prefab beyond && Sites.Of(world, beyond, exit) is {} site) EndSite = site;
-        Console.Error.WriteLine($"{where}: the route ends; the lane ends {distance:F1} m from the route's end ({end.X:F1}, {end.Y:F1}), {toGoal:F1} m from its goal ({goal.X:F1}, {goal.Y:F1})"
+        MapLog.Error.WriteLine($"{where}: the route ends; the lane ends {distance:F1} m from the route's end ({end.X:F1}, {end.Y:F1}), {toGoal:F1} m from its goal ({goal.X:F1}, {goal.Y:F1})"
             + (EndSite is {} s ? $", at the entry of {s.Describe()}" : ""));
     }
     // The speed notes of sink[from..] (SpeedLimits.cs): traffic areas entered and left, and the piece's own
@@ -1400,7 +1418,7 @@ sealed class LaneWalker
     {
         var notes = new List<(int, double, SpeedNote)>();
         try {SpeedNotes.Areas(world, sink, from, Areas, notes);piece(notes);}
-        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {Console.Error.WriteLine($"speed notes: {ex.Message}");}
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {MapLog.Error.WriteLine($"speed notes: {ex.Message}");}
         foreach (var (index, offset, note) in notes) SpeedMarks.Add((index, offset, note));
         return notes;
     }
@@ -1541,7 +1559,7 @@ sealed class LaneWalker
             pick = Math.Clamp(rank, 0, lanes.Length - 1);
             if (distances[pick] > Lane.RankStepLimit)
             {
-                Console.Error.WriteLine($"{road.RoadType}: lane at rank {pick} {distances[pick]:F2} m from the lane end [{geometry.Describe()}]");
+                MapLog.Error.WriteLine($"{road.RoadType}: lane at rank {pick} {distances[pick]:F2} m from the lane end [{geometry.Describe()}]");
                 return End("lane_ends");
             }
         }
@@ -1550,7 +1568,7 @@ sealed class LaneWalker
         if (turn > Lane.JoinTurnLimit) return End("lane_ends");
         if (!Visit(road.Uid, nextIncreasing ? 1 : 0)) return End("loop");
         var start = Lane.Point(road, t, geometry.Centers[lanes[pick]]);
-        if (distances[pick] > Lane.JoinTolerance) {gap = frontier - start;++Blends;MaxBlend = Math.Max(MaxBlend, distances[pick]);Console.Error.WriteLine($"{roadType}->{road.RoadType}: lane step {distances[pick]:F2} m blended, rank {rank}");}
+        if (distances[pick] > Lane.JoinTolerance) {gap = frontier - start;++Blends;MaxBlend = Math.Max(MaxBlend, distances[pick]);MapLog.Error.WriteLine($"{roadType}->{road.RoadType}: lane step {distances[pick]:F2} m blended, rank {rank}");}
         else MaxJoin = Math.Max(MaxJoin, distances[pick]);
         MaxJoinTurn = Math.Max(MaxJoinTurn, turn);
         // This lane ends here when another lane arriving at the node continues on the same lane
@@ -1566,7 +1584,7 @@ sealed class LaneWalker
                 if (d[other] > Lane.JoinTolerance) {other = Math.Clamp(r, 0, lanes.Length - 1);if (d[other] > Lane.RankStepLimit) continue;}
                 if (other != pick || !Ends(own, d[other], p)) continue;
                 LaneNotes.Add((sink.Count, LaneNote.End(Side(target))));
-                Console.Error.WriteLine($"{roadType}->{road.RoadType}: lane at rank {rank} ends, merges {Side(target)} into rank {pick} ({own:F2} m against {d[other]:F2} m)");
+                MapLog.Error.WriteLine($"{roadType}->{road.RoadType}: lane at rank {rank} ends, merges {Side(target)} into rank {pick} ({own:F2} m against {d[other]:F2} m)");
                 break;
             }
         }
@@ -1601,7 +1619,7 @@ sealed class LaneWalker
         if (view is null)
         {
             var desc = world.Descriptor(prefab);
-            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: {(desc is null ? "no descriptor" : $"descriptor with {desc.Nodes.Count} nodes / {desc.NavCurves.Count} curves for {prefab.Nodes.Count} map nodes")}");
+            MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: {(desc is null ? "no descriptor" : $"descriptor with {desc.Nodes.Count} nodes / {desc.NavCurves.Count} curves for {prefab.Nodes.Count} map nodes")}");
             // A piece without navigation curves (crossing, bridge, decoration or minor
             // junction inserted into a road) is crossed at the same lateral offset.
             return node is not null ? PassThrough(prefab, node, sink) : End("prefab_unsupported");
@@ -1650,7 +1668,7 @@ sealed class LaneWalker
             joinTurn = Lane.Turn(heading, view.Direction(start, 0));
             if (join > Lane.MergeLimit || joinTurn > Lane.JoinTurnLimit)
             {
-                Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: entry curve {start} {join:F2} m, {joinTurn:F1} deg from the lane end ({inputs.Length} entry curves)");
+                MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: entry curve {start} {join:F2} m, {joinTurn:F1} deg from the lane end ({inputs.Length} entry curves)");
                 return End("prefab_lane_mismatch");
             }
         }
@@ -1675,7 +1693,7 @@ sealed class LaneWalker
         int entryRank = node is null ? 0 : Rank(Left(Lane.Flat(view.Point(start, 0)), entryPoint, heading), entryOffsets);
         var options = exits.SelectMany(e => paths.Where(p => p.start == start && p.exit == e.k)
             .Select(p => (exit: e, path: p, shift: node is null ? 0 : Math.Abs(Rank(e.offsets[p.curves[^1]], e.offsets.Values) - entryRank)))).ToList();
-        if (options.Count == 0) {Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: curve {start} reaches no exit [{Describe()}]");return End("prefab_no_exit");}
+        if (options.Count == 0) {MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: curve {start} reaches no exit [{Describe()}]");return End("prefab_no_exit");}
         // Paths the game closes to the player (PlayerLimiters.cs): a limiter building across the
         // path or across the lane it leads into within 15 m past the exit node (walls stand at the
         // prefab's node). The rules below choose among the open paths; when every path is closed they
@@ -1691,7 +1709,7 @@ sealed class LaneWalker
         }
         foreach (var g in options.GroupBy(o => o.exit.k))
             if (g.All(o => Closed(o.path.curves, o.exit.k) is not null) && Closed(g.First().path.curves, g.Key) is {} wall)
-                Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: exit {g.Key} closed to the player by {wall.Scheme} {wall.Uid:x} at ({wall.Point.X:F1}, {wall.Point.Y:F1})");
+                MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: exit {g.Key} closed to the player by {wall.Scheme} {wall.Uid:x} at ({wall.Point.X:F1}, {wall.Point.Y:F1})");
         var open = options.Where(o => Closed(o.path.curves, o.exit.k) is null).ToList();
         // Of those, the paths without a curve traffic rule that bars trucks (toll_small, no_trucks,
         // escort_only, buses_only, rail_tram: the toll booths' rule): the road is open
@@ -1700,7 +1718,7 @@ sealed class LaneWalker
         var legal = open.Where(o => !Barred(o.path.curves)).ToList();
         foreach (var g in open.GroupBy(o => o.exit.k))
             if (legal.Count > 0 && g.All(o => Barred(o.path.curves)))
-                Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: exit {g.Key} barred to trucks by the rule {string.Join(',', g.First().path.curves.Select(c => d.NavCurves[c].TrafficRule.ToString()).Where(TruckBarred).Distinct())}");
+                MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: exit {g.Key} barred to trucks by the rule {string.Join(',', g.First().path.curves.Select(c => d.NavCurves[c].TrafficRule.ToString()).Where(TruckBarred).Distinct())}");
         var usable = legal.Count > 0 ? legal : open.Count > 0 ? open : options;
         int through = exits.FindIndex(e => e.turn <= 30);
         bool Main((int k, int lanes, bool sameLook, double turn, Dictionary<int, double> offsets, IMapObject? item) e) =>
@@ -1751,11 +1769,11 @@ sealed class LaneWalker
                 var exitEntry = RouteExitEntry(fallback);
                 onRoute = fallback.Select(p => (exit: exitEntry, path: p, shift: node is null ? 0 : Math.Abs(Rank(exitEntry.offsets[p.curves[^1]], exitEntry.offsets.Values) - entryRank)))
                     .OrderBy(x => x.path.curves.Count(c => !view.Valid(c))).ThenBy(x => x.shift).ThenBy(x => x.path.length).ToList();
-                Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route exit {routeExit} only {(routeExit == kIn ? "back through the entry node" : "along small-vehicle curves")}: curves [{string.Join(',', onRoute[0].path.curves)}]");
+                MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route exit {routeExit} only {(routeExit == kIn ? "back through the entry node" : "along small-vehicle curves")}: curves [{string.Join(',', onRoute[0].path.curves)}]");
             }
             // Open paths first (a closed one only when the route leaves no other; the lane then ends at the wall).
             if (onRoute.Any(x => Closed(x.path.curves, routeExit) is null)) onRoute = onRoute.Where(x => Closed(x.path.curves, routeExit) is null).ToList();
-            else if (onRoute.Count > 0) Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: the route's exit {routeExit} is closed to the player");
+            else if (onRoute.Count > 0) MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: the route's exit {routeExit} is closed to the player");
             if (onRoute.Any(x => !Barred(x.path.curves))) onRoute = onRoute.Where(x => !Barred(x.path.curves)).ToList();
             // Every entry lane's paths to the route's exit; an entry lane no ordinary path takes there, its fallback.
             var routePaths = paths.Where(p => p.exit == routeExit).Concat(fallback).ToList();
@@ -1816,7 +1834,7 @@ sealed class LaneWalker
                     best = onRoute[i];rule = "route_ahead";
                 }
                 else if (mine < farthest && node is not null && NeighbourReaches(onRoute[0].path.curves, farthest))
-                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: lane rank {entryRank} misses the route's exit at {Blocker(mine)}, the lane beside it past the route's exit {routeExit} gets as far as lanes [{string.Join(',', lanesAhead)}]{PathWords}");
+                    MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: lane rank {entryRank} misses the route's exit at {Blocker(mine)}, the lane beside it past the route's exit {routeExit} gets as far as lanes [{string.Join(',', lanesAhead)}]{PathWords}");
                 else if (mine < farthest && node is not null)
                 {
                     early = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead, entryRank);
@@ -1829,7 +1847,7 @@ sealed class LaneWalker
                 // lanes_ok was empty ("no lane gets there"): the entry lanes of the node its curve
                 // comes from that reach the route's exit, and the one it came from, as if it had come in there.
                 note = new("route_lane_mismatch", prefab.Uid, routeNode, inside.ok, inside.lane);
-                Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: path inside the prefab misses the route's exit {routeExit}: entry lanes [{string.Join(',', inside.ok)}] reach it, lane {inside.lane}");
+                MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: path inside the prefab misses the route's exit {routeExit}: entry lanes [{string.Join(',', inside.ok)}] reach it, lane {inside.lane}");
             }
             else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead.Length > 0 ? lanesAhead : lanesOk, entryRank)
                 {Leave = node is null ? null : Parting(best.path.curves, directPaths.Select(p => p.curves).ToList())};
@@ -1847,7 +1865,7 @@ sealed class LaneWalker
                     var exitEntry = RouteExitEntry(routePaths.Where(p => p.exit == routeExit).ToList());
                     best = (exitEntry, into, Math.Abs(Rank(exitEntry.offsets[into.curves[^1]], exitEntry.offsets.Values) - entryRank));
                     string side = Left(Lane.Flat(view.Point(into.start, 0)), entryPoint, entryHeading) > 0 ? "left" : "right";
-                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: every path of lane rank {entryRank} is closed to the player: it merges {side} into entry curve {into.start} {merges[0].gap:F2} m away, curves [{string.Join(',', into.curves)}] to the route's exit {routeExit}");
+                    MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: every path of lane rank {entryRank} is closed to the player: it merges {side} into entry curve {into.start} {merges[0].gap:F2} m away, curves [{string.Join(',', into.curves)}] to the route's exit {routeExit}");
                     start = into.start;join = merges[0].gap;joinTurn = Lane.Turn(entryHeading, view.Direction(start, 0));
                     mergeAtEntry = side;rule = "route_merge";++RouteTaken;
                 }
@@ -1927,13 +1945,13 @@ sealed class LaneWalker
                 var lanes = usableBooths.SelectMany(b => b.Lanes).Concat(freeLanes).Distinct().Order().ToArray();
                 if (via.Count > 0)
                 {
-                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: curves [{string.Join(',', best.path.curves)}] reach no booth the truck can use, curves [{string.Join(',', via[0].path.curves)}] do");
+                    MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: curves [{string.Join(',', best.path.curves)}] reach no booth the truck can use, curves [{string.Join(',', via[0].path.curves)}] do");
                     best = via[0];
                 }
                 else if (node is not null && note?.Type != "route_lane_mismatch" && early is null)
                 {
                     boothNote = new("route_lane_mismatch", prefab.Uid, prefab.Nodes[view.MapIndex(best.exit.k)].Uid, lanes, entryRank) {Reason = "toll_booth"};
-                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: lane rank {entryRank} reaches no booth the truck can use, lanes [{string.Join(',', lanes)}] reach booths [{string.Join(',', usableBooths.Select(b => b.Semaphore.SemaphoreId))}]{(freeLanes.Count > 0 ? " or pass no barrier" : "")}");
+                    MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: lane rank {entryRank} reaches no booth the truck can use, lanes [{string.Join(',', lanes)}] reach booths [{string.Join(',', usableBooths.Select(b => b.Semaphore.SemaphoreId))}]{(freeLanes.Count > 0 ? " or pass no barrier" : "")}");
                 }
             }
         }
@@ -1945,7 +1963,7 @@ sealed class LaneWalker
         if (note is not null) RouteEvents.Add((from, note));
         if (early is not null) RouteEvents.Add((from, early));
         if (boothNote is not null) RouteEvents.Add((from, boothNote));
-        if (steered is not null) Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: {steered}{PathWords}");
+        if (steered is not null) MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: {steered}{PathWords}");
         var curveFirst = new int[chosen.curves.Count];
         for (int i = 0; i < chosen.curves.Count; ++i)
         {
@@ -1982,13 +2000,13 @@ sealed class LaneWalker
         else if (LaneEndIn(view, node, kIn, start, chosen.curves, chosenExit.k, exitOf, paths, sink, from, entryPoint, entryOffsets, e => Rank(chosenExit.offsets[e], chosenExit.offsets.Values)) is {} end)
         {
             LaneNotes.Add((end.index, LaneNote.End(end.merge)));
-            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: lane at rank {entryRank} ends {end.why}, merges {end.merge}");
+            MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: lane at rank {entryRank} ends {end.why}, merges {end.merge}");
         }
         if (node is not null && join > .1)
         {
             float length = Lane.Blend(sink, from, frontier - sink[from]);
             ++Blends;MaxBlend = Math.Max(MaxBlend, join);
-            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: entry step {join:F2} m blended over {length:F0} m");
+            MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: entry step {join:F2} m blended over {length:F0} m");
         }
         else MaxJoin = Math.Max(MaxJoin, join);
         // Speed notes on the final (blended) points: each path curve's rule where it starts, the signs on the
@@ -1997,10 +2015,10 @@ sealed class LaneWalker
         // The junction and conflict events of this prefab on the final (blended) points.
         JunctionEvent? junction = null;
         try {junction = JunctionEvents.Build(world, view, kIn, start, fromT, chosen.curves, sink, from, curveFirst);Junctions.Add((from, junction));}
-        catch (Exception ex) {Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: junction events failed: {ex.Message}");}
+        catch (Exception ex) {MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: junction events failed: {ex.Message}");}
         (bool, bool) approach = default;
         try {approach = SpeedNotes.Approach(world, view, kIn, start);}
-        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: approach signs: {ex.Message}");}
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: approach signs: {ex.Message}");}
         Controls(sink, from, speedNotes, junction, approach);
         // s_locator: where each new event's semaphore locator (the barrier or light itself)
         // projects onto this prefab's part of the path (before its first point: onto the first
@@ -2031,7 +2049,7 @@ sealed class LaneWalker
             }
             if (double.IsInfinity(near.lateral)) continue;
             events[e] = (index, type, key with {LocatorOffset = near.along - arc[index - from], LocatorLateral = near.lateral});
-            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: {type} semaphore {key.SemaphoreId} locator {near.along - arc[index - from]:F2} m after the event, {near.lateral:F2} m beside the path");
+            MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: {type} semaphore {key.SemaphoreId} locator {near.along - arc[index - from]:F2} m after the event, {near.lateral:F2} m beside the path");
         }
         // A toll plaza (toll barrier event): the booths the approach's lanes reach towards the chosen exit.
         for (int e = 0; e < events.Count; ++e)
@@ -2040,9 +2058,9 @@ sealed class LaneWalker
             if (index < from || key is null || key.Booths is not null || key.Type is not (nameof(SemaphoreType.BarrierAutomatic) or nameof(SemaphoreType.BarrierManualTimed))) continue;
             var booths = Booths(view, kIn, start, entryPoint, entryHeading, entryOffsets, chosenExit.k, chosen.curves, exitOf, sink, from, index);
             events[e] = (index, type, key with {Booths = (entryRank, booths)});
-            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}{(b.Usable ? ":usable" : "")}"))}");
+            MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}{(b.Usable ? ":usable" : "")}"))}");
         }
-        Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg{PathWords}");
+        MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg{PathWords}");
         // Every path closed (or the route's): the lane ends at the wall.
         if (Closed(chosen.curves, chosenExit.k) is not null)
             StopAtWall(sink, from, PlayerLimiters.After(world, prefab, view, chosenExit.k, sink[^1], view.Direction(chosen.curves[^1], 1)), $"prefab {prefab.Model} {prefab.Uid:x} curves [{string.Join(',', chosen.curves)}]");
@@ -2303,7 +2321,7 @@ sealed class LaneWalker
         for (int j = 1; j <= steps; ++j) sink.Add(HermiteSpline.Interpolate(frontier, end, f0 * length, f1 * length, (float)j / steps));
         StopAtWall(sink, first, null, $"prefab {prefab.Model} {prefab.Uid:x} (no curves)");
         Controls(sink, Math.Max(0, first - 1), Speed(sink, first, _ => {}), null);
-        Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: crossed without curves, {length:F1} m at lateral {lateral:F2} m, turn {turn:F1} deg");
+        MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: crossed without curves, {length:F1} m at lateral {lateral:F2} m, turn {turn:F1} deg");
         ++PrefabCount;
         nodeUid = exit.Uid;fromUid = prefab.Uid;
         EndOfRoute(sink, first, prefab.Uid, exit.Uid, $"prefab {prefab.Model} {prefab.Uid:x}");
@@ -2320,7 +2338,7 @@ sealed class LaneWalker
 // drop or a new lane) or when it ended. With no lane on that side it looks again every 2 s
 // or every 10 m of the truck along the followed lane, whichever comes first. clockS: the pose's
 // time (the snapshot's t_s: the simulator's or the recording's clock; the wall clock without one).
-sealed class Neighbour(int side, string file)
+sealed class Neighbour(int side, string file, Action<string, object?>? publish = null)
 {
     public RollingLane? Lane;
     int revision;
@@ -2335,7 +2353,7 @@ sealed class Neighbour(int side, string file)
     }
     public void Clear()
     {
-        if (Lane is not null || File.Exists(file)) {Lane = null;unwritten = true;}
+        if (Lane is not null || (publish is null && File.Exists(file))) {Lane = null;unwritten = true;}
         Flush();
     }
     // The lane went on as the main lane: this side has none until the next start.
@@ -2349,13 +2367,14 @@ sealed class Neighbour(int side, string file)
         if (!unwritten) return;
         try
         {
-            if (Lane is not null) Lane.Write(file, revision);
+            if (Lane is not null) Lane.Write(file, revision, publish: publish);
+            else if (publish is not null) publish(file, null);
             else if (File.Exists(file)) File.Delete(file);
             unwritten = false;failure = null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (ex.Message != failure) Console.Error.WriteLine($"side lane file: {ex.Message}");
+            if (ex.Message != failure) MapLog.Error.WriteLine($"side lane file: {ex.Message}");
             failure = ex.Message;
         }
     }
@@ -2401,7 +2420,7 @@ sealed class Neighbour(int side, string file)
 // radius or the items in range changed (a map reopen, a look or prefab read for the first time).
 // A junction line also names its prefab (uid, hex as the lane file's junction events) and its
 // navigation curve (the descriptor's index, as C1's j:<uid>:<curve> lanes), after the other fields.
-sealed class Scene(string file, double radius)
+sealed class Scene(string file, double radius, Action<string, object?>? publish = null)
 {
     public const float Step = 2;   // m between samples along a line
     const float MergeGap = .75f;   // m: edges of adjacent lanes closer than this are one boundary
@@ -2463,10 +2482,12 @@ sealed class Scene(string file, double radius)
             }
         var signals = near.SelectMany(n => n.shape.Signals).Where(s => In(s.Position))
             .Select(s => new {type = s.Type, position = Xyz(s.Position), height_m = R(s.Height), heading = s.Heading is double h ? R(h) : (double?)null});
-        RollingLane.Replace(file, JsonSerializer.Serialize(new {frame_id = "world", revision = ++revision, center = Xyz(position), radius_m = radius, lines, signals}));
+        var data = new {frame_id = "world", revision = ++revision, center = Xyz(position), radius_m = radius, lines, signals};
+        if (publish is not null) publish(file, data);
+        else RollingLane.Replace(file, JsonSerializer.Serialize(data));
         last = here;signature = sig;
         double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        if (ms > 30) Console.Error.WriteLine($"scene: {ms:F0} ms (index {indexMs:F0} ms of {index.Count} items, {built} new items {shapeMs:F0} ms)");
+        if (ms > 30) MapLog.Error.WriteLine($"scene: {ms:F0} ms (index {indexMs:F0} ms of {index.Count} items, {built} new items {shapeMs:F0} ms)");
         return (true, ms, near.Count);
     }
     void Index(Map map)
@@ -2635,7 +2656,7 @@ sealed class RollingLane
         var choice = world.Locate(position, forward, preferOpen: true);
         if (choice.Distance > choice.Width / 2 + choice.Allowance) throw new NoLaneException("off_lane", $"Current vehicle is outside the nearest mapped lane (distance {choice.Distance:F3}m)", choice.Distance);
         SpeedRules? rules = null;
-        try {rules = world.SpeedRules;} catch (Exception ex) {Console.Error.WriteLine($"speed rules: {ex.Message}");}
+        try {rules = world.SpeedRules;} catch (Exception ex) {MapLog.Error.WriteLine($"speed rules: {ex.Message}");}
         var lane = new RollingLane(new LaneWalker(world, choice, position, forward), choice, pathId, rules);
         // The speed state at the start from the lane behind it (the posted limit, urban, traffic areas).
         if (rules is not null)
@@ -2652,7 +2673,7 @@ sealed class RollingLane
                     lane.speed = state;lane.Walker.Areas = areas;
                     lane.SpeedHistoryNote = $"{pieces} pieces, {length:F0} m: {state.Describe(rules)}";
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {lane.SpeedHistoryNote = $"history failed: {ex.Message}";Console.Error.WriteLine($"speed history: {ex.Message}");}
+                catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {lane.SpeedHistoryNote = $"history failed: {ex.Message}";MapLog.Error.WriteLine($"speed history: {ex.Message}");}
             lane.SpeedStartKmh = lane.speedKmh = lane.speed.Value(rules).Truck;
             lane.RoadStart = lane.road = (lane.speed.Class, lane.speed.Urban);
             lane.speedStates.Add((double.NegativeInfinity, lane.speed.Clone()));
@@ -2841,7 +2862,7 @@ sealed class RollingLane
             catch (InvalidOperationException) {own = null;}
             if (own is {Points.Count: >= 2} && rolling.Compare(truck.s, own) is {Begins: false} other)
             {
-                Console.Error.WriteLine($"route revision {revision}: the truck is {truck.distance:F2} m off the published lane, on another lane ({other.Detail}): path {pathId}");
+                MapLog.Error.WriteLine($"route revision {revision}: the truck is {truck.distance:F2} m off the published lane, on another lane ({other.Detail}): path {pathId}");
                 return own;
             }
         }
@@ -2852,12 +2873,12 @@ sealed class RollingLane
             candidate = Start(world, new Vector3((float)cx, position.Y, -(float)cy), new Vector3((float)hx, 0, -(float)hy), pathId, rolling.SpeedStateAt(truck.s));
             candidate.Fill(distance);
         }
-        catch (InvalidOperationException ex) {Console.Error.WriteLine($"route revision {revision}: no lane from the truck ({ex.Message}); the lane stays");return null;}
-        if (candidate.Points.Count < 2) {Console.Error.WriteLine($"route revision {revision}: the lane walked again ends at once ({candidate.EndReason}); the lane stays");return null;}
+        catch (InvalidOperationException ex) {MapLog.Error.WriteLine($"route revision {revision}: no lane from the truck ({ex.Message}); the lane stays");return null;}
+        if (candidate.Points.Count < 2) {MapLog.Error.WriteLine($"route revision {revision}: the lane walked again ends at once ({candidate.EndReason}); the lane stays");return null;}
         var (begins, where, change) = rolling.Compare(truck.s, candidate);
-        if (!begins) {Console.Error.WriteLine($"route revision {revision}: the lane walked again leaves the published lane {where}; the lane stays");return null;}
-        if (change is null) {Console.Error.WriteLine($"route revision {revision}: the lane ahead stays ({rolling.EndS - truck.s:F0} m, {rolling.EndReason})");return null;}
-        Console.Error.WriteLine($"route revision {revision}: the lane ahead changes ({change}): path {pathId}");
+        if (!begins) {MapLog.Error.WriteLine($"route revision {revision}: the lane walked again leaves the published lane {where}; the lane stays");return null;}
+        if (change is null) {MapLog.Error.WriteLine($"route revision {revision}: the lane ahead stays ({rolling.EndS - truck.s:F0} m, {rolling.EndReason})");return null;}
+        MapLog.Error.WriteLine($"route revision {revision}: the lane ahead changes ({change}): path {pathId}");
         return candidate;
     }
     // The side lane (follow) the truck is on (within its half width) that next, the lane started at the truck,
@@ -2873,7 +2894,7 @@ sealed class RollingLane
         return null;
     }
     // lost: the lane_lost field (LaneLoss), only on the published lane kept while no lane starts at the truck.
-    public void Write(string output, int revision, object? lost = null)
+    public void Write(string output, int revision, object? lost = null, Action<string, object?>? publish = null)
     {
         if (Points.Count < 2) throw new InvalidOperationException("No forward lane segment remains");
         // Events by s (a stable sort: the semaphore, route and lane events keep their order at one s).
@@ -2886,9 +2907,17 @@ sealed class RollingLane
             // Speed limit changes up to the last point (a sign's change can lie up to one point step beyond it).
             .Concat(SpeedEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json())))
             .Concat(RoadEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
-        var text = JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
+        var data = new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,
-            speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null, road_class = RoadStart?.Class, urban = RoadStart?.Urban});
+            speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null, road_class = RoadStart?.Class, urban = RoadStart?.Urban};
+        if (publish is not null)
+        {
+            publish(output, data);
+            if (!Extendable && EndSite is {} end) publish(output + ".end_site", end.Json());
+            if (lost is not null) publish(output + ".lane_lost", lost);
+            return;
+        }
+        var text = JsonSerializer.Serialize(data);
         // end_site: only at an end at a ferry or site, so other files stay as they were.
         if (!Extendable && EndSite is {} site) text = text[..^1] + ",\"end_site\":" + JsonSerializer.Serialize(site.Json()) + "}";
         if (lost is not null) text = text[..^1] + ",\"lane_lost\":" + JsonSerializer.Serialize(lost) + "}";
@@ -2911,9 +2940,13 @@ sealed class RollingLane
         return o;
     }
     // The no-lane file (no points, no lane_width_m); why: LaneLoss's state.
-    public static void WriteNone(string output, int revision, object why) =>
-        Replace(output, JsonSerializer.Serialize(new {frame_id = "world", points = Array.Empty<double[]>(), end_reason = "no_lane", revision, path_id = (int?)null, start_s = (double?)null, events = Array.Empty<object>(),
-            no_lane = why}));
+    public static void WriteNone(string output, int revision, object why, Action<string, object?>? publish = null)
+    {
+        var data = new {frame_id = "world", points = Array.Empty<double[]>(), end_reason = "no_lane", revision, path_id = (int?)null, start_s = (double?)null, events = Array.Empty<object>(),
+            no_lane = why};
+        if (publish is not null) publish(output, data);
+        else Replace(output, JsonSerializer.Serialize(data));
+    }
     // Atomic replace. A reader holding the file open makes the replace fail on Windows; retry briefly.
     public static void Replace(string output, string text)
     {
@@ -3041,21 +3074,15 @@ sealed record SemaphoreKey(ulong Prefab, uint SemaphoreId, string Type, string D
     public double? LocatorLateral {get;init;}
 }
 
-sealed class Quiet : TextWriter
+// Python 호스트는 실행 중에 표준 오류 핸들을 바꿀 수 있다. DLL에서는 진단 출력을
+// 생략하고 호출 실패는 콜백으로 알린다. 다른 슬롯과 파일 모드의 출력은 건드리지 않는다.
+// 지도를 미리 읽는 작업에도 같은 설정을 전파한다.
+sealed class MapLog : IDisposable
 {
-    readonly TextWriter inner;
-    readonly int thread = Environment.CurrentManagedThreadId;
-    Quiet(TextWriter inner) => this.inner = inner;
-    public override Encoding Encoding => inner.Encoding;
-    bool Mine => Environment.CurrentManagedThreadId == thread;
-    public override void Write(char value) {if (!Mine) inner.Write(value);}
-    public override void Write(string? value) {if (!Mine) inner.Write(value);}
-    public override void WriteLine(string? value) {if (!Mine) inner.WriteLine(value);}
-    sealed class Restore(TextWriter was) : IDisposable {public void Dispose() => Console.SetError(was);}
-    public static IDisposable Here()
-    {
-        var was = Console.Error;
-        Console.SetError(new Quiet(was));
-        return new Restore(was);
-    }
+    static readonly AsyncLocal<bool> silent = new();
+    public static TextWriter Error => silent.Value ? TextWriter.Null : Console.Error;
+    readonly bool previous = silent.Value;
+    MapLog() => silent.Value = true;
+    public static MapLog Mute() => new();
+    public void Dispose() => silent.Value = previous;
 }

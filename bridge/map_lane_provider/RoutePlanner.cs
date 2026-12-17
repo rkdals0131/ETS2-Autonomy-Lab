@@ -435,7 +435,7 @@ sealed class RouteGuide
     {
         this.file = Path.GetFullPath(file);
         // The file may come later (the game route is written once the game has one).
-        if (File.Exists(this.file)) Reload(); else Console.Error.WriteLine($"route: {this.file} not there yet");
+        if (File.Exists(this.file)) Reload(); else MapLog.Error.WriteLine($"route: {this.file} not there yet");
     }
     public static RouteGuide Load(string file) => new(file);
     // Any route file of the contract, whatever its source: only prefab items with a uid and their
@@ -471,7 +471,7 @@ sealed class RouteGuide
         Revision = root.TryGetProperty("revision", out var r) && r.TryGetInt32(out var rv) ? rv : 0;
         Source = root.TryGetProperty("source", out var s) ? s.GetString() ?? "" : "";
         string unavailable = root.TryGetProperty("unavailable", out var u) ? $", unavailable: {u}" : "";
-        Console.Error.WriteLine($"route: {file} {Source} revision {Revision}, {exits.Count} prefabs{unavailable}");
+        MapLog.Error.WriteLine($"route: {file} {Source} revision {Revision}, {exits.Count} prefabs{unavailable}");
     }
     // Reads the file again when it changed (follow mode, every cycle): true when it was reloaded.
     public bool Refresh()
@@ -479,7 +479,7 @@ sealed class RouteGuide
         checkedAt = Stopwatch.GetTimestamp();
         // A missing file keeps the last route (the writer replaces it atomically).
         try {if (File.Exists(file) && File.GetLastWriteTimeUtc(file) != stamp) {Reload();return true;}}
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) {Console.Error.WriteLine($"route: {ex.Message}");}
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) {MapLog.Error.WriteLine($"route: {ex.Message}");}
         return false;
     }
     // The route's exit node of a prefab entered at entry (null: the path starts inside it; then the

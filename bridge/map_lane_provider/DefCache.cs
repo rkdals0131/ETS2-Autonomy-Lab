@@ -27,7 +27,7 @@ static class DefCache
     // together read and write the same file).
     public static T Load<T>(string name, string key, Func<T> parse, Action<BinaryWriter, T> write, Func<BinaryReader, T> read)
     {
-        string path = Path.Combine(AppContext.BaseDirectory, name);
+        string path = Path.Combine((Path.GetDirectoryName(typeof(DefCache).Assembly.Location) ?? AppContext.BaseDirectory), name);
         string? stale = null;
         try
         {
@@ -50,9 +50,9 @@ static class DefCache
             var staging = path + "." + Environment.ProcessId + ".tmp";
             using (var w = new BinaryWriter(File.Create(staging), Encoding.UTF8)) {w.Write(Magic);w.Write(key);write(w, parsed);}
             File.Move(staging, path, true);
-            Console.Error.WriteLine($"{name}: parsed in {watch.ElapsedMilliseconds} ms and written (cache: {stale})");
+            MapLog.Error.WriteLine($"{name}: parsed in {watch.ElapsedMilliseconds} ms and written (cache: {stale})");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {Console.Error.WriteLine($"{name} not written: {ex.Message}");}
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {MapLog.Error.WriteLine($"{name} not written: {ex.Message}");}
         return parsed;
     }
 
