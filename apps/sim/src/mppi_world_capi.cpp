@@ -2,6 +2,8 @@
 // a handle keeps the last prepared scene's lanes and hypotheses for the calls that read them. Functions
 // return 0 on success and nonzero on failure (mppi_world_error() then says why).
 #include "planning/mppi_world.hpp"
+#include "v3_observation.hpp"
+#include <cstdio>
 #include <cstdint>
 #include <exception>
 #include <string>
@@ -142,4 +144,19 @@ MPPI_API int mppi_world_tracker_seed(void* hp,const double* params,const double*
     return guarded(h,[&] {
         mw::tracker_seed(mw::seed_params_from(params),pf_xy,pf_heading,pf_s,std::size_t(n),targets,lines,std::size_t(b),v_ref,v0,a0,delta0,out);
     });
+}
+
+// 현재 관측·과거 상태·이미 선택한 궤적만 받는다. 단건 추론도 호출자가 마련한 버퍼에 쓴다.
+MPPI_API int v3_observe(const char* json,float* dst,size_t width,int64_t* ids,char* error,size_t size) {
+    try {
+        if(width!=sizeof(v3::Observation)/sizeof(float)) throw std::invalid_argument("V3 관측 버퍼 크기가 다릅니다.");
+        auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst));
+        v3::Details details{};
+        v3::History::observe(nlohmann::json::parse(json),*out,details);
+        std::copy_n(details.ids,details.count,ids);
+        return int(details.count);
+    } catch(const std::exception& e) {
+        std::snprintf(error,size,"%s",e.what());
+        return -1;
+    }
 }

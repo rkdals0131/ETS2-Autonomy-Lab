@@ -1,4 +1,4 @@
-"""실제 개발 지도의 정책 경계에서 실행 파일과 DLL을 비교한다.
+"""실제 개발 지도에서 병렬 환경과 분기의 독립성을 확인한다.
 
 검증 수준: 통합 시험
 [래퍼](city_vec.py) [배열 입력](../src/city_vec_capi.cpp) [슬롯](../src/city/vector_pool.hpp)
@@ -9,9 +9,7 @@
 import json
 from pathlib import Path
 import struct
-import subprocess
 import sys
-import tempfile
 import unittest
 
 import numpy as np
@@ -30,16 +28,6 @@ def fixed(count):
     controls = np.zeros((count, 80, 2), np.float32)
     controls[..., 1] = -.125
     return traj, controls, np.zeros(count, np.int32), np.zeros(count, np.uint8)
-
-
-def serve():
-    points, commands, *_ = fixed(1)
-    for line in sys.stdin:
-        v = json.loads(line)["ego"]["v"]
-        path = [[-.2, -max(.5, .2*v), 0, 0, v], [0, 0, 0, 0, v]]
-        path.extend([[(j+1)*.1, *points[0, j].tolist()] for j in range(1, 80, 2)])
-        print(json.dumps(dict(branch="v3-hybrid", lever=0, traj=path, controls=dict(
-            dt=.1, steer=[0.]*81, accel=commands[0, :, 1].tolist()))), flush=True)
 
 
 def options(case, seed, duration):
@@ -93,27 +81,6 @@ class VectorCity(unittest.TestCase):
                 self.assertEqual(x, y)
         print("독립 실행과 교차 대조", sum(map(len, solo)), "표본")
 
-    def test_single_executable(self):
-        """고정 정책이 동일한 50 Hz 제어 경로로 전달되고 실제 지도에서도 단건 결과를 유지한다."""
-        args = options("city", 850001, 12)
-        with tempfile.TemporaryDirectory() as folder:
-            exe = ROOT/"apps/sim/build/sim_city.exe"
-            provider = exe.parent/"city_provider/map_lane_provider.dll"
-            subprocess.run([exe, *args, "--game", DEFAULT_GAME, "--provider", provider,
-                            "--out", folder, "--no-samples", "--traj-policy", f'"{sys.executable}" "{__file__}" --fixed'],
-                           check=True, cwd=ROOT, stdout=subprocess.DEVNULL)
-            expected = json.loads((Path(folder)/"metrics.json").read_text(encoding="utf8"))
-        with CityVec(1) as vec:
-            vec.configure(0, args)
-            while vec.step_until_policy():
-                vec.submit_actions(*fixed(1))
-            state = vec.state(0)
-        self.assertEqual((state["end"], state["collisions"], state["red"], state["emergencies"]),
-                         (expected["end_reason"], expected["collisions"], expected["red_violations"], expected["acc_emergencies"]))
-        self.assertEqual((state["refinds"], expected["lateral"]["policy_refinds"]), (0, 0))
-        self.assertAlmostEqual(state["distance"], expected["distance_m"], delta=.05)
-        print("단건 대조", state["end"], state["distance"], expected["distance_m"])
-
     def test_snapshot_branch(self):
         """분기에서 지연과 레버 이력을 보존하고 전 후보가 탈락한 슬롯만 방향 지시를 취소하고 제동한다."""
         with CityVec(2) as vec:
@@ -142,9 +109,7 @@ class VectorCity(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if "--fixed" in sys.argv:
-        serve()
-    elif not maps_available():
+    if not maps_available():
         print("게임 지도 또는 개발용 도로 파일이 없습니다.")
         raise SystemExit(77)
     else:

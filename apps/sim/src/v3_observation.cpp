@@ -38,9 +38,10 @@ double positive(double x,double otherwise) {return x>0?x:otherwise;}
 double zero(const Json& v) {return v.is_number()?v.get<double>():0.;}
 
 Frame frame(const Json& scene) {
-    const auto& p=scene.at("pose");
-    const auto& ego=scene.at("ego");
-    return {scene.at("t"),p.at(0),p.at(1),p.at(2),
+    const auto& p=field(scene,"pose");
+    const auto& ego=field(scene,"ego");
+    return {number(scene,"t"),p.empty()?0.:p.at(0).get<double>(),p.empty()?0.:p.at(1).get<double>(),
+            p.empty()?0.:p.at(2).get<double>(),number(scene,"stamp_s",NAN),
             {number(ego,"v"),number(ego,"a"),number(ego,"yaw_rate"),number(ego,"steer"),
              number(ego,"accel_cmd"),number(ego,"lever")},{}};
 }
@@ -86,33 +87,36 @@ void rig(const Json& ego,Observation& out) {
     }
 }
 
-void previous_plan(const Local& local,const Frame& old,const std::array<float,320>& plan,Observation& out) {
-    // tracking_answer는 0초의 자차 상태와 0.2초 간격의 홀수 인덱스만 보낸다.
-    double path[41][4]{};
-    path[0][3]=old.ego[0];
-    std::vector<double> yaw(41);
-    for(int i=1;i<=40;++i) {
-        std::copy_n(&plan[4*(2*i-1)],4,path[i]);
-        yaw[i]=path[i][2];
-    }
+Frame tracked(const Json& scene) {
+    auto now=frame(scene);
+    for(const auto& r:field(scene,"objects")) if(r.size()>=9 && r[8].is_number())
+        now.objects.push_back({r[8].get<int64_t>(),r[0],r[1],r[2],zero(r[3]),zero(r[6])});
+    return now;
+}
+
+// 저장된 정책과 교사의 궤적도 각 행의 실제 시각으로 보간한다.
+void previous_plan(const Local& local,const Frame& old,const std::vector<std::array<double,5>>& path,Observation& out) {
+    std::vector<double> yaw;
+    for(const auto& p:path) yaw.push_back(p[3]);
     yaw=road::unwrap(yaw);
+    size_t j=0;
     for(int i=0;i<16;++i) {
         const double t=(i+1)*.5+local.origin.t-old.t;
-        if(t>8.) break;
-        int j=0;
-        while(j<40 && (j+1)*.2<=t) ++j;
-        const auto interpolate=[&](double a,double b){
-            return a+(b-a)/((j+1)*.2-j*.2)*(t-j*.2);
+        if(t<path.front()[0] || t>path.back()[0]) continue;
+        while(j+1<path.size() && path[j+1][0]<=t) ++j;
+        const auto at=[&](int k) {
+            const auto value=[&](size_t n){return k==3?yaw[n]:path[n][k];};
+            if(j+1==path.size()) return value(j);
+            return value(j)+(value(j+1)-value(j))/(path[j+1][0]-path[j][0])*(t-path[j][0]);
         };
-        const auto at=[&](int k){return j==40?path[j][k]:interpolate(path[j][k],path[j+1][k]);};
-        const auto [x,y]=local.transform(old,at(0),at(1));
-        const double h=(j==40?yaw[j]:interpolate(yaw[j],yaw[j+1]))+(old.yaw-local.origin.yaw);
-        put(out.prev_plan[i],x,y,std::cos(h),std::sin(h),at(3));
+        const auto [x,y]=local.transform(old,at(1),at(2));
+        const double h=at(3)+(old.yaw-local.origin.yaw);
+        put(out.prev_plan[i],x,y,std::cos(h),std::sin(h),at(4));
         out.prev_valid[i]=1;
     }
 }
 
-void neighbours(const Json& scene,const Local& local,const Frame* const* history,Observation& out,Details& details) {
+void neighbours(const Json& scene,const Local& local,const Frame* const* history,Observation& out,Details& details,bool road_input) {
     struct Item {const Json* row;double edge,range;};
     std::vector<Item> nearby;
     for(const auto& row:field(scene,"objects")) {
@@ -125,7 +129,7 @@ void neighbours(const Json& scene,const Local& local,const Frame* const* history
     std::stable_sort(nearby.begin(),nearby.end(),[](const Item& a,const Item& b){
         return std::tie(a.edge,a.range)<std::tie(b.edge,b.range);
     });
-    if(nearby.size()>32) {
+    if(nearby.size()>32 && road_input) {
         // 32대를 넘길 때만 진행 경로 부근을 먼저 두고 각 그룹의 기존 순서를 유지한다.
         std::stable_partition(nearby.begin(),nearby.end(),[&](const Item& item){
             const auto& r=*item.row;
@@ -139,8 +143,8 @@ void neighbours(const Json& scene,const Local& local,const Frame* const* history
             const double dx=x-at[0],dy=y-at[1],s=at[4]+dx*at[2]+dy*at[3];
             return s>=-15 && s<=200 && std::abs(dy*at[2]-dx*at[3])<=6;
         });
-        nearby.resize(32);
     }
+    if(nearby.size()>32) nearby.resize(32);
     details.count=int64_t(nearby.size());
     for(size_t i=0;i<nearby.size();++i) {
         const auto& row=*nearby[i].row;
@@ -481,28 +485,43 @@ bool History::follows(double time) const {
     return !frames_.empty() && time>frames_.back().t && time-frames_.back().t<=2.;
 }
 
-void History::remember(const Json& scene,const std::array<float,320>& submitted) {
-    auto now=frame(scene);
-    if(!follows(now.t)) frames_.clear();
-    for(const auto& r:field(scene,"objects")) if(r.size()>=9 && r[8].is_number())
-        now.objects.push_back({r[8].get<int64_t>(),r[0],r[1],r[2],zero(r[3]),zero(r[6])});
-    frames_.push_back(std::move(now));
-    if(frames_.size()>21) frames_.pop_front();
-    plan_=submitted;
+void History::set_plan(const Json& scene,const Json& path) {
+    reference_=frame(scene);
+    plan_.clear();
+    for(const auto& row:path) plan_.push_back({row.at(0),row.at(1),row.at(2),row.at(3),row.at(4)});
 }
 
-void History::pack(const Json& scene,Observation& out,Details& details) const {
+void History::remember(const Json& scene,const Json& path) {
+    auto now=tracked(scene);
+    if(!follows(now.t)) frames_.clear();
+    frames_.push_back(std::move(now));
+    if(frames_.size()>21) frames_.pop_front();
+    set_plan(scene,path);
+}
+
+void History::observe(const Json& input,Observation& out,Details& details) {
+    History history;
+    for(const auto& old:input.at("previous")) history.frames_.push_back(tracked(old));
+    const auto& plan=input.at("plan");
+    if(!plan.is_null()) history.set_plan(plan.at(0),plan.at(1));
+    history.pack(input.at("scene"),out,details,input.at("road_input"));
+}
+
+void History::pack(const Json& scene,Observation& out,Details& details,bool road_input) const {
     const auto now=frame(scene);
     const Local local{now};
     const Frame* history[5]={nullptr,nullptr,nullptr,nullptr,&now};
-    if(follows(now.t)) {
+    const bool recorded=std::isfinite(now.stamp);
+    if(recorded || follows(now.t)) {
         for(const auto& old:frames_) {
-            const double age=2*(now.t-old.t);
+            const double age=recorded?std::nearbyint(now.stamp*2)-std::nearbyint(old.stamp*2):2*(now.t-old.t);
+            if(!(age>.9 && age<4.1)) continue;
             const auto j=4-int(std::nearbyint(age));
-            if(j>=0 && j<4 && std::abs(age-(4-j))<.1) history[j]=&old;
+            if(std::abs(age-(4-j))<.1) history[j]=&old;
         }
-        previous_plan(local,frames_.back(),plan_,out);
     }
+    if(!plan_.empty() && (frames_.empty() || recorded || follows(now.t)))
+        previous_plan(local,reference_,plan_,out);
     for(size_t i=0;i<5;++i) if(const auto* h=history[i]) {
         const auto [x,y]=local.position(h->x,h->y);
         const auto& e=h->ego;
@@ -510,8 +529,8 @@ void History::pack(const Json& scene,Observation& out,Details& details) const {
     }
     rig(scene.at("ego"),out);
     const Roads data(scene);
-    corridor(scene,data,out,details);
-    neighbours(scene,local,history,out,details);
+    if(road_input) corridor(scene,data,out,details);
+    neighbours(scene,local,history,out,details,road_input);
     tokens(scene,data,out);
     signals(scene,data,out);
 }

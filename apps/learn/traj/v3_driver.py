@@ -1,5 +1,7 @@
-"""CUDA-only traffic driver. Teacher labels are computed after the student commits to a plan."""
+"""V3의 실게임·배치 SIL·오프라인 추론. 한 호출당 CUDA 그래프를 한 번 재생한다."""
 from collections import deque
+from dataclasses import dataclass
+import math
 import time
 
 import numpy as np
@@ -7,10 +9,10 @@ import torch
 
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3_teacher as teacher
-from .integrated import tracking_answer
-from .v3 import K, RIG, V3, load_stage12_r0
+from .scene import tracking_answer
+from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
-from .v3_obs import SHAPES, observe
+from .v3_obs import WIDTH, observe, views
 
 
 def measured_edge(scene, w):
@@ -26,30 +28,6 @@ def measured_edge(scene, w):
     return float(np.maximum(offset-w.st.edge_left[idx], w.st.edge_right[idx]-offset).max(initial=0.))
 
 
-def lane_lever(traj, corridor, previous=0):
-    """Signal the first sustained entry into an adjacent lane in the next five seconds."""
-    xy = traj[:50, :2]
-    delta = xy[:, None] - corridor[None, :, :2]
-    at = corridor[np.einsum("ijk,ijk->ij", delta, delta).argmin(1)]
-    dx, dy = (xy - at[:, :2]).T
-    offset = dy * at[:, 2] - dx * at[:, 3]  # positive left, opposite the lever
-    width = at[:, 5]
-    # After drive_speed switches the reference lane the truck is still in the old lane.
-    if abs(offset[0]) >= width[0] / 2:
-        # Keep an existing request across the boundary until the new lane
-        # becomes the reference or the truck reaches its centre region.
-        target = at[0, 8 if previous < 0 else 9]
-        if previous*offset[0] < 0 and previous*target < 0 and abs(offset[0]) < abs(target)-width[0]/4:
-            return previous
-        return 0
-    target = np.where(offset > 0, at[:, 8], at[:, 9])
-    inside = (abs(offset) > width / 2) & (abs(offset - target) < width / 4)
-    side = np.where(inside, -np.sign(offset), 0)
-    # Require half a second near the same lane centre.
-    hits = np.flatnonzero(abs(np.convolve(side, np.ones(5), "valid")) == 5)
-    return int(side[hits[0]]) if hits.size else 0
-
-
 def audit_metrics(w, labels, traj, choice):
     """배포와 배치 진단 모두에서 선택이 끝난 후보를 같은 교사 기준으로 집계한다."""
     safe = labels.safety[-K:]
@@ -60,18 +38,203 @@ def audit_metrics(w, labels, traj, choice):
                 observed_m=float(w.end), goal_m=None if not np.isfinite(w.goal) else float(w.goal))
 
 
+def lane_lever(traj, corridor, previous):
+    """5초 예측에서 옆 차로 중심에 0.5초 이상 연속 진입할 때만 변경 방향을 요청한다."""
+    xy = traj[:, :50, :2]
+    delta = xy[:, :, None] - corridor[:, None, :, :2]
+    at = take(corridor, delta.square().sum(-1).argmin(-1))
+    dx, dy = (xy-at[..., :2]).unbind(-1)
+    offset = dy*at[..., 2] - dx*at[..., 3]
+    width = at[..., 5]
+    target = torch.where(offset > 0, at[..., 8], at[..., 9])
+    inside = (offset.abs() > width/2) & ((offset-target).abs() < width/4)
+    side = torch.where(inside, -offset.sign(), 0.)
+    hits = side.unfold(1, 5, 1).sum(-1).abs() == 5
+    first = hits.int().argmax(1)
+    requested = torch.where(hits.any(1), take(side, first), 0.)
+    now, w = offset[:, 0], width[:, 0]
+    adjacent = torch.where(previous < 0, at[:, 0, 8], at[:, 0, 9])
+    keep = (previous*now < 0) & (previous*adjacent < 0) & (now.abs() < adjacent.abs()-w/4)
+    return torch.where(now.abs() >= w/2, torch.where(keep, previous, 0.), requested)
+
+
+def _stop(speed, wheel):
+    """배포 경로의 전 후보 탈락 시 정지 궤적과 조향 유지. 계산 중에는 원본 정밀도를 유지한다."""
+    v = speed[:, None].clamp_min(0)
+    t = torch.minimum(torch.arange(1, 81, device=v.device, dtype=v.dtype)*.1, v/4.)
+    distance = t*(v-2*t)
+    yaw = distance*wheel[:, None].tan()/RIG.wheelbase_m
+    arc = distance*torch.sinc(yaw/(2*math.pi))
+    traj = torch.stack((arc*(yaw/2).cos(), arc*(yaw/2).sin(), yaw, (v-4*t).clamp_min(0)), -1)
+    ctrl = torch.stack((wheel/P.WHEEL_PER_APPLIED, torch.full_like(wheel, -4.)), -1)
+    return traj.float(), ctrl[:, None].float()
+
+
+# 결과는 배열별로 이어 붙여 한 번만 전송한다. 앞 n행은 별도 변환 없이 DLL에 전달한다.
+_OUTPUTS = dict(traj=(80, 4), controls=(80, 2), scores=(K,), heads=(K, 9), zero_mask=(K,),
+                ids=(N,), choice=(), all_zero=(), lever=(), intent=(), commands=(K, 80, 2))
+
+
+def _output(result, obs, state):
+    speed, wheel, prev, intent, valid = state.unbind(1)
+    scores, heads = result["scores"], result["heads"]
+    zero = ~scores.bool().any(1)
+    stop, brake = _stop(speed, wheel)
+    traj = torch.where(zero[:, None, None], stop, result["traj"][..., :4])
+    controls = torch.where(zero[:, None, None], brake, result["selected_controls"])
+    previous = prev.float()
+    request = lane_lever(traj, obs["corridor"], previous).masked_fill(zero, 0.)
+    lever = torch.where(request == intent, request, previous).masked_fill(zero | (previous*request < 0), 0.)
+    a, b, c, d = (heads[..., :4] == 0).unbind(-1)
+    mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
+    ids = result["ids"].masked_fill(~result["active"], -1)
+    tensors = (traj, controls, scores, heads, mask, ids, result["choice"].masked_fill(zero | ~valid.bool(), -1), zero, lever, request, result["controls"])
+    # 패딩 행은 반환하거나 슬롯에 제출하지 않는다.
+    return torch.cat([x.float().flatten() for x in tensors])
+
+
+@dataclass
+class Actions:
+    """다음 replay까지 유효한 CPU 결과. submit은 연속 배열을 한 번에 넘긴다."""
+    traj: np.ndarray
+    controls: np.ndarray
+    scores: np.ndarray
+    heads: np.ndarray
+    zero_mask: np.ndarray
+    ids: np.ndarray
+    choice: np.ndarray
+    all_zero: np.ndarray
+    lever: np.ndarray
+    intent: np.ndarray
+    commands: np.ndarray
+
+    def submit(self, pool):
+        pool.submit_actions(self.traj, self.controls, self.lever, self.all_zero, self.intent)
+
+    def answer(self, scene, i):
+        answer = tracking_answer(scene, self.traj[i])
+        steer, accel = self.controls[i].T
+        answer.update(lever=int(self.lever[i]),
+                      controls=dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=accel.tolist()))
+        return answer
+
+    def metrics(self, keys, i, hybrid, observe_ms, infer_ms):
+        choice = int(self.choice[i])
+        zero = bool(self.all_zero[i])
+        terms = [] if zero else self.heads[i, choice].tolist()
+        return dict(observe_ms=observe_ms, infer_ms=infer_ms, inference_ms=observe_ms+infer_ms,
+                    relevant_ids=[str(keys[j]) for j in self.ids[i] if j >= 0],
+                    branch="v3-hybrid" if hybrid else "v3-raw", choice=choice, scores=self.scores[i].tolist(),
+                    lever=int(self.lever[i]), choice_terms=dict(safety=terms[:4], quality=terms[4:],
+                                                              all_zero=zero, zero_mask=self.zero_mask[i].tolist()))
+
+
 class V3Driver:
-    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None):
-        self.net = V3()
-        load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
-        self.net.half().cuda().eval()
-        self.hybrid = hybrid
-        self.value_weight = value_weight
-        self.audit = audit
+    """입력 행 순서와 독립적인 고정 배치. 요청 이력과 레버는 풀에서 읽고 제출한 뒤에만 갱신한다."""
+
+    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1):
+        size = batch_size
         self.expert = expert
         self.decoder = teacher.CoupledDecoder() if audit or expert else None
         self.record = None
         self.reset_episode(0)
+        self.audit = audit
+        self.hybrid = hybrid
+        self.value_weight = value_weight
+        self.size = size
+        self.net = V3()
+        load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
+        self.net.half().cuda().eval()
+        self.graph = None
+        self.host = torch.empty((WIDTH+10)*size, dtype=torch.float32, pin_memory=True)
+        self.input = torch.empty_like(self.host, device="cuda")
+        end = WIDTH*size
+        self.rows = self.host[:end].view(size, WIDTH).numpy()
+        self.state = self.host[end:].view(torch.float64).view(size, 5).numpy()
+        self.obs = views(self.input[:end].view(size, WIDTH))
+        self.context = self.input[end:].view(torch.float64).view(size, 5)
+        self.events = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
+        self.capture_s = 0.
+
+    def _forward(self):
+        self.result = self.net(self.obs, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
+        return _output(self.result, self.obs, self.context)
+
+    @torch.inference_mode()
+    def _capture(self):
+        start = time.perf_counter()
+        self.input.copy_(self.host, non_blocking=True)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                self._forward()
+        stream.synchronize()
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph, stream=stream):
+            self.out = self._forward()
+        self.response = torch.empty_like(self.out, device="cpu", pin_memory=True)
+        self.arrays = {}
+        start_col = 0
+        for key, shape in _OUTPUTS.items():
+            end = start_col + self.size*math.prod(shape)
+            self.arrays[key] = self.response[start_col:end].view(self.size, *shape).numpy()
+            start_col = end
+        self.capture_s = time.perf_counter()-start
+
+    def pack(self, pool):
+        pool.pack(self.rows)
+        for i in range(pool.count):
+            row = pool.rows[i]
+            if bool(row.hybrid) != self.hybrid:
+                raise ValueError("풀과 V3 추론기의 RAW 또는 Hybrid 설정이 다릅니다.")
+            fresh = 0 < row.t-row.previous_time <= .3
+            self.state[i] = (row.v, row.steer, row.lever if fresh else 0, row.intent if fresh else 0, 1)
+
+    @torch.inference_mode()
+    def enqueue(self, count):
+        """현재 풀의 복사와 추론을 제출한다. collect 전에 같은 버퍼를 다시 채우면 안 된다."""
+        if not 0 < count <= self.size:
+            raise ValueError("활성 환경 수가 배치 범위를 벗어났습니다.")
+        if count < self.size:
+            self.state[count:] = 0
+            self.rows[count:] = self.rows[0]
+        if self.graph is None:
+            self._capture()
+        a, b, c, d = self.events
+        a.record()
+        self.input.copy_(self.host, non_blocking=True)
+        b.record()
+        self.graph.replay()
+        c.record()
+        self.response.copy_(self.out, non_blocking=True)
+        d.record()
+        self.active = count
+
+    @torch.inference_mode()
+    def collect(self):
+        """다른 풀의 C++ 주기를 진행한 뒤 이 풀의 결과만 기다린다."""
+        count = self.active
+        self.events[-1].synchronize()
+        if not np.isfinite(self.response.numpy()).all():
+            raise ArithmeticError("V3 배치 출력에 유한하지 않은 값이 있습니다.")
+        result = {k: v[:count] for k, v in self.arrays.items()}
+        for key in ("choice", "ids", "lever", "intent"):
+            result[key] = result[key].astype(np.int32)
+        for key in ("all_zero", "zero_mask"):
+            result[key] = result[key].astype(np.uint8)
+        actions = Actions(**result)
+        # 진단과 교사 채점도 실제로 실행된 정지 명령을 마지막 후보에서 읽는다.
+        actions.commands[actions.all_zero.astype(bool), -1] = 0., -4.
+        return actions
+
+    def replay(self, count):
+        self.enqueue(count)
+        return self.collect()
+
+    def timings_ms(self):
+        a, b, c, d = self.events
+        return a.elapsed_time(b), b.elapsed_time(c), c.elapsed_time(d)
 
     def reset_episode(self, seed):
         self.history = deque(maxlen=21)
@@ -89,113 +252,45 @@ class V3Driver:
         self.capture()
         return time.perf_counter()-start
 
-    @torch.inference_mode()
     def capture(self):
-        example, _ = observe(P.warm_scenes()[0])
-        self.host = torch.empty(sum(v.size for v in example.values()), pin_memory=True)
-        self.inputs = torch.empty_like(self.host, device="cuda")
-        self.views, tensors = {}, {}
-        i = 0
-        for key, shape in SHAPES.items():
-            j = i+example[key].size
-            self.views[key] = self.host[i:j].view(*shape).numpy()
-            tensors[key] = self.inputs[i:j].view(1, *shape)
-            i = j
-        self.copy(example)
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            for _ in range(3):
-                self.net(tensors, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
-        stream.synchronize()
-        self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph, stream=stream):
-            result = self.net(tensors, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
-            self.result = result
-            self.out = torch.cat((result["choice"].float(), result["scores"].flatten(),
-                                  result["traj"][..., :4].flatten(), result["selected_controls"].flatten(),
-                                  result["controls"].flatten(), result["heads"].flatten(),
-                                  result["ids"].masked_fill(~result["active"], -1).float().flatten()))
-        self.graph.replay()
-        torch.cuda.synchronize()
+        if self.graph is None:
+            self.infer(observe(P.warm_scenes()[0])[0])
 
-    def copy(self, obs):
-        for k, view in self.views.items():
-            np.copyto(view, obs[k])
-        self.inputs.copy_(self.host, non_blocking=True)
-
-    @torch.inference_mode()
     def infer(self, obs):
-        self.copy(obs)
-        self.graph.replay()
-        values = self.out.cpu().numpy()
-        if not np.isfinite(values).all():
-            raise ArithmeticError("Nonfinite GPU prediction")
-        end = K+481+K*160
-        choice, scores, traj, applied, controls, heads, ids = np.split(
-            values, [1, K+1, K+321, K+481, end, end+9*K])
-        self.heads = heads.reshape(K, 9)
-        # 후보 순서대로 접촉, 도로, 신호, 속도 제한에 각각 1, 2, 4, 8을 배정한다.
-        self.zero_mask = np.packbits(self.heads[:, :4] == 0, axis=1, bitorder="little").ravel().tolist()
-        self.indices = ids.tolist()
-        return int(choice[0]), scores, traj.reshape(80, 4), applied.reshape(80, 2), controls.reshape(K, 80, 2)
+        """준비된 관측을 사용하는 오프라인 평가도 같은 입력 행과 결과 버퍼를 거친다."""
+        for key, dst in views(self.rows[0]).items():
+            np.copyto(dst, obs[key])
+        ego = obs["ego_hist"][-1]
+        self.state[0] = ego[3], ego[6], 0, 0, 1
+        a = self.replay(1)
+        return int(a.choice[0]), a.scores[0].copy(), a.traj[0].copy(), a.controls[0].copy(), a.commands[0].copy()
 
     @torch.inference_mode()
     def diagnostics(self, obs):
-        self.copy(obs)
-        self.graph.replay()
-        return {k: v.clone() for k, v in self.result.items()}
+        self.infer(obs)
+        return {k: v[:1].clone() for k, v in self.result.items()}
 
-    @torch.inference_mode()
     def solve(self, scene, preview=None):
         start = time.perf_counter()
-        # The oldest observation is two seconds back. A paused or restarted clock
-        # must not carry a plan or a comparison path across episodes.
-        if self.history and not 0 < scene["t"] - self.history[-1]["t"] <= 2.:
+        if self.history and not 0 < scene["t"]-self.history[-1]["t"] <= 2.:
             self.history.clear()
             self.plan = self.previous = None
             self.last = {}
             self.intent = 0
-        obs, keys = observe(scene, self.history, self.plan)
+        _, keys = observe(scene, self.history, self.plan, buffer=self.rows[0])
+        fresh = self.history and scene["t"]-self.history[-1]["t"] <= .3
+        self.state[0] = (scene["ego"]["v"], scene["ego"].get("steer", 0.),
+                         self.last.get("lever", 0) if fresh else 0, self.intent if fresh else 0, 1)
         observed = time.perf_counter()
-        choice, scores, traj, applied, commands = self.infer(obs)
+        actions = self.replay(1)
         inferred = time.perf_counter()
-        all_zero = not scores.any()
-        if all_zero:
-            # No admissible proposal. Hold measured steering and brake, including
-            # at standstill. The tracking path is a constant-curvature stop.
-            choice = -1
-            speed = max(0., float(scene["ego"]["v"]))
-            wheel = float(scene["ego"].get("steer", 0.))
-            brake = 4.
-            t = np.minimum(np.arange(1, 81)*.1, speed/brake)
-            distance = t*(speed-.5*brake*t)
-            yaw = distance*np.tan(wheel)/RIG.wheelbase_m
-            arc = distance*np.sinc(yaw/(2*np.pi))
-            traj = np.stack((arc*np.cos(yaw/2), arc*np.sin(yaw/2), yaw, np.maximum(0., speed-brake*t)), -1)
-            applied[:] = wheel/P.WHEEL_PER_APPLIED, -brake
-            if self.decoder:
-                # Audit the executed stop in the last slot, never proposal zero.
-                commands[-1] = 0., -brake
-        answer = tracking_answer(scene, traj)
-        # Reject single-cycle requests and dropouts. Never carry an indication
-        # across an invalid plan, a direction reversal or a long answer gap.
-        previous = self.last.get("lever", 0)
-        if self.history and scene["t"]-self.history[-1]["t"] > .3:
-            previous = self.intent = 0
-        intent = 0 if all_zero else lane_lever(traj, obs["corridor"], previous)
-        lever = intent if intent == self.intent else previous
-        answer["lever"] = 0 if all_zero or previous*intent < 0 else lever
-        self.intent = intent
-        steer = applied[:, 0]
-        answer["controls"] = dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=applied[:, 1].tolist())
-        terms = [] if all_zero else self.heads[choice].tolist()
-        self.last = dict(observe_ms=(observed-start)*1000, infer_ms=(inferred-observed)*1000,
-                         relevant_ids=[keys[int(i)] for i in self.indices if i >= 0],
-                         choice_terms=dict(safety=terms[:4], quality=terms[4:], all_zero=all_zero, zero_mask=self.zero_mask),
-                         branch="v3-hybrid" if self.hybrid else "v3-raw", choice=choice, scores=scores.tolist(),
-                         lever=answer["lever"], inference_ms=(time.perf_counter()-start)*1000)
+        answer = actions.answer(scene, 0)
+        self.heads = actions.heads[0]
+        self.intent = int(actions.intent[0])
+        self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000)
+        self.last["inference_ms"] = (time.perf_counter()-start)*1000
         if self.decoder:
+            choice, traj, commands = int(actions.choice[0]), actions.traj[0], actions.commands[0]
             w = teacher.observe(self.decoder, scene)
             if self.expert:
                 expert = self.expert.solve(scene)

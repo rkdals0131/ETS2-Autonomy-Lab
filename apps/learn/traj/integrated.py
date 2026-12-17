@@ -145,8 +145,4 @@ class Driver(P.SeedProvider):
         return 0.
 
 
-def tracking_answer(scene, path):
-    v = float(scene["ego"]["v"])
-    traj = [[-.2, -max(.5, .2*v), 0., 0., v], [0., 0., 0., 0., v]]
-    traj.extend([[(j+1)*.1, *path[j].tolist()] for j in range(1, len(path), 2)])
-    return {"traj": traj}
+from .scene import tracking_answer

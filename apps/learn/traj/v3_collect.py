@@ -8,6 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
+from bev.bag_scene import Frame
+from mppi import road
 from . import road_teacher, scene as S, scorer, v3_obs
 
 TRAIN = """s42-de-city-2500 s42-de-start s42-drive2-exit s42-drive3-city s42-drive4-rb s42-drive4-road1
@@ -54,7 +56,7 @@ def diversity(safety, score):
 
 def measured_future(scene, ids, future):
     """Join by object ID in the observation frame, leaving unobserved tail slots invalid."""
-    frame = v3_obs.Frame(*scene["pose"])
+    frame = Frame(*scene["pose"])
     slots = {key: i for i, key in enumerate(ids[:31])}
     truth = np.zeros((31, 16, 2), np.float32)
     valid = np.zeros((31, 16), np.float32)
@@ -68,7 +70,7 @@ def measured_future(scene, ids, future):
         condition[j] = *frame.pt(x, y), frame.heading(h), later["ego"]["v"]
         for row in later["objects"]:
             if len(row) >= 9 and (i := slots.get(str(int(row[8])))) is not None:
-                truth[i, j] = v3_obs.transform(later["pose"], frame, row[:2])
+                truth[i, j] = frame.pt(*road.to_world(later["pose"], row[:2])[0])
                 valid[i, j] = 1
     return dict(wm_truth=truth, wm_valid=valid, wm_condition=condition)
 
@@ -100,7 +102,7 @@ class Writer:
             else:
                 prev = self.history[-1]
                 old = prev["ego"]["trailer"]
-                frame = v3_obs.Frame(*prev["pose"])
+                frame = Frame(*prev["pose"])
                 x, y, h = raw["pose"]
                 step = np.array([[(*frame.pt(x, y), frame.heading(h))]])
                 a, b = scorer._trailer_headings(step, prev["ego"]["hitch"], old["c_m"], old["l2_m"], old["second"])

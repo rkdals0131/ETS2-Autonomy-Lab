@@ -22,7 +22,7 @@ struct Details {
 };
 
 struct Frame {
-    double t,x,y,yaw;
+    double t,x,y,yaw,stamp;
     std::array<double,6> ego;
     struct Agent {int64_t id; double x,y,yaw,speed,acceleration;};
     std::vector<Agent> objects;
@@ -30,11 +30,14 @@ struct Frame {
 
 class History {
     std::deque<Frame> frames_;
-    std::array<float,320> plan_{};
+    Frame reference_{};
+    std::vector<std::array<double,5>> plan_;
+    void set_plan(const nlohmann::json& scene,const nlohmann::json& path);
     bool follows(double time) const;
 public:
     double previous_time() const {return frames_.empty()?-1.:frames_.back().t;}
-    void remember(const nlohmann::json& scene,const std::array<float,320>& submitted);
-    void pack(const nlohmann::json& scene,Observation& out,Details& details) const;
+    void remember(const nlohmann::json& scene,const nlohmann::json& path);
+    void pack(const nlohmann::json& scene,Observation& out,Details& details,bool road_input=true) const;
+    static void observe(const nlohmann::json& input,Observation& out,Details& details);
 };
 } // namespace v3

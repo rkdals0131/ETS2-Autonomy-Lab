@@ -18,7 +18,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from traj import scene as scenes, road_teacher, v3_stage5_data as data, v3_teacher as teacher
 from traj.v3_stage5_data import PAIR_ROOT as ROOT, cf, loop
-from traj.integrated import tracking_answer
+from traj.scene import tracking_answer
 from traj.v3_driver import V3Driver
 from mppi import road
 

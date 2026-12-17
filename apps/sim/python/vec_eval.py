@@ -18,8 +18,7 @@ import closed_loop as cl
 from catalog.development import development
 
 sys.path.insert(0, str(CB.ROOT/"apps/learn"))
-from traj.v3_batch import V3Batch  # noqa: E402
-from traj.integrated import tracking_answer  # noqa: E402
+from traj.v3_driver import V3Driver  # noqa: E402
 from traj import scene as scenes  # noqa: E402
 
 
@@ -69,6 +68,7 @@ class Episode:
 
     def __init__(self, run, folder, audit, hybrid, stack):
         self.run, self.folder = run, folder
+        self.hybrid = hybrid
         self.branch = "v3-hybrid" if hybrid else "v3-raw"
         self.start = time.time()
         folder.mkdir()
@@ -93,15 +93,9 @@ class Episode:
             self.first_ms = elapsed
         self.total_ms += elapsed
         self.max_ms = max(self.max_ms, elapsed)
-        choice, lever = int(actions.choice[i]), int(actions.lever[i])
-        zero = bool(actions.all_zero[i])
+        stats = actions.metrics(info.ids, i, self.hybrid, observe_ms, infer_ms)
         mask = actions.zero_mask[i]
         edge = info.measured_edge
-        terms = [] if zero else actions.heads[i, choice].tolist()
-        ids = [str(info.ids[k]) for k in actions.ids[i] if k >= 0]
-        stats = dict(t=row.t, observe_ms=observe_ms, infer_ms=infer_ms, inference_ms=elapsed, branch=self.branch,
-                     relevant_ids=ids, choice=choice, scores=actions.scores[i].tolist(), lever=lever,
-                     choice_terms=dict(safety=terms[:4], quality=terms[4:], all_zero=zero, zero_mask=mask.tolist()))
         if self.dump or self.decoder:
             s = scenes.finite_scene(pool.scene(row.slot))
             traj = actions.traj[i]
@@ -110,23 +104,19 @@ class Episode:
                 from traj import v3_teacher, v3_driver
                 w = v3_teacher.observe(self.decoder, s)
                 commands = actions.commands[i]
-                if zero:
-                    commands[-1] = 0., -4.
                 if not 0 < row.t-row.previous_time <= 2.:
                     self.previous = None
                 labels = v3_teacher.evaluate(self.decoder, s, w, commands, self.previous)
-                stats.update(v3_driver.audit_metrics(w, labels, traj, choice))
+                stats.update(v3_driver.audit_metrics(w, labels, traj, stats["choice"]))
                 self.previous = row.t, road.to_world(s["pose"], traj[:, :2])
                 edge = v3_driver.measured_edge(s, w)
             if self.dump:
-                steer, accel = actions.controls[i].T
-                answer = tracking_answer(s, traj)
-                answer.update(lever=lever, branch=self.branch, solve_ms=elapsed,
-                              controls=dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=accel.tolist()))
+                answer = actions.answer(s, i)
+                answer.update(branch=self.branch, solve_ms=elapsed)
                 self.dump.write(_line(dict(scene=s, answer=answer)))
         self.edges += int(edge > .05 and not self.off)
         self.off = edge > .05
-        self.all_zero += int(zero)
+        self.all_zero += int(actions.all_zero[i])
         self.dropped += np.count_nonzero(mask[:, None] & (1, 2, 4, 8), axis=0)
         self.log.write(_line(dict(stats, measured_edge_m=edge)))
 
@@ -152,7 +142,7 @@ class Group:
         self.out = Path(args.out).resolve()
         n = min(args.batch_size, len(todo))
         self.pool = stack.enter_context(CityVec(n, args.threads))
-        self.net = V3Batch(model, args.batch_size, hybrid=self.hybrid, value_weight=weight, audit=self.audit)
+        self.net = V3Driver(model, batch_size=args.batch_size, hybrid=self.hybrid, value_weight=weight)
         self.slots = {}
         self.pending = []
         self.timing = defaultdict(float)

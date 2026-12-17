@@ -30,7 +30,11 @@ class InteractionTest(unittest.TestCase):
         """차로 안의 흔들림과 잠깐의 이탈은 무시하고 실제 인접 차로 진입 방향을 게임 부호로 변환한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         """
-        from traj.v3_driver import lane_lever
+        from traj.v3_driver import lane_lever as direction
+
+        def lane_lever(path, corridor, previous=0):
+            return int(direction(torch.from_numpy(path)[None], torch.from_numpy(corridor)[None],
+                                 torch.tensor([previous]))[0])
         corridor = np.zeros((81, 16))
         corridor[:, 0] = np.arange(81)
         corridor[:, 2] = 1.

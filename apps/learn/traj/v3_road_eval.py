@@ -13,7 +13,7 @@ from . import v3_teacher as teacher
 from .v3_bench import used_mib
 from .v3 import V3
 from .v3_driver import V3Driver
-from .v3_obs import SHAPES, bodies, observe
+from .v3_obs import SHAPES, observe
 from .v3_road_train import OUT, replay_frames
 from .v3_road_data import CACHE, decision_metrics, safety_legal, summarize_decisions
 
@@ -198,9 +198,7 @@ def turn(driver, samples):
     rigs = []
     scenes = warm_scenes()
     for idx in (3, 0, 6):
-        body = np.zeros(SHAPES["rig_bodies"], np.float32)
-        bodies(scenes[idx]["ego"], body)
-        rigs.append(body)
+        rigs.append(observe(scenes[idx], road_input=False)[0]["rig_bodies"])
     for file in sorted(Path("runs/v3-step0/mppi").glob("*/policy_scenes.jsonl.gz")):
         selected = {row["index"]: row for row in samples if row["file"] == file.parent.name}
         if not selected:
