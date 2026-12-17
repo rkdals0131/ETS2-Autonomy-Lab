@@ -105,3 +105,42 @@ def test_replay_transient_events_and_keyboard(tmp_path, monkeypatch):
     finally:
         tab.shutdown()
         tab.close()
+
+
+def test_tile_events_follow_selected_slot(tmp_path, monkeypatch):
+    """두 번째 격자의 타일을 확대해도 다른 슬롯의 충돌로 점프하지 않으며 복귀하면 시점을 유지한다."""
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt
+    from apps.sim.viewer.replay import append
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]/'tools/catalog'))
+    from observation import Observation
+
+    path = tmp_path/'drive.b3'
+    previous = {}
+    with path.open('wb') as output:
+        for i in range(3):
+            frames = [dict(t=i*.1, name=str(j), v=1., a=0., distance=i*.1, collisions=int(i>0 and j==4),
+                           red=int(i==2 and j==5)) for j in range(8)]
+            append(output, frames, previous)
+    app = QApplication.instance() or QApplication([])
+    tab = Observation()
+    try:
+        tab.load(path)
+        tab.show()
+        tab.activateWindow()
+        tab.grid.setCurrentIndex(1)
+        tab.page.setCurrentIndex(1)
+        app.processEvents()
+        assert tab.marks.events == {1:[0], 2:[1]}
+        cell = list(tab.canvas.cells())[1][2]
+        QTest.mouseClick(tab.canvas, Qt.LeftButton, pos=cell.center())
+        assert tab.canvas.focus == 5
+        tab.jump(1)
+        assert tab.slider.value() == 2
+        QTest.keyClick(tab, Qt.Key_Escape)
+        assert tab.slider.value() == 2
+        assert [i for i,_,_ in tab.canvas.cells()] == [4,5,6,7]
+    finally:
+        tab.shutdown()
+        tab.close()

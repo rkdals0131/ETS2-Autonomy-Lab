@@ -91,6 +91,10 @@ class Observation(QWidget):
         self.grid = QComboBox()
         for size, label in [(1, '1 × 1'), (4, '2 × 2'), (8, '2 × 4')]:
             self.grid.addItem(label, size)
+        self.page = QComboBox()
+        self.page.hide()
+        self.grid.currentIndexChanged.connect(self.layout_slots)
+        self.page.currentIndexChanged.connect(self.show_page)
         self.speed = QComboBox()
         for speed in (0.25, 0.5, 1, 2, 4, 0):
             self.speed.addItem(f'{speed:g}×' if speed else '최대 속도', speed)
@@ -118,6 +122,7 @@ class Observation(QWidget):
             self.model,
             QPushButton('모델…', clicked=self.choose_model),
             self.grid,
+            self.page,
             QPushButton('기록 열기…', clicked=self.choose_record),
             self.png,
         )
@@ -213,6 +218,7 @@ class Observation(QWidget):
 
     def controls(self):
         self.play.setEnabled(not self.running)
+        self.grid.setEnabled(not self.running or bool(self.canvas.frame and len(self.canvas.frame) > 2))
         self.pause.setEnabled(self.running)
         self.pause.setText('계속' if self.paused else '일시정지')
         self.stop.setEnabled(bool(self.job or self.running))
@@ -292,6 +298,9 @@ class Observation(QWidget):
 
     def set_record(self, r):
         self.record = r
+        self.canvas.frame = None
+        self.canvas.visible = slice(None)
+        self.page.hide()
         self.canvas.focus = -1
         self.slider.blockSignals(True)
         self.slider.setRange(0, max(0, len(r.index) - 1))
@@ -343,6 +352,9 @@ class Observation(QWidget):
         plan = new_observation(self.queue.pop(0))
         self.folder = plan.parent
         self.record = self.canvas.frame = None
+        self.canvas.focus = -1
+        self.canvas.visible = slice(None)
+        self.page.hide()
         self.canvas.update()
         self.running = self.live = True
         self.paused = self.split = False
@@ -399,7 +411,32 @@ class Observation(QWidget):
                     self.advance()
             self.controls()
 
+    def layout_slots(self):
+        if not self.canvas.frame:
+            return
+        count = len(self.canvas.frame)
+        if count < 3:
+            return
+        size = self.grid.currentData()
+        self.page.blockSignals(True)
+        self.page.clear()
+        for start in range(0, count, size):
+            label = str(start + 1) if size == 1 else f'{start + 1}–{min(count, start + size)}'
+            self.page.addItem('슬롯 ' + label, start)
+        self.page.blockSignals(False)
+        self.page.setVisible(count > size)
+        self.show_page()
+
+    def show_page(self):
+        start = self.page.currentData() or 0
+        size = self.grid.currentData()
+        self.canvas.visible = slice(start, start + size)
+        self.focus(start if size == 1 else -1)
+
     def focus(self, i):
+        if i < 0 and self.canvas.frame and self.canvas.visible.stop == 1 + (self.canvas.visible.start or 0):
+            self.grid.setCurrentIndex(2 if len(self.canvas.frame) > 4 else 1)
+            return
         self.canvas.focus = i
         self.reindex()
         self.canvas.update()
@@ -411,6 +448,8 @@ class Observation(QWidget):
         rows = self.record.index[i][2]
         if self.canvas.focus >= 0:
             rows = [rows[self.canvas.focus]]
+        else:
+            rows = rows[self.canvas.visible]
         kinds = sorted({k for row in rows for k in row if self.filter.currentIndex() in (0, k + 1)})
         if kinds:
             self.marks.events[i] = kinds
@@ -426,7 +465,14 @@ class Observation(QWidget):
         if not self.record or not self.record.index:
             return
         rows = self.record.read(i)
+        first = self.canvas.frame is None
         self.canvas.frame = rows
+        if first:
+            self.grid.blockSignals(True)
+            self.grid.setCurrentIndex(2 if len(rows) > 4 else 1 if len(rows) > 1 else 0)
+            self.grid.blockSignals(False)
+            if len(rows) > 2:
+                self.layout_slots()
         self.canvas.update()
         self.clock.setText(f"{self.record.index[i][3]:.2f} s")
         self.diff.clear()

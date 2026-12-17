@@ -285,16 +285,22 @@ class Canvas(QWidget):
     focus = -1
     layers = LAYERS
     highlight = -1
+    visible = slice(None)
     clicked = Signal(int)
 
     def cells(self):
+        if not self.frame:
+            return
         rows = self.frame if isinstance(self.frame, list) else [self.frame]
         if self.focus >= 0:
             rows = [rows[self.focus]]
+        else:
+            rows = rows[self.visible]
         cols = 4 if len(rows) > 4 else 2 if len(rows) > 1 else 1
         w, h = self.width() // cols, self.height() // ((len(rows) + cols - 1) // cols)
         for i, f in enumerate(rows):
-            yield i, f, QRect(i % cols * w, i // cols * h, w - 1, h - 1)
+            slot = self.focus if self.focus >= 0 else i + (self.visible.start or 0)
+            yield slot, f, QRect(i % cols * w, i // cols * h, w - 1, h - 1)
 
     def mousePressEvent(self, event):
         if self.focus < 0:
