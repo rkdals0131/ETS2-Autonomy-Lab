@@ -115,7 +115,7 @@ class Episode:
         self.off = edge > .05
         self.all_zero += int(actions.all_zero[i])
         self.dropped += np.count_nonzero(mask[:, None] & (1, 2, 4, 8), axis=0)
-        self.log.write(_line(dict(stats, measured_edge_m=edge)))
+        self.log.write(_line(dict(stats, t=row.t, measured_edge_m=edge)))
 
     def finish(self, width):
         self.log.close()
