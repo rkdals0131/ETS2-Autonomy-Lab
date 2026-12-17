@@ -31,8 +31,9 @@ public:
 };
 
 struct Action {
-    std::array<float,80*4> trajectory;
-    std::array<float,80*2> controls;
+    const float* trajectory;
+    const float* controls;
+    int steps;
     int lever,intent;
     bool all_zero;
 };
@@ -44,6 +45,8 @@ struct Slot {
     std::shared_ptr<v3::History> observation;
     bool hybrid=false,finished=false,branch=false;
     int lever=0,intent=0;
+    std::string branch_out;
+    double branch_duration=0;
     void start();
     void advance();
     void submit(const Action& action);
@@ -59,8 +62,8 @@ struct Pool {
     void configure(int index,int argc,const char* const* argv,bool hybrid);
     void snapshot_copy(int source,int target);
     void detach();
-    void step();
-    void submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent);
+    void step(const uint8_t* active);
+    void submit(int steps,const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent);
 };
 
 template<class F> int call(Pool* pool,F fn) {

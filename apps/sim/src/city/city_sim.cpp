@@ -221,6 +221,26 @@ const planning::YieldDecision& CitySim::yield_decision() const {return planner_-
 const planning::YieldDecision& CitySim::yield_other() const {return planner_->c.yield_other;}
 std::string CitySim::decision() const {return planner_?planner_->c.decision:"";}
 
+void CitySim::open_logs() {
+    log_.reset();
+    if(!cfg_.out_dir.empty()) {
+        std::filesystem::create_directories(cfg_.out_dir);
+        log_=std::make_unique<Log>();
+        log_->episode.open((std::filesystem::path(cfg_.out_dir)/"episode.jsonl").string(),std::ios::binary);
+        log_->decisions.open((std::filesystem::path(cfg_.out_dir)/"decisions.jsonl").string(),std::ios::binary);
+        if(cfg_.planner_debug) log_->planner_debug.open((std::filesystem::path(cfg_.out_dir)/"planner_debug.jsonl").string(),std::ios::binary);
+        log_->next=t_>0?t_+cfg_.log_dt:0;
+        if(cfg_.samples) log_->trace.reserve(size_t((cfg_.episode_s-t_)/control_dt)+2);
+    }
+}
+
+void CitySim::record_branch(std::string directory,double duration) {
+    cfg_.out_dir=std::move(directory);
+    cfg_.episode_s=t_+duration;
+    wall_start_=std::chrono::steady_clock::now();
+    open_logs();
+}
+
 void CitySim::reset() {
     const auto reset_start=std::chrono::steady_clock::now();
     signals_.reset(graph_,cfg_.seed,cfg_.signal_plans);
@@ -390,16 +410,7 @@ void CitySim::reset() {
     traffic_.reset(&graph_,&signals_,cfg_.traffic_params,cfg_.seed);
     if(cfg_.traffic) traffic_.populate(ego_movers());
     else {auto p=cfg_.traffic_params;p.spawn=false;traffic_.reset(&graph_,&signals_,p,cfg_.seed);}
-    // Logs.
-    log_.reset();
-    if(!cfg_.out_dir.empty()) {
-        std::filesystem::create_directories(cfg_.out_dir);
-        log_=std::make_unique<Log>();
-        log_->episode.open((std::filesystem::path(cfg_.out_dir)/"episode.jsonl").string(),std::ios::binary);
-        log_->decisions.open((std::filesystem::path(cfg_.out_dir)/"decisions.jsonl").string(),std::ios::binary);
-        if(cfg_.planner_debug) log_->planner_debug.open((std::filesystem::path(cfg_.out_dir)/"planner_debug.jsonl").string(),std::ios::binary);
-        log_->trace.reserve(size_t(cfg_.episode_s/control_dt)+2);
-    }
+    open_logs();
     // The trace also for the intent's self-check (check_intents).
     c.trace=cfg_.planner_debug || c.yield_settings.intent!=planning::YieldSettings::Intent::Off;
     intent_checks_.clear();intent_keys_.clear();
@@ -1641,7 +1652,7 @@ bool CitySim::scene_due() const {
 }
 
 void CitySim::record_observation() {
-    if(log_) log_->trace.push_back({t_,x_,y_,yaw_,v_,hitch_,!has_policy() || stack_turn_});
+    if(cfg_.samples && log_) log_->trace.push_back({t_,x_,y_,yaw_,v_,hitch_,!has_policy() || stack_turn_});
     if(scene_due()) {
         const auto s0=std::chrono::steady_clock::now();
         sample_scene();

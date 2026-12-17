@@ -41,12 +41,12 @@ def library():
         "destroy": (None, handle),
         "error": (ct.c_char_p, handle),
         "configure": (count, handle, count, count, pointer(ct.c_char_p), count),
-        "step": (count, handle, pointer(Request), pointer(count)),
+        "step": (count, handle, pointer(Request), pointer(count), pointer(ct.c_uint8)),
         "pack": (count, handle, count, count, array(np.float32), pointer(Details)),
         "scene": (count, handle, count, pointer(ct.c_char_p)),
-        "submit": (count, handle, count, array(np.float32), array(np.float32), array(np.int32), array(np.uint8), array(np.int32)),
+        "submit": (count, handle, count, count, array(np.float32), array(np.float32), array(np.int32), array(np.uint8), array(np.int32)),
         "state": (count, handle, count, pointer(State)),
-        "snapshot_copy": (count, handle, count, count),
+        "snapshot_copy": (count, handle, count, count, ct.c_char_p, ct.c_double),
     }
     for name, (restype, *args) in signatures.items():
         f = getattr(lib, "city_vec_" + name)
@@ -92,15 +92,21 @@ class CityVec:
         self._call(self.lib.city_vec_configure, slot, len(args), argv, int(hybrid))
         self.count = 0
 
-    def step_until_policy(self, *, prepare=None):
+    def step_until_policy(self, *, slots=None, prepare=None):
         """슬롯을 순서대로 반환한다. 첫 장면을 만드는 동안 호출 스레드에서 정책을 준비할 수 있다."""
         if prepare is not None:
             with ThreadPoolExecutor(max_workers=1) as worker:
-                ready = worker.submit(self.step_until_policy)
+                ready = worker.submit(self.step_until_policy, slots=slots)
                 prepare()
                 return ready.result()
         n = ct.c_int()
-        self._call(self.lib.city_vec_step, self.rows, ct.byref(n))
+        # 선택하지 않은 슬롯은 시계와 미제출 요청을 그대로 보관한다.
+        mask = None
+        if slots is not None:
+            mask = (ct.c_uint8 * self.size)()
+            for i in slots:
+                mask[i] = 1
+        self._call(self.lib.city_vec_step, self.rows, ct.byref(n), mask)
         self.count = n.value
         return [self.rows[i].slot for i in range(self.count)]
 
@@ -121,10 +127,11 @@ class CityVec:
         n = self.count
         if intent is None:
             intent = lever
-        if (not n or traj.shape != (n, 80, 4) or controls.shape != (n, 80, 2)
+        steps = traj.shape[1] if traj.ndim == 3 else 0
+        if (not n or traj.shape != (n, steps, 4) or controls.shape != (n, steps, 2)
                 or lever.shape != (n,) or all_zero.shape != (n,) or intent.shape != (n,)):
             raise ValueError("응답 배열의 형태가 현재 요청과 다릅니다.")
-        self._call(self.lib.city_vec_submit, n, traj, controls, lever, all_zero, intent)
+        self._call(self.lib.city_vec_submit, n, steps, traj, controls, lever, all_zero, intent)
         self.count = 0
 
     def state(self, slot):
@@ -135,7 +142,7 @@ class CityVec:
         result["end"] = row.end.decode("utf-8")
         return result
 
-    def snapshot_copy(self, source, target):
+    def snapshot_copy(self, source, target, *, out=None, duration=0.):
         """현재 상태를 공유하고 첫 쓰기 전에 분리한다. 이후 step_until_policy로 요청을 다시 받는다."""
-        self._call(self.lib.city_vec_snapshot_copy, source, target)
+        self._call(self.lib.city_vec_snapshot_copy, source, target, str(out).encode() if out else None, duration)
         self.count = 0

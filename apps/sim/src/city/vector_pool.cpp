@@ -73,13 +73,13 @@ void Slot::submit(const Action& action) {
     const double v=sim->requested()->data.at("ego").at("v");
     Json path={{-.2,-std::max(.5,.2*v),0.,0.,v},{0.,0.,0.,0.,v}};
     Json steer=Json::array(),accel=Json::array();
-    for(size_t i=0;i<80;++i) {
+    for(int i=0;i<action.steps;++i) {
         const auto* p=&action.trajectory[4*i];
         if(i%2) path.push_back({(i+1)*.1,p[0],p[1],p[2],p[3]});
         steer.push_back(action.controls[2*i]);
         accel.push_back(action.controls[2*i+1]);
     }
-    steer.push_back(action.controls[158]);
+    steer.push_back(action.controls[2*(action.steps-1)]);
     Json reply={{"branch",hybrid?"v3-hybrid":"v3-raw"},{"lever",action.lever},
         {"traj",std::move(path)},{"controls",{{"dt",.1},{"steer",std::move(steer)},{"accel",std::move(accel)}}}};
     if(action.all_zero) reply["all_zero"]=true;
@@ -97,6 +97,8 @@ void Pool::snapshot_copy(int source,int target) {
         previous[target]=std::move(dst.sim);
     dst=src;
     dst.branch=true;
+    dst.branch_out.clear();
+    dst.branch_duration=0;
     waiting.clear();
 }
 
@@ -110,6 +112,7 @@ void Pool::detach() {
         auto obs=std::make_shared<v3::History>(*slot.observation);
         slot.sim=slot.sim->fork(std::move(previous[copies[j]]));
         slot.observation=std::move(obs);
+        if(!slot.branch_out.empty()) slot.sim->record_branch(std::move(slot.branch_out),slot.branch_duration);
         slot.branch=false;
     });
 }
@@ -146,22 +149,20 @@ void Pool::configure(int index,int argc,const char* const* argv,bool hybrid) {
     std::erase(waiting,index);
 }
 
-void Pool::step() {
+void Pool::step(const uint8_t* active) {
     // 응답을 기다리는 동안에는 읽기만 한다. 제출 직후의 분기는 전진 전에 분리한다.
     for(const auto& slot:slots) if(slot.branch && !slot.sim->requested()) {detach();break;}
-    workers.run(slots.size(),[&](size_t i){slots[i].advance();});
+    const auto enabled=[&](size_t i){return !active || active[i];};
+    workers.run(slots.size(),[&](size_t i){if(enabled(i)) slots[i].advance();});
     waiting.clear();
-    for(size_t i=0;i<slots.size();++i) if(slots[i].sim && slots[i].sim->requested()) waiting.push_back(int(i));
+    for(size_t i=0;i<slots.size();++i) if(enabled(i) && slots[i].sim && slots[i].sim->requested()) waiting.push_back(int(i));
 }
 
-void Pool::submit(const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent) {
+void Pool::submit(int steps,const float* traj,const float* controls,const int32_t* levers,const uint8_t* all_zero,const int32_t* intent) {
     detach();
     workers.run(waiting.size(),[&](size_t i) {
-        Action a;
-        std::copy_n(traj+i*320,320,a.trajectory.begin());
-        std::copy_n(controls+i*160,160,a.controls.begin());
-        a.all_zero=all_zero[i]!=0;
-        a.lever=a.all_zero?0:levers[i];a.intent=a.all_zero?0:intent[i];
+        const bool zero=all_zero[i]!=0;
+        Action a{traj+i*steps*4,controls+i*steps*2,steps,zero?0:levers[i],zero?0:intent[i],zero};
         slots[waiting[i]].submit(a);
     });
     waiting.clear();

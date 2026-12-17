@@ -12,7 +12,7 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 루트에서 `apps/learn/.venv-cuda/Scripts/python.exe -E apps/sim/python/vec_eval.py --plan apps/sim/scenarios/stage5_demo.json --out apps/sim/out/vec-demo --ets2-parity --model apps/learn/runs/v3-stage5/v3/r0_s5/best.pt --mode hybrid --batch-size 16`을 실행한다.
 개발용 V3 직접 제어 계획만 지원한다. `--model`과 `--mode`를 생략하면 계획의 가중치와 RAW·Hybrid 설정을 유지한다. 배치 크기는 1, 4, 8, 16, 32 중 고른다.
 새 폴더에 주행별 `metrics.json`, 정책 기록과 기존 GPS 요약, 배치 비용 `profile.json`을 남긴다. 반복 시험은 `--summary-only`로 워크벤치 이력만 보관한다.
-장면 덤프와 `--v3-audit`는 추가 비용이 든다. `CityVec.snapshot_copy`는 현재 상태를 공유하고 첫 쓰기 전에 분리한다. 분기 직후 `step_until_policy()`로 요청을 다시 받는다.
+장면 덤프와 `--v3-audit`는 추가 비용이 든다. `CityVec.snapshot_copy`는 현재 상태를 공유하고 첫 쓰기 전에 분리한다. 분기 직후 `step_until_policy(slots=[...])`로 지정한 슬롯만 전진시킬 수 있다. [Stage 5 분기 수집기](../learn/traj/v3_stage5_branches.py)는 원주행을 한 번만 진행하며 각 분기점에서 후보 두 개를 함께 실행한다.
 
 ## 도시 주행의 차량과 가상 시간
 

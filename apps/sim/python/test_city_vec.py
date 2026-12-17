@@ -114,6 +114,16 @@ class VectorCity(unittest.TestCase):
                 self.assertEqual(vec.scene(0), vec.scene(1))
                 vec.submit_actions(*fixed(2))
 
+            # 분기 수집 중 마지막 0.1초 요청이 원본의 시계나 미제출 장면을 바꾸지 않아야 한다.
+            vec.step_until_policy()
+            saved = signature(vec, 0), vec.scene(0)
+            self.assertEqual(vec.step_until_policy(slots=[1]), [1])
+            traj, controls, lever, zero = fixed(1)
+            vec.submit_actions(traj[:, :1], controls[:, :1], lever, zero)
+            self.assertEqual(vec.step_until_policy(slots=[1]), [1])
+            self.assertGreater(vec.state(1)["t"], vec.state(0)["t"])
+            self.assertEqual((signature(vec, 0), vec.scene(0)), saved)
+
 
 if __name__ == "__main__":
     if not maps_available():

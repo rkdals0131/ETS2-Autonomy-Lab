@@ -279,6 +279,7 @@ public:
     ~CitySim();
     CitySim& operator=(const CitySim&)=delete;
     std::shared_ptr<CitySim> fork(std::shared_ptr<CitySim> previous) const;
+    void record_branch(std::string directory,double duration);
     void reset();
     bool step();                               // one 50 Hz frame; false once the episode is over
     // 직접 제어에서만 정책 입력 경계에 멈춘다. 장면은 응답 제출 전까지 참조할 수 있다.
@@ -322,6 +323,7 @@ private:
     std::unique_ptr<LiveMap> live_;
     std::unique_ptr<LaneSource> lanes_;
     struct Log;std::unique_ptr<Log> log_;
+    void open_logs();
     void start_pose();
     void provider_update();
     void reload_ego_lane();

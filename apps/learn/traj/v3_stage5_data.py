@@ -114,12 +114,20 @@ def sample(scene):
 
 
 class Outcome:
-    def __init__(self, row, folder, samples):
+    def __init__(self, row, folder, samples, *, branch=None):
         cf.require_complete(folder)
         m = read(folder / "metrics.json")
         self.end, self.reason = m["sim_s"], m["end_reason"]
         if self.reason == "arrived":
             trace = loop.episode(folder)
+            # 메모리에서 분기한 주행은 분기 이후만 기록한다. GPS 진행률의 시작점은
+            # 원주행과 같아야 하므로 도착한 경우에만 앞 구간을 이어 붙인다.
+            if branch is not None:
+                role, t = branch
+                if t > 0 and trace[0, 0] > t:
+                    origin = next(p for r, p in sources(role) if r["name"] == row["name"])
+                    parent = loop.episode(origin)
+                    trace = np.concatenate((parent[parent[:, 0] <= t], trace))
             route = cf.REPO / row["args"][row["args"].index("--route") + 1]
             line = read(route).get("polyline")
             if not line or not m.get("goal_xy"):
@@ -238,7 +246,7 @@ def pack_pair(role, case, source=PAIR_ROOT):
     for k in (0, 1):
         folder = source / "branches" / role / f"{row['name']}-{case['index']}-{k}"
         with (folder / "post.jsonl").open() as f:
-            result = Outcome(row, folder, list(map(json.loads, f)))
+            result = Outcome(row, folder, list(map(json.loads, f)), branch=(role, case["t"]))
         value, reason = result.post(case["t"])
         if result.end < case["t"] + 8.0 - 1e-6 or value is None:
             print(f"8초 뒤 수익을 관측하지 못함 {folder} {result.reason}", flush=True)

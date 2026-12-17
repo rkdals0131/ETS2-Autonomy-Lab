@@ -1,15 +1,12 @@
-"""같은 장면까지 명령을 재생하고 8초 후보를 따른 뒤 부모 정책으로 30초 동안 주행한다."""
+"""원주행을 한 번 진행하면서 각 분기점에서 8초 후보와 이후 30초 정책 주행을 병렬로 실행한다."""
 
 import argparse
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from itertools import count
+from contextlib import ExitStack, closing
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
-import time
 
 import numpy as np
 import torch
@@ -18,7 +15,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from traj import scene as scenes, road_teacher, v3_stage5_data as data, v3_teacher as teacher
 from traj.v3_stage5_data import PAIR_ROOT as ROOT, cf, loop
-from traj.scene import tracking_answer
+from city_vec import CityVec
 from traj.v3_driver import V3Driver
 from mppi import planner, road
 
@@ -114,36 +111,30 @@ def extract(role, row, folder):
     history = deque(maxlen=21)
     prev, cases, last = None, [], {}
     start_used = False
-    with (dest / "prefix.jsonl").open("w", encoding="utf8") as f:
-        for i, r in enumerate(data.records(folder)):
-            scene, answer = r["scene"], r["answer"]
-            if scene["ego"]["v"] >= 1.5:
-                start_used = False
-            print(
-                json.dumps({k: v for k, v in answer.items() if k != "branches"}, separators=(",", ":")),
-                file=f,
-            )
-            if i % 10 == 0:
-                pair = candidates(decoder, scene, answer, rng)
-                if pair and not (pair[0] == "start" and start_used) and i - last.get(pair[0], -100) >= 50:
-                    kind, idx, controls, y = pair
-                    if kind == "start":
-                        start_used = True
-                    last[kind] = i
-                    obs, _ = data.v3_obs.observe(scene, history, prev)
-                    np.savez_compressed(
-                        dest / f"{i}.npz",
-                        **obs,
-                        paths=y.paths[idx].astype("f"),
-                        controls=controls[idx].astype("f"),
-                        steer=y.angles[idx] / planner.WHEEL_PER_APPLIED,
-                        safety=y.safety[idx],
-                    )
-                    state = {k: scene.get(k) for k in ("t", "pose", "ego", "stop", "lights", "objects")}
-                    data.save(dest / f"{i}.json", state)
-                    cases.append(dict(source=row["name"], index=i, t=scene["t"], kind=kind))
-            history.append(scene)
-            prev = scene, answer["traj"]
+    for i, r in enumerate(data.records(folder)):
+        scene, answer = r["scene"], r["answer"]
+        if scene["ego"]["v"] >= 1.5:
+            start_used = False
+        if i % 10 == 0:
+            pair = candidates(decoder, scene, answer, rng)
+            if pair and not (pair[0] == "start" and start_used) and i - last.get(pair[0], -100) >= 50:
+                kind, idx, controls, y = pair
+                if kind == "start":
+                    start_used = True
+                last[kind] = i
+                obs, _ = data.v3_obs.observe(scene, history, prev)
+                np.savez_compressed(
+                    dest / f"{i}.npz",
+                    **obs,
+                    paths=y.paths[idx].astype("f"),
+                    controls=controls[idx].astype("f"),
+                    safety=y.safety[idx],
+                )
+                state = {k: scene.get(k) for k in ("t", "pose", "ego", "stop", "lights", "objects")}
+                data.save(dest / f"{i}.json", state)
+                cases.append(dict(source=row["name"], index=i, t=scene["t"], kind=kind))
+        history.append(scene)
+        prev = scene, answer["traj"]
     data.save(dest / "cases.json", cases)
     return cases
 
@@ -211,147 +202,110 @@ def complete(role, parent, jobs):
     data.save(ROOT / f"{role}-observed.json", observed)
 
 
-def play(driver, role, case, k, conn, folder):
-    r = data.checked(role, case["row"])
-    src = ROOT / "cases" / role / r["name"]
+def apply_recorded(pool, answer):
+    """원주행 한 번을 진행할 때, 기록된 0.2초 궤적과 0.1초 제어 요청을 제출한다."""
+    path = np.asarray(answer["traj"], np.float32)
+    command = answer["controls"]
+    if command["dt"] != .1 or path.shape != (42, 5):
+        raise ValueError("직접 제어로 수집한 8초 계획이 필요합니다.")
+    trajectory = np.zeros((1, 80, 4), np.float32)
+    trajectory[0, 1::2] = path[2:, 1:]
+    controls = np.column_stack((command["steer"][:-1], command["accel"])).astype("f")
+    pool.submit_actions(trajectory, controls[None], np.array([answer.get("lever", 0)], np.int32),
+                        np.zeros(1, np.uint8))
+
+
+def play(pool, driver, decoder, role, case, targets):
+    """원본을 정지하고 같은 시각의 후보들을 실행한다. 8초 후부터 정책에 제어를 돌려준다."""
+    src = ROOT / "cases" / role / case["row"]["name"]
     idx = case["index"]
-    expected = data.read(src / f"{idx}.json")
+    start = scenes.finite_scene(pool.scene(0))
+    if any(start.get(key) != value for key, value in data.read(src / f"{idx}.json").items()):
+        raise ValueError(f"분기 시작 상태가 기록과 다릅니다. {src} {idx}")
     with np.load(src / f"{idx}.npz") as z:
-        path = z["paths"][k]
-        steer = z["steer"][k]
-        accel = z["controls"][k, :, 1]
-    driver.reset_episode(r["seed"])
-    with (src / "prefix.jsonl").open(encoding="utf8") as prefix, (folder / "post.jsonl").open("w") as log:
-        for i in count():
-            line = conn.recv_bytes()
-            if line == b"\n":
-                conn.send_bytes(b"done\n")
-                if i <= idx:
-                    raise RuntimeError(f"분기 전에 종료됨 {folder}")
-                return
-            if i < idx:
-                conn.send_bytes(next(prefix).encode())
-                continue
-            scene = scenes.finite_scene(json.loads(line))
-            if i == idx:
-                if any(scene.get(key) != value for key, value in expected.items()):
-                    raise ValueError(f"분기 시작 상태가 기록과 다름 {folder}")
-                xy = road.to_world(scene["pose"], path[:, :2])
-                yaw = path[:, 2] + scene["pose"][2]
-            if scene["t"] < case["t"] + 8.0 - 1e-6:
-                # 처음 정한 후보의 남은 구간을 현재 센서 시각과 좌표로 옮긴다.
-                j = round((scene["t"] - case["t"]) * 10)
-                pose = scene["pose"]
-                local = np.column_stack((road.to_ego(pose, xy[j:]), yaw[j:] - pose[2], path[j:, 3]))
-                answer = tracking_answer(scene, local)
-                answer["controls"] = dict(dt=.1, steer=np.append(steer[j:], steer[-1]).tolist(), accel=accel[j:].tolist())
-                driver.history.remember(scene, answer["traj"])
+        paths, commands = z["paths"], z["controls"]
+    angle = decoder.states(start, commands)[-1].numpy()
+    controls = np.stack((angle / planner.WHEEL_PER_APPLIED, commands[..., 1]), axis=-1).astype("f")
+    xy = [road.to_world(start["pose"], p[:, :2]) for p in paths]
+    yaw = paths[..., 2] + start["pose"][2]
+    with ExitStack() as files:
+        logs = {}
+        for k, folder in targets.items():
+            data.save(folder / "job.json", dict(k=k, case=case))
+            logs[k+1] = files.enter_context((folder / "post.jsonl").open("x", encoding="utf8"))
+            pool.snapshot_copy(0, k+1, out=folder, duration=38.)
+        while slots := pool.step_until_policy(slots=logs):
+            j = round((pool.rows[0].t - case["t"]) * 10)
+            if j < 80:
+                # 이전에 정한 후보의 남은 구간을 현재 장면의 좌표와 시각으로 옮긴다.
+                local = np.empty((len(slots), 80-j, 4), "f")
+                for i, slot in enumerate(slots):
+                    k, pose = slot-1, pool.scene(slot)["pose"]
+                    local[i, :, :2] = road.to_ego(pose, xy[k][j:])
+                    local[i, :, 2] = yaw[k, j:] - pose[2]
+                    local[i, :, 3] = paths[k, j:, 3]
+                pool.submit_actions(local, controls[np.subtract(slots, 1), j:],
+                                    np.zeros(len(slots), np.int32), np.zeros(len(slots), np.uint8))
             else:
-                answer = driver.solve(scene)
-                print(json.dumps(data.sample(scene)), file=log)
-            conn.send_bytes((json.dumps(answer, allow_nan=False) + "\n").encode())
-
-
-def worker(role, parent):
-    from multiprocessing.connection import Listener
-
-    driver = V3Driver(parent, value_weight=0.0)
-    driver.capture()
-    for line in sys.stdin:
-        pipe, path, _ = json.loads(line)
-        folder = Path(path)
-        job = data.read(folder / "job.json")
-        with Listener(rf"\\.\pipe\{pipe}", family="AF_PIPE") as server, server.accept() as conn:
-            play(driver, role, job["case"], job["k"], conn, folder)
+                driver.pack(pool)
+                driver.enqueue(len(slots))
+                for slot in slots:
+                    print(json.dumps(data.sample(pool.scene(slot))), file=logs[slot])
+                driver.collect().submit(pool)
+    for folder in targets.values():
+        cf.require_complete(folder)
 
 
 def drive(role, parent, jobs, cases):
-    cb = loop.CB
-    dest = ROOT / "branches" / role
-    dest.mkdir(parents=True, exist_ok=True)
-    todo = deque()
+    """같은 원주행의 모든 분기점을 시각순으로 방문한다. 각 후보는 새 파일에만 쓴다."""
+    cf.reject_locked(parent)
+    todo = {}
     for case in cases:
-        r = data.checked(role, case["row"])
+        row = data.checked(role, case["row"])
         for k in (0, 1):
-            name = f"{r['name']}-{case['index']}-{k}"
-            folder = dest / name
+            folder = ROOT / "branches" / role / f"{row['name']}-{case['index']}-{k}"
             if folder.exists():
                 cf.require_complete(folder)
                 continue
-            todo.append((case, k, name))
-    flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS
-    providers = loop.Providers(str(cb.DEFAULT_PROVIDER), cb.DEFAULT_GAME, cf.REPO, dest, flags)
-    workers = loop.MppiWorkers(cf.REPO, dest, flags)
-    cmd = subprocess.list2cmdline(
-        [
-            sys.executable,
-            "-E",
-            str(Path(__file__).resolve()),
-            "worker",
-            role,
-            "--parent",
-            str(parent.resolve()),
-        ]
-    )
-    active = {}
-    try:
-        while todo or active:
-            while todo and len(active) < jobs:
-                slot = next(i for i in range(jobs) if i not in active)
-                case, k, name = todo.popleft()
-                folder = dest / name
-                data.save(folder / "job.json", dict(k=k, case=case))
-                policy = workers.command(slot, dict(name=name, policy="v3", model=str(parent)), cmd)
-                args = loop.parity_args(case["row"]["args"])
-                args[args.index("--seconds") + 1] = str(round(case["t"] + 38.0, 3))
-                params = [
-                    str(cf.REPO / "apps/sim/build/sim_city.exe"),
-                    *args,
-                    "--provider",
-                    str(cb.DEFAULT_PROVIDER),
-                    "--provider-pipe",
-                    providers.pipe(slot),
-                    "--game",
-                    cb.DEFAULT_GAME,
-                    "--out",
-                    str(folder),
-                    "--no-samples",
-                    "--traj-policy",
-                    policy,
-                ]
-                with (folder / "sim.log").open("xb") as log:
-                    proc = subprocess.Popen(
-                        params,
-                        cwd=cf.REPO,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                        env=cb._env(),
-                        creationflags=flags,
-                    )
-                active[slot] = proc, folder
-            time.sleep(0.2)
-            for slot, (proc, folder) in list(active.items()):
-                if workers.died(slot, proc) or proc.poll() not in (None, 0):
-                    raise RuntimeError(folder)
-                if proc.poll() == 0:
-                    cf.require_complete(folder)
-                    del active[slot]
-                    print(folder.name, len(todo), flush=True)
-    finally:
-        for proc, _ in active.values():
-            cf.stop_sim(proc)
-        workers.close()
-        providers.close()
+            points = todo.setdefault(row["name"], {})
+            points.setdefault(case["index"], (case, {}))[1][k] = folder
+    if not todo:
+        return
+    sources = {row["name"]: folder for row, folder in data.sources(role)}
+    driver = V3Driver(parent, value_weight=0., batch_size=2)
+    decoder = teacher.CoupledDecoder()
+    with CityVec(3, threads=jobs) as pool:
+        for name, points in todo.items():
+            row = next(iter(points.values()))[0]["row"]
+            args = loop.parity_args(row["args"])
+            for opt in ("--graph", "--junctions", "--route", "--signals"):
+                if opt in args:
+                    pos = args.index(opt)+1
+                    args[pos] = str(cf.REPO / args[pos])
+            last = max(points)
+            # 마지막 기록 시각도 종료 전에 분기할 수 있도록 원주행의 시간 한계를 뒤로 둔다.
+            args[args.index("--seconds")+1] = str(points[last][0]["t"] + 38.)
+            pool.configure(0, args, hybrid=False)
+            with closing(data.records(sources[name])) as records:
+                for i in range(last+1):
+                    if not pool.step_until_policy(slots=[0], prepare=driver.capture if driver.graph is None else None):
+                        raise RuntimeError(f"분기 전에 원주행이 끝났습니다. {name} {i}")
+                    if i in points:
+                        play(pool, driver, decoder, role, *points[i])
+                        if i == last:
+                            break
+                        pool.step_until_policy(slots=[0])
+                    apply_recorded(pool, next(records)["answer"])
+            print(name, len(points), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["plan", "drive", "worker", "complete"])
+    parser.add_argument("task", choices=["plan", "drive", "complete"])
     parser.add_argument("role", choices=["train", "dev"])
     parser.add_argument("--parent", type=Path)
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--serve", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(1)
     if args.task == "plan":
@@ -360,5 +314,3 @@ if __name__ == "__main__":
         drive(args.role, args.parent, args.jobs, data.read(ROOT / f"{args.role}-branches.json")[: args.limit])
     elif args.task == "complete":
         complete(args.role, args.parent, args.jobs)
-    else:
-        worker(args.role, args.parent)

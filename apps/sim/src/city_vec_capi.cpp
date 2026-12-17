@@ -29,9 +29,9 @@ CITY_API int city_vec_configure(Pool* pool,int slot,int argc,const char* const* 
     return city::call(pool,[&]{pool->configure(slot,argc,argv,hybrid!=0);});
 }
 
-CITY_API int city_vec_step(Pool* pool,Request* rows,int* count) {
+CITY_API int city_vec_step(Pool* pool,Request* rows,int* count,const uint8_t* active) {
     return city::call(pool,[&]{
-        pool->step();
+        pool->step(active);
         *count=int(pool->waiting.size());
         for(int i=0;i<*count;++i) {
             const int j=pool->waiting[i];
@@ -67,11 +67,12 @@ CITY_API int city_vec_scene(Pool* pool,int index,const char** data) {
     });
 }
 
-CITY_API int city_vec_submit(Pool* pool,int count,const float* trajectory,const float* controls,
+CITY_API int city_vec_submit(Pool* pool,int count,int steps,const float* trajectory,const float* controls,
                               const int32_t* levers,const uint8_t* all_zero,const int32_t* intent) {
     return city::call(pool,[&]{
         if(count!=int(pool->waiting.size())) throw std::invalid_argument("대기 중인 슬롯 수와 응답 수가 다릅니다.");
-        pool->submit(trajectory,controls,levers,all_zero,intent);
+        if(steps<1 || steps>80) throw std::invalid_argument("제어열은 1~80개 시점이어야 합니다.");
+        pool->submit(steps,trajectory,controls,levers,all_zero,intent);
     });
 }
 
@@ -87,6 +88,14 @@ CITY_API int city_vec_state(Pool* pool,int slot,State* state) {
     });
 }
 
-CITY_API int city_vec_snapshot_copy(Pool* pool,int source,int target) {
-    return city::call(pool,[&]{pool->snapshot_copy(source,target);});
+CITY_API int city_vec_snapshot_copy(Pool* pool,int source,int target,const char* out,double duration) {
+    return city::call(pool,[&]{
+        if(out && !(duration>0 && std::isfinite(duration))) throw std::invalid_argument("분기 기록에는 양의 주행 시간이 필요합니다.");
+        pool->snapshot_copy(source,target);
+        if(out) {
+            auto& branch=pool->slots[target];
+            branch.branch_out=out;
+            branch.branch_duration=duration;
+        }
+    });
 }
