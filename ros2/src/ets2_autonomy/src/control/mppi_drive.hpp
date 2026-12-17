@@ -60,9 +60,10 @@ inline std::optional<Answer> answer_from(const nlohmann::json& m,std::string& wh
     } catch(const std::exception& e) {why=std::string("unreadable: ")+e.what();return std::nullopt;}
 }
 
-enum class Why {Drives,Off,MakeRoom,ZoneDetour,NotDriveMode,ChildExit,NoAnswer,Invalid,Stale,AccOff,AccNotMpc,AccEmergency,LccOff,DriverSteering,AbsoluteSteering,NoSteeringFeedback};
+enum class Why {Drives,Off,MakeRoom,ZoneDetour,NotDriveMode,ChildExit,NoAnswer,Invalid,Stale,AccOff,AccNotMpc,AccEmergency,LccOff,DriverSteering,AbsoluteSteering,NoSteeringFeedback,NoLane};
 inline const char* why_name(Why w) {
     switch(w) {
+        case Why::NoLane: return "no_lane";
         case Why::Drives: return "drives";
         case Why::Off: return "off";
         case Why::MakeRoom: return "make_room";
@@ -92,7 +93,7 @@ inline const char* why_name(Why w) {
 struct Frame {
     bool drive=false;bool make_room=false,zone_detour=false;bool answer=false;bool planner_drive=false;bool invalid=false;bool child_alive=true;double answer_age_s=INFINITY;
     bool acc_run=false,acc_mpc=false,acc_emergency=false;
-    bool lcc=false,driver_steering=false,relative_steering=false,steering_feedback=false;
+    bool lcc=false,driver_steering=false,relative_steering=false,steering_feedback=false,no_lane=false;
 };
 struct Settings {double max_age_s=.3;};
 
@@ -102,6 +103,7 @@ inline Why gate(const Frame& f,const Settings& s,bool zone_hold=false) {
     if(f.make_room) return Why::MakeRoom;
     // 우회 기동을 시작하기 전에도 정지 요청은 ACC가 맡는다.
     if(f.zone_detour || zone_hold) return Why::ZoneDetour;
+    if(f.no_lane) return Why::NoLane;
     if(!f.child_alive) return Why::ChildExit;
     if(f.invalid) return Why::Invalid;
     if(!f.answer) return Why::NoAnswer;

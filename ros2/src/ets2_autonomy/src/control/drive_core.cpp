@@ -54,7 +54,7 @@ struct DriveEpoch {
     lane_change_log::Log change_log;
     double change_start_offset=0;
     TrajReference mppi_ref;
-    bool mppi_ref_last=false,mppi_driving=false;
+    bool mppi_ref_last=false,mppi_driving=false,lost_policy_road=false;
     long long mppi_off_path=0;
     mppi::DirectDrive direct;
     DriverSteering driver_stick;
@@ -214,11 +214,25 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
                   std::abs(offset)<=std::abs(change_start_offset)+lane->width/2) :
                 mppi::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
             std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
-            if(refind && frame.map) found=find_lane();
+            const auto& branch=mppi_state.answer->branch;
+            const bool lost=(branch=="v3-hybrid" || branch=="v3-raw") && !driver_steering &&
+                mppi::diverged(offset,frame.ego_yaw-lane->heading(p.s),lane->width,lane_change.changing!=0);
+            if((refind || lost) && frame.map) found=find_lane();
+            if(lost) {
+                auto& fresh=found.first;
+                if(!fresh || std::cos(frame.ego_yaw-fresh->heading(fresh->progress))<std::cos(along_lane_rad)) {
+                    log<<"V3: lost path "<<lane->path_id<<" at offset "<<offset<<" m, no aligned replacement\n";
+                    lost_policy_road=true;
+                    lane_problem="no lane: diverged from policy road";
+                    lane.reset();merge.reset();mppi_ref.clear();mppi_off_path=0;
+                    return false;
+                }
+                merge.reset();
+            }
             if(auto& [fresh,side]=found;fresh) {
                 result.refound=left_to;
                 log<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(left_to<0?"left":"right")<<" ("<<offset<<" m): lane in use path "
-                         <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file ("<<(driver_steering?"the driver steers":"the lane ends under the truck")<<")"<<'\n';
+                         <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file ("<<(driver_steering?"the driver steers":lost?"diverged from road":"the lane ends under the truck")<<")"<<'\n';
                 lane=std::move(fresh);lane_side=side;result.lane_found=true;mppi_off_path=0;
             } else if(mppi_off_path!=lane->path_id) {
                 mppi_off_path=lane->path_id;result.kept=true;
@@ -401,6 +415,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const int signal=frame.lever && std::abs(*frame.lever)==1?*frame.lever:0;
     const auto wanted_signal=frame.wanted_signal;
     const bool mppi_ref_on=update_lane(owner,frame,result,log,rear,signal,driver_steering);
+    if(lane) lost_policy_road=false;
     const auto ref_at=[&](double s) {
         if(mppi_ref_on) if(const auto r=mppi_ref.reference(s)) return *r;
         return merge?merge->at(s):LaneMerge::Reference{0,0,0};
@@ -851,6 +866,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(!mppi_drive) {direct.now.reset();direct.why=mppi::Why::Off;}
     else {
         mppi::Frame f;
+        // LCC search alone is normal, including the policy's all-zero stop.
+        f.no_lane=lost_policy_road;
         f.drive=true;f.make_room=room && room->controlling();
         f.zone_detour=zone_drive && zone_drive->controlling();
         f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;

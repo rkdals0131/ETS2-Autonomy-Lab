@@ -489,6 +489,14 @@ int GtDrive::run() {
             // The session in autopilot mode or at the cruise speed, its end logged, the control released.
             const auto engage=[&](double speed)->End {
                 taken=0;std::tie(road.lane,road.lane_side)=find_lane(live);
+                // An explicit provider loss is different from a pending map update.
+                // Keep the driver's axes until a new road request with a valid lane.
+                if(pilot_mode && mppi_drive && !road.lane && is_no_lane_error(road.lane_problem) &&
+                   mppi_state.answer && (mppi_state.answer->branch=="v3-hybrid" || mppi_state.answer->branch=="v3-raw")) {
+                    last_attempt.result="failed";last_attempt.why=road.lane_problem;
+                    std::cout<<"V3: cannot engage on this road: "<<road.lane_problem<<std::endl;
+                    return End::Released;
+                }
                 // The autopilot drives: the yard session drops what it waited for, the arrival is new.
                 if(pilot_mode) {yard_arrived=false;yard_handover_pending=false;if(yard_session) yard_session->to_idle("the autopilot drives");}
                 End end=End::Released;

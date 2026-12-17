@@ -36,6 +36,13 @@ inline bool keep_lane(const LanePath& lane,bool moved,int side,bool driver_steer
            lane.project(x,y,lane.progress,lane.progress+LanePath::track_window_m).d<=.75*lane.width+1.5;
 }
 
+// The policy reference can follow the truck even after the truck has left
+// the selected road. Test physical overlap against the original lane instead.
+inline bool diverged(double offset,double heading_error,double width,bool changing) {
+    return !changing && std::abs(offset)>width/2+truck_half_width_m &&
+           offset*std::sin(heading_error)>0 && std::cos(heading_error)<std::cos(std::numbers::pi/6);
+}
+
 inline bool lane_frame(bool lane,const LaneFit& fit,bool steering) {return lane && (fit.on_lane || steering);}
 
 template<class LaneS>

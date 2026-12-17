@@ -590,4 +590,12 @@ TEST(MppiDrive,RetainedLaneUntilEndOrDriver) {
     EXPECT_FALSE(mppi::refind(lane,20,5,-1,false,local));
     EXPECT_TRUE(mppi::refind(lane,20,5,-1,true,local));
     EXPECT_TRUE(mppi::refind(lane,96,5,-1,false,local));
+    // 062241: an aligned adjacent lane and a recovery are not divergent turns.
+    EXPECT_FALSE(mppi::diverged(2.69,.06,4.5,false));
+    EXPECT_FALSE(mppi::diverged(-6.13,.71,4.5,false));
+    EXPECT_FALSE(mppi::diverged(-3.85,-.65,4.5,true));
+    EXPECT_TRUE(mppi::diverged(-3.85,-.65,4.5,false));
+    mppi::Frame f;
+    f.drive=true;f.no_lane=true;
+    EXPECT_EQ(mppi::gate(f,{}),mppi::Why::NoLane);
 }
