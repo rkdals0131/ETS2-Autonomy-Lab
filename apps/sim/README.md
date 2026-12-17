@@ -44,6 +44,23 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 
 [공용 주행 제어](../../ros2/src/ets2_autonomy/src/control/drive_core.hpp)는 차량마다 하나씩 두고 `DriveInput`의 시각에 맞춰 실행한다. GPU에서 여러 장면을 병렬로 계산하더라도 세계·차량 상태 갱신과 정책 추론만 묶고, 차로 전환이나 페달 결정은 각 차량의 코어가 수행한다.
 
+## 녹화와 SIL 대조
+
+저장소 루트에서 아래 명령을 실행한다. `--screen`은 봉인 지도 6개의 차로 외접 사각형과 자차 위치만 먼저 읽는다.
+녹화의 누적 위치 범위에 150m 여유를 더해 겹치면 즉시 제외한다. 좌표 접근 권한이 없으면 대신
+`--index 파일.json`으로 외부 판정 `{"decisions":{"녹화 폴더명":"allow"}}`을 준다. 누락은 보류한다.
+
+```powershell
+apps/learn/.venv-cuda/Scripts/python.exe apps/sim/python/bag_parity.py --screen
+```
+
+- 설치 버전과 일치하는 기존 SD 캐시를 `--sd 경로`로 지정한다. 기본 위치는 `apps/sim/out/rosbag-sil-parity/sdmap-cache.bin`이다.
+- `--inventory`로 입력만 확인하거나 `--name 녹화폴더명`으로 한 편을 선택한다. 입력 표는 자차·제어·지도·계획 응답·교통과 신호 순이다.
+- `--checkpoint 모델.pt --branches 1`은 뒤차가 관측된 방향지시 사건에서 두 차량을 차로에 투영한다. 뒤차의 목표 속도는 관측 초기 속도로 놓는다.
+  첫 사건의 16후보를 두 교통 성향에서 38초씩 실행한다. 다른 차량, 신호 위상과 운전자 입력까지 복원하지는 않는다.
+- 같은 출력 폴더의 실행별 `summary.json`에서 구간 지도상의 차로 폭 내 거리와 경로 연결 거리를 구별한다. `sanity.ok=false`는 경로 검증 실패다.
+  워크벤치 시뮬레이션에서 `plant.b3`를 열면 속도대·지평별 최대 오차 시점에 표시가 있다.
+
 ## 주행 기록 재생
 
 `pixi run test-city`로 빌드한 뒤 저장소 루트에서 실행한다. [추출기](python/sil_replay.py)는 MCAP을 읽기만 하며, [차량 재생기](src/plant_replay.cpp)는 ROS나 게임을 실행하지 않는다. 매번 새 출력 경로를 쓴다.
