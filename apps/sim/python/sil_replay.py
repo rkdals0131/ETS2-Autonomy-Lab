@@ -87,7 +87,8 @@ def extract_frames(bag, out):
                 continue
             r["stamp"] = stamp(m)
             r.update(t=t, frame=m.sdk_frame, v=m.speed_mps, a=m.acceleration_base_mps2[0],
-                     omega=m.angular_velocity_base_radps[2], rpm=m.engine_rpm, job=job)
+                     omega=m.angular_velocity_base_radps[2], rpm=m.engine_rpm, job=job,
+                     inputs=[m.steering, m.throttle, m.brake])
         elif k == "drive/state":
             r.update(armed=m.armed, active=m.active, epoch=m.epoch, seq=m.sequence, applied=m.steering_applied,
                      sm=m.steering_manual, tm=m.throttle_manual, bm=m.brake_manual)
@@ -288,6 +289,7 @@ def main():
     driver.add_argument("inputs", type=Path, nargs="+")
     driver.add_argument("--out", type=Path, required=True)
     driver.add_argument("--exe", type=Path, default=Path(__file__).resolve().parents[1]/"build"/"drive_replay")
+    driver.add_argument("--pre-546c216", action="store_true", help="이전 RoadMppi의 차로 재탐색 규칙을 대조할 때만 사용")
     driver.add_argument("--clock", choices=("logged", "delivered"), default="logged")
     test = actions.add_parser("regression")
     test.add_argument("plant_exe", type=Path)
@@ -297,7 +299,7 @@ def main():
         regression(args.plant_exe, args.drive_exe)
     if args.action == "drive":
         from replay_drive import drive
-        drive(args.inputs, args.out, args.exe, args.clock)
+        drive(args.inputs, args.out, args.exe, args.clock, historical=args.pre_546c216)
     if args.action == "plant":
         plant(args.inputs, args.out, args.exe)
     if args.action == "extract":

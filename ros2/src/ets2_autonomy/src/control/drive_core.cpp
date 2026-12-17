@@ -52,6 +52,7 @@ struct DriveEpoch {
     LccState lcc_machine;
     bool was_on_lane=false,was_kept=false,keep_said=false;
     lane_change_log::Log change_log;
+    double change_start_offset=0;
     TrajReference mppi_ref;
     bool mppi_ref_last=false,mppi_driving=false;
     long long mppi_off_path=0;
@@ -190,7 +191,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     result.change=change;
     if(change.start) {
         result.change_length=planned.length;result.change_offset=to.offset;mppi_off_path=0;
-        merge=planned;
+        merge=planned;change_start_offset=to.offset;
         lane=std::move(target);lane_side=lane_change.changing;
         log<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"
                  <<(planned_along==LaneAlong::LeavesAfterMerge?" (into a lane that leaves this one after the change: the path stays on the lanes)":"")
@@ -206,7 +207,12 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
             const double offset=lane->offset(x,y,p.s);
             const int left_to=offset>0?-1:1;
             const double front_m=frame.axles.front_x+settings->front_overhang_m-axles.rear_x;
-            const bool refind=mppi::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
+            // Before 546c216 an off-lane truck searched again unless a
+            // lane change was still approaching its target from the same side.
+            const bool refind=frame.replay_pre_546c216 ?
+                !(lane_change.changing && offset*change_start_offset>0 &&
+                  std::abs(offset)<=std::abs(change_start_offset)+lane->width/2) :
+                mppi::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
             std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
             if(refind && frame.map) found=find_lane();
             if(auto& [fresh,side]=found;fresh) {

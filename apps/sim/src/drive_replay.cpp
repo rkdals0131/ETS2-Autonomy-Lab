@@ -70,7 +70,7 @@ struct Replay {
         }
     }
 
-    Json tick(double t,const Json& r,const char* mode) {
+    Json tick(double t,const Json& r,const char* mode,bool historical) {
         integrate(t);
         const int next=r.at(mode);
         while(answer<next) {
@@ -83,6 +83,7 @@ struct Replay {
         for(const auto& v:r.at("actors")) actors.push_back({v.at(0),v.at(1),v.at(2),v.at(3),v.at(4),v.at(5),v.at(6),
             v.at(7),v.at(8),v.at(9),v.at(10).is_null()?NAN:v.at(10).get<double>(),v.at(11)});
         control::DriveInput in(policy,actors);
+        in.replay_pre_546c216=historical;
         in.axes=r.at("axes");in.direct=true;in.pilot_mode=true;in.paths_on=in.conflicts_on=in.make_room_on=true;
         in.settings.engage="autopilot";in.settings.speed_offset_percent=9;
         in.map=&lanes;
@@ -146,7 +147,8 @@ struct Replay {
 } // namespace
 
 int main(int argc,char** argv) try {
-    if(argc!=5) throw std::runtime_error("drive_replay input scratch output logged|delivered");
+    const bool historical=argc==6 && std::string(argv[5])=="--pre-546c216";
+    if(argc!=5 && !historical) throw std::runtime_error("drive_replay input scratch output logged|delivered [--pre-546c216]");
     std::ifstream input(fs::path(argv[1])/"drive.jsonl");
     if(!input) throw std::runtime_error("관측 파일을 열 수 없습니다");
     if(!fs::create_directory(argv[2])) throw std::runtime_error("차로 스냅샷에는 새 폴더가 필요합니다");
@@ -157,7 +159,7 @@ int main(int argc,char** argv) try {
     while(std::getline(input,line)) {
         const auto event=Json::parse(line);
         const auto type=event.at(0).get<std::string>();
-        if(type=="tick") output<<replay.tick(event.at(1),event.at(2),argv[4]).dump()<<'\n';
+        if(type=="tick") output<<replay.tick(event.at(1),event.at(2),argv[4],historical).dump()<<'\n';
         else replay.update(type,event.at(1),event.at(2));
     }
     output.close();

@@ -52,6 +52,7 @@ struct DriveInput {
     std::string turn_predictor="velocity";
     const prediction::PlannedPaths* planned=nullptr;
     bool direct=false;
+    bool replay_pre_546c216=false; // Historical RoadMppi replay only.
     mppi::Settings policy_settings;
     const mppi::State& policy;
     const std::vector<TrafficObject>& actors;

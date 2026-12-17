@@ -244,7 +244,7 @@ def score(source, simulation):
     return {k: summarize(rows) for k, rows in groups.items()}
 
 
-def drive(inputs, out, exe, mode):
+def drive(inputs, out, exe, mode, *, historical=False):
     import subprocess
     import tempfile
     out.mkdir(parents=True, exist_ok=False)
@@ -252,7 +252,7 @@ def drive(inputs, out, exe, mode):
     for source in inputs:
         output = out/(source.name+".jsonl")
         with tempfile.TemporaryDirectory(dir=out) as scratch:
-            subprocess.run([exe, source, scratch+"/map", output, mode], check=True)
+            subprocess.run([exe, source, scratch+"/map", output, mode, *(["--pre-546c216"] if historical else [])], check=True)
         results[source.name] = score(source, output)
         normal = results[source.name].get("normal")
         if not normal:

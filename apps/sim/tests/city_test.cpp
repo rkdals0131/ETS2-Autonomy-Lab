@@ -1784,12 +1784,14 @@ void CityPowertrain() {
         while(v>20/3.6 && n<10000) {p.advance(v,a,u,0,.02);++n;}
         return (70/3.6-v)/(.02*n);
     };
+    // docs/31: five retarder steps, coast, engine brake and four service points.
+    constexpr double tolerance=.035;
     const double measured[]{0,.40,.53,.69,.85,3.07};
     for(int r=0;r<=5;++r) {
         const double decel=through({0,0,r,false});
         const double low=steady(10,5,true,{0,0,r,false}),road=steady(40,10,true,{0,0,r,false});
         std::printf("retarder %d: solo 70-20 %.3f, single 10 %.3f, 40 %.3f m/s^2\n",r,decel,low,road);
-        if(r>0) CHECK_NEAR(decel,measured[r],.08);
+        if(r>0) CHECK_NEAR(decel,measured[r],tolerance);
         if(r<5) {
             const double slow=steady(10,5,true,{0,0,r},0,25760),moving=steady(40,10,true,{0,0,r},0,25760);
             std::printf("25.76 t coasting/retarder %d: 10 %.3f, 40 %.3f\n",r,slow,moving);
@@ -1801,8 +1803,8 @@ void CityPowertrain() {
         }
     }
     std::printf("solo coast 80 %.3f, engine 70-20 %.3f\n",steady(80,13,false,{}),through({0,0,0,true}));
-    CHECK_NEAR(steady(80,13,false,{}),-.29,.06);
-    CHECK_NEAR(through({0,0,0,true}),2.54,.08);
+    CHECK_NEAR(steady(80,13,false,{}),-.29,tolerance);
+    CHECK_NEAR(through({0,0,0,true}),2.54,tolerance);
     for(auto [gear,v]:{std::pair{3,2.0/3.6},std::pair{4,3.0/3.6}}) {
         sim::Powertrain rolling;
         rolling.reset(v,gear,20300,true,false,0,.02);
@@ -1815,9 +1817,9 @@ void CityPowertrain() {
     const double brake50=steady(50,10,true,{0,.05});
     std::printf("service 20 0.1 %.3f, 50 0.05 %.3f, 50 0.1 %.3f, ret3 + 0.05 %.3f\n",
                 brake20,brake50,steady(50,10,true,{0,.1}),steady(50,10,true,{0,.05,3}));
-    CHECK_NEAR(brake20,-1.81,.08);CHECK_NEAR(brake50,-1.38,.08);
-    CHECK_NEAR(steady(50,10,true,{0,.1}),-2.50,.08);
-    CHECK_NEAR(steady(50,10,true,{0,.05,3}),-1.61,.08);
+    CHECK_NEAR(brake20,-1.81,tolerance);CHECK_NEAR(brake50,-1.38,tolerance);
+    CHECK_NEAR(steady(50,10,true,{0,.1}),-2.50,tolerance);
+    CHECK_NEAR(steady(50,10,true,{0,.05,3}),-1.61,tolerance);
     CHECK(steady(50,10,true,{0,.1},0,35000)>steady(50,10,true,{0,.1}));
     CHECK_NEAR(steady(40,10,true,{},.05)-steady(40,10,true,{}),-.4903,.001);
     for(const auto kmh:{10.,40.}) {

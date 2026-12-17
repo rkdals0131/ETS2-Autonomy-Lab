@@ -189,7 +189,10 @@ struct Powertrain {
             // 두 기록에서 클러치가 열려 있는 저속 출발의 구동력은, 전진 시 완전히
             // 연결했을 때의 약 0.3~0.6배다. R1은 높은 감속비로 더 적게 전달한다.
             const double transfer=std::lerp(.30,.55,std::clamp(rev/rpm,0.,1.))*(reverse?.5:1.);
-            drive=.972*ratio*std::max(0.,torque)*transfer;
+            // R1 launches against the idle governor. Without this torque the
+            // slipping clutch can stall forever at small positive pedal inputs.
+            const double idle=reverse && gas>0 ? std::clamp(15*(550.-rev),0.,800.) : 0.;
+            drive=.972*ratio*std::max(idle,torque)*transfer;
         }
         constexpr double slopes[]{0,4.33,9.04,14.69,21.03,26.2};
         const double ret=slopes[u.retarder]*v*final_drive*final_drive/mass;
