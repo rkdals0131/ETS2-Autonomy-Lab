@@ -152,24 +152,12 @@ def connections():
         yield conn, folder, dump
 
 
-def preconnect(requests):
-    """Let the next simulator load its map while this policy serves the current drive."""
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(next, requests, None)
-        while current := pending.result():
-            pending = pool.submit(next, requests, None)
-            yield current
-
-
 def serve_mppi(args, view=None):
     """One Windows pipe per episode. Only the owning batch supplies paths, via stdin."""
     from contextlib import redirect_stderr
 
     policy = None
     requests = connections()
-    if view and args.view_channel:
-        requests = preconnect(requests)
     for conn, folder, dump in requests:
         start = time.perf_counter() if policy else START
         folder = Path(folder)
@@ -201,7 +189,6 @@ def main(argv=None):
     policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
     mp.add_argument("--view", choices=("gui", "capture"))
     mp.add_argument("--capture-frame", type=int, action="append", default=[])
-    mp.add_argument("--view-channel", help=argparse.SUPPRESS)
     mp.add_argument("--view-speed", type=float, default=1.)
     mp.add_argument("--v3-hybrid", action="store_true")
     mp.add_argument("--v3-value-weight", type=float)
@@ -285,8 +272,7 @@ def serve_scenes(policy, args, scenes, send, start, view):
             if "policy_error" not in answer:
                 policy.log_answer(scene)
         if view and "policy_error" not in answer:
-            if not view.show(scene, answer):
-                break
+            view.show(scene, answer)
         t = time.perf_counter()
         TIMES["write"] += t - t_answer
         if dump:

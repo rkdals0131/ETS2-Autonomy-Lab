@@ -6,11 +6,6 @@ from struct import Struct
 SIZE = Struct('<I')
 HEADER = Struct('<dddiiidII')
 BOX = Struct('<i5f')
-# The first three bytes hold speed, skip and first-frame state. The auto-reset event protects
-# the length and payload while copying, never while painting or inferring.
-RATE, ADVANCE, READY = range(3)
-PAUSE = 255
-NEXT, SKIPPED = 1, 2
 
 
 class Stream:

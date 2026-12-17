@@ -2,7 +2,7 @@
 
 [관찰 탭](../../tools/catalog/observation.py) [워크벤치](../../tools/catalog/workbench.py)
 [프레임 전달](../../apps/sim/viewer/frames.py) [화면](../../apps/sim/viewer/canvas.py)
-[직렬화](../../apps/sim/viewer/figure.py)
+[직렬화](../../apps/sim/viewer/figure.py) [주행 기록](../../apps/sim/viewer/replay.py)
 """
 from pathlib import Path
 import secrets
@@ -64,3 +64,44 @@ def test_job_close_releases_waiting_worker(monkeypatch):
         if process.state() != QProcess.NotRunning:
             process.kill()
             process.waitForFinished()
+
+
+def test_replay_transient_events_and_keyboard(tmp_path, monkeypatch):
+    """두 차량 표본 사이의 짧은 정책 탈락도 보존하고 사건을 양방향으로 탐색한다."""
+    import json
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]/'tools/catalog'))
+    from observation import Observation
+    app = QApplication.instance() or QApplication([])
+    rows = [dict(t=i*.2, ego=[i,0,0,5,i,0], acc=[6 if i==1 else 0]) for i in range(3)]
+    decisions = [dict(t=i*.1, choice=-1 if i==1 else 3, measured_edge_m=.051 if i==1 else .05,
+                      lever=-1 if i==1 else 0) for i in range(5)]
+    for name, data in [('episode',rows),('mppi',decisions),('decisions',[dict(t=.2,event='red light crossed')])]:
+        (tmp_path/(name+'.jsonl')).write_text(''.join(json.dumps(x)+'\n' for x in data))
+    metrics = tmp_path/'metrics.json'
+    metrics.write_text(json.dumps(dict(end_reason='collision',collisions=1,red_violations=1)))
+    tab = Observation()
+    try:
+        tab.load(metrics)
+        tab.show()
+        tab.activateWindow()
+        app.processEvents()
+        assert tab.marks.events == {1:[3,4,5],2:[1,2,6],4:[0]}
+        tab.jump(1)
+        assert tab.canvas.frame[0]['choice'] == -1
+        QTest.keyClick(tab,Qt.Key_Right)
+        assert tab.canvas.frame[0]['jerk'] == 5.
+        QTest.keyClick(tab,Qt.Key_Left)
+        assert tab.slider.value() == 1
+        tab.slider.setValue(4)
+        tab.jump(-1)
+        assert tab.slider.value() == 2
+        QTest.keyClick(tab,Qt.Key_Space)
+        assert not tab.paused
+        QTest.keyClick(tab,Qt.Key_Space)
+        assert tab.paused and tab.process.state()==QProcess.NotRunning
+    finally:
+        tab.shutdown()
+        tab.close()

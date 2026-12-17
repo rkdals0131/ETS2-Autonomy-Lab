@@ -8,7 +8,7 @@ from time import monotonic, sleep
 
 import numpy as np
 
-from .frames import ADVANCE, BOX, HEADER, NEXT, PAUSE, RATE, READY, SIZE, SKIPPED, Stream
+from .frames import BOX, HEADER, SIZE, Stream
 
 
 def ffmpeg_path():
@@ -33,7 +33,7 @@ class Figure:
         folder.mkdir(exist_ok=True, parents=True)
         self.model = Path(args.v3)
         self.policy = 'V3 hybrid' if args.v3_hybrid else 'V3 raw'
-        self.speed = None if args.view_channel else args.view_speed
+        self.speed = args.view_speed
         self.reset(folder)
         self.capture = args.view == 'capture'
         python = Path(__file__).resolve().parents[3]/'.pixi/envs/default/python.exe'
@@ -50,11 +50,10 @@ class Figure:
             sink.stdin.close()
             stack.callback(self.finish_video, sink)
         else:
-            name = args.view_channel or secrets.token_hex(16)
+            name = secrets.token_hex(16)
             self.stream = Stream(name)
             stack.callback(self.stream.close)
-            if not args.view_channel:
-                stack.enter_context(sp.Popen([*command, name], cwd=folder.parent, stdin=sp.PIPE,
+            stack.enter_context(sp.Popen([*command, name], cwd=folder.parent, stdin=sp.PIPE,
                                              stdout=sp.DEVNULL))
 
     def reset(self, folder):
@@ -70,23 +69,10 @@ class Figure:
         packet = encode(self.label, t, *frame)
         if self.capture:
             self.proc.stdin.write(SIZE.pack(len(packet)) + packet)
-            return True
-        controls = self.stream.data
-        while True:
-            if controls[ADVANCE] == NEXT:
-                controls[ADVANCE] = SKIPPED
-                return False
-            speed = self.speed if self.speed is not None else controls[RATE]
-            if speed == PAUSE and self.speed is None:
-                self.last = None
-                sleep(.01)
-                continue
-            now = monotonic()
-            due = self.due + (t-self.last)/speed if self.last is not None and speed else now
-            if due <= now:
-                self.last, self.due = t, max(due, now-.1)
-                break
-            sleep(min(.01, due-now))
+            return
+        now = monotonic()
+        due = self.due + (t-self.last)/self.speed if self.last is not None and self.speed else now
+        if due > now:
+            sleep(due-now)
+        self.last, self.due = t, max(due, monotonic()-.1)
         self.stream.publish(packet)
-        controls[READY] = 1
-        return True
