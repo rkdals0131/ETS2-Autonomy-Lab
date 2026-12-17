@@ -117,7 +117,7 @@ struct CityConfig {
     bool traj_lever=true;
     // 직접 제어에서 controls의 steer는 적용 조향 목표, accel은 ACC에 줄 가속 요청이다.
     // DriveCore가 제어권과 정지점을 확인한 뒤 조향 명령과 페달을 계산한다.
-    bool direct_control=false,ets2_parity=false;
+    bool direct_control=false,ets2_parity=false,in_process=false;
     const char* control_mode() const {return traj_policy.empty()?"stack":direct_control?"direct":"tracking";}
     bool traj_yaw=false;
 };
@@ -233,13 +233,20 @@ struct BodyBoxes {
     auto end() const {return begin()+count;}
 };
 
+CityConfig parse_options(int argc,const char* const* argv,bool batch=false);
+struct LiveMap;
+
 class CitySim {
 public:
     explicit CitySim(CityConfig config);
+    CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::unique_ptr<LiveMap> map);
     ~CitySim();
     CitySim(const CitySim&)=delete;CitySim& operator=(const CitySim&)=delete;
     void reset();
     bool step();                               // one 50 Hz frame; false once the episode is over
+    // 직접 제어에서만 정책 입력 경계에 멈춘다. 장면은 응답 제출 전까지 참조할 수 있다.
+    const PolicyClock::Scene* requested() const {return policy_clock_.request();}
+    void submit(nlohmann::json reply);
     void run();                                // to the end, then write metrics (and samples)
     void finish();                             // metrics.json, samples.jsonl, close logs
     // Each path is [seconds from now, local x, local y, relative yaw, speed, optional hitch].
@@ -275,7 +282,11 @@ public:
 private:
     struct Planner;std::unique_ptr<Planner> planner_;
     CityConfig cfg_;
-    Graph graph_;Signals signals_;CityTraffic traffic_;
+    double graph_load_ms_=0;
+    std::shared_ptr<const Graph> graph_owner_;
+    const Graph& graph_;
+    std::unique_ptr<LiveMap> live_;
+    Signals signals_;CityTraffic traffic_;
     std::unique_ptr<LaneSource> lanes_;
     double t_=0;long long frame_=0;bool done_=false;
     // Ego.
@@ -298,7 +309,6 @@ private:
     bool stopped_=false;StopEvent stop_now_;double moving_since_=0;
     double last_front_s_=NAN;long long last_front_path_=0;
     std::chrono::steady_clock::time_point wall_start_;
-    double graph_load_ms_=0;
     struct Log;std::unique_ptr<Log> log_;
     void start_pose();
     void provider_update();
@@ -345,6 +355,7 @@ private:
     void write_samples_meta() const;
     std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false,v3_=false;std::optional<int> policy_lever_;
     PolicyClock policy_clock_;
+    bool has_policy() const {return cfg_.in_process || policy_;}
     void advance_policy();
     nlohmann::json ask_policy(const nlohmann::json& scene);
     void receive_policy(PolicyClock::Answer answer);

@@ -221,8 +221,8 @@ public:
     // (another path_id whatever its revision, an older revision of this path_id: a restarted
     // provider numbers from 1 again, a reset, or more than the provider trimmed ahead of the
     // vehicle); the caller then loads the file as a new LanePath.
-    size_t extend(const std::string& file) {
-        const auto data=read(file);
+    size_t extend(const std::string& file) {return extend_data(read(file));}
+    size_t extend_data(const nlohmann::json& data) {
         check_no_lane(data);
         const auto next=data.value("revision",0LL);
         if(data.value("path_id",0LL)!=path_id) throw std::runtime_error("Lane file belongs to another path");

@@ -98,9 +98,17 @@ std::optional<Occupant> occupant(const LanePath& lane,const std::vector<Area>& a
 }
 
 size_t Turns::extend(LanePath& lane,const std::string& file) {
-    if(!holds(lane) || splices_.empty()) return lane.extend(file);
+    return extend_with(lane,[&](LanePath& path){return path.extend(file);});
+}
+
+size_t Turns::extend_data(LanePath& lane,const nlohmann::json& data) {
+    return extend_with(lane,[&](LanePath& path){return path.extend_data(data);});
+}
+
+template<class Append> size_t Turns::extend_with(LanePath& lane,Append append) {
+    if(!holds(lane) || splices_.empty()) return append(lane);
     const auto before=base_->points.size();
-    const auto added=base_->extend(file);
+    const auto added=append(*base_);
     lane.revision=base_->revision;lane.end_reason=base_->end_reason;
     if(added) {
         std::vector<std::array<double,2>> tail;

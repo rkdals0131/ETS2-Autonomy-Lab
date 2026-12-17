@@ -1,4 +1,5 @@
 #include "city/city_sim.hpp"
+#include "city/live_map.hpp"
 #include "city/drive_adapter.hpp"
 #include "city/planner_adapter.hpp"
 #include "control/drive_files.hpp"
@@ -137,6 +138,7 @@ struct CitySim::Planner {
     control::DriveCore drive;
     control::DriveOutput out;
     std::unique_ptr<control::DriveFiles> files;
+    control::DriveMap* map=nullptr;
     int lever=0;                       // the turn signal lever the planner commands
     std::string last_decision;
     std::string ego_stamp,lane_stamp;            // sizes and times of the lane files last parsed
@@ -159,7 +161,17 @@ struct CitySim::Log {
     std::vector<std::pair<double,nlohmann::json>> scenes;
 };
 
-CitySim::CitySim(CityConfig config):cfg_(std::move(config)) {
+CitySim::CitySim(CityConfig config):CitySim(std::move(config),{},{}) {}
+
+CitySim::CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::unique_ptr<LiveMap> map):
+    cfg_(std::move(config)),graph_owner_(std::move(graph)),graph_([this]() -> const Graph& {
+        if(!graph_owner_) {
+            const auto t0=std::chrono::steady_clock::now();
+            graph_owner_=std::make_shared<const Graph>(Graph::load(cfg_.graph_file,cfg_.junction_dump,cfg_.complete_prefabs));
+            graph_load_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+        }
+        return *graph_owner_;
+    }()),live_(std::move(map)) {
     if(cfg_.rig_mass_kg==0) cfg_.rig_mass_kg=cfg_.trailer?20300:11967;
     if(!(cfg_.rig_mass_kg>0 && std::isfinite(cfg_.rig_mass_kg)) ||
        (cfg_.start_gear && (cfg_.start_gear<2 || cfg_.start_gear>13)))
@@ -167,9 +179,7 @@ CitySim::CitySim(CityConfig config):cfg_(std::move(config)) {
     for(double delay:{cfg_.actuation_delay_ms,cfg_.policy_latency_ms})
         if(!(delay>=0 && delay<=cfg_.episode_s*1000 && std::isfinite(delay)))
             throw std::invalid_argument("지연은 0 이상이며 주행 시간 이내여야 합니다.");
-    const auto t0=std::chrono::steady_clock::now();
-    graph_=Graph::load(cfg_.graph_file,cfg_.junction_dump,cfg_.complete_prefabs);
-    graph_load_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+
 }
 
 CitySim::~CitySim()=default;
@@ -252,7 +262,7 @@ void CitySim::reset() {
     powertrain_.reset(v_,cfg_.start_gear,cfg_.rig_mass_kg,cfg_.trailer,cfg_.tag_down,cfg_.actuation_delay_ms/1000,control_dt);
     policy_clock_={};policy_clock_.latency=std::llround(cfg_.policy_latency_ms*1e6);
     policy_.reset();traj_=TrajFollow{};stack_turn_=v3_=false;policy_lever_.reset();
-    if(!cfg_.traj_policy.empty()) {
+    if(!cfg_.in_process && !cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
         if(cfg_.out_dir.empty()) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
         std::filesystem::create_directories(cfg_.out_dir);
@@ -263,7 +273,8 @@ void CitySim::reset() {
         } else policy_=std::make_unique<LineProcess>(cfg_.traj_policy,(std::filesystem::path(cfg_.out_dir)/"policy.log").string());
     }
     // Lane files.
-    if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
+    if(live_) lanes_.reset();
+    else if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
     else {
         ProviderLaneSource::Options o;
         o.dotnet=cfg_.dotnet;o.dll=cfg_.provider_dll;o.game=cfg_.game_dir;o.route_file=cfg_.route_file;o.pipe=cfg_.provider_pipe;
@@ -275,7 +286,8 @@ void CitySim::reset() {
     }
     P.drive.begin(v_);
     P.drive.junction_turns=junction_turn::Turns(turn_settings(cfg_));
-    if(drive_) P.files=std::make_unique<control::DriveFiles>(lanes_->path_file());
+    if(drive_ && !live_) P.files=std::make_unique<control::DriveFiles>(lanes_->path_file());
+    P.map=live_?static_cast<control::DriveMap*>(live_.get()):P.files.get();
     {
         const auto t0=std::chrono::steady_clock::now();
         provider_update();
@@ -283,7 +295,7 @@ void CitySim::reset() {
         metrics_.provider_ms=0;metrics_.provider_calls=0;
     }
     if(drive_) {
-        std::tie(P.drive.lane,P.drive.lane_side)=P.files->find(x_,y_,yaw_,P.drive.lane_problem);
+        std::tie(P.drive.lane,P.drive.lane_side)=P.map->find(x_,y_,yaw_,P.drive.lane_problem);
         if(P.drive.lane) ++metrics_.lateral.lane_finds;
         else if(!cfg_.direct_control) throw std::runtime_error("No lane file at the start ("+P.drive.lane_problem+")");
         plant_.x=x_;plant_.y=y_;plant_.yaw=yaw_;plant_.hitch=0;
@@ -357,7 +369,7 @@ void CitySim::reset() {
     c.trace=cfg_.planner_debug || c.yield_settings.intent!=planning::YieldSettings::Intent::Off;
     intent_checks_.clear();intent_keys_.clear();
     // 직접 제어는 첫 관측부터 추론을 예약한다. 응답이 도착하기 전에는 같은 게이트가 ACC를 선택한다.
-    const bool direct=policy_ && cfg_.direct_control;
+    const bool direct=has_policy() && cfg_.direct_control;
     if(direct) inject_due();
     objects_.clear();traffic_.objects(x_,y_,std::max(300.,cfg_.sample_radius_m+60),objects_);
     plan_tick();
@@ -433,7 +445,8 @@ void CitySim::start_pose() {
 
 void CitySim::provider_update() {
     const auto t0=std::chrono::steady_clock::now();
-    lanes_->update(x_,y_,z_,yaw_,t_);
+    if(live_) live_->update(x_,y_,z_,yaw_,t_);
+    else lanes_->update(x_,y_,z_,yaw_,t_);
     metrics_.provider_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.provider_calls;
     // 주행 모드에서는 DriveCore가 차로를 갱신한다.
@@ -463,7 +476,7 @@ bool CitySim::driver_tap() {
             // lead ahead, at any distance): after five in a row the episode is over (stuck).
             if(std::hypot(x_-tap_x_,y_-tap_y_)<.5) ++failed_taps_; else failed_taps_=0;
             tap_x_=x_;tap_y_=y_;
-            if(failed_taps_>=5 && !policy_) {done_=true;metrics_.end_reason="stuck";}
+            if(failed_taps_>=5 && !has_policy()) {done_=true;metrics_.end_reason="stuck";}
         }
     } else hold_since_=free_since_=-1;
     return t_<tap_until_;
@@ -923,7 +936,7 @@ void CitySim::plan_tick() {
     auto& input=P.obs;
     auto& ego=input.ego;
     input.t=t_;input.stamp_ns=std::llround(t_*1e9);
-    input.policy_drives=policy_ && cfg_.direct_control && !stack_turn_;
+    input.policy_drives=has_policy() && cfg_.direct_control && !stack_turn_;
     input.comparison_lever=policy_ && !cfg_.direct_control && !stack_turn_?policy_lever_:std::nullopt;
     observe_ego();
     input.objects=objects_;
@@ -947,23 +960,29 @@ void CitySim::plan_tick() {
     in_use.reset();
     if(P.drive.lane) in_use=planning::LaneInUse{P.drive.lane->path_id,P.drive.lane_side,drive_?P.out.goal.offset:P.drive.lane->offset(x_,y_,lane_s_)};
     if(P.core.lanes_due(t_,in_use)) {
-        const auto path=lanes_->path_file();
-        std::string stamp;
-        for(const auto& f:{path,side_file(path,"left"),side_file(path,"right")}) {
-            std::error_code e;
-            const auto size=std::filesystem::file_size(f,e);
-            const auto time=std::filesystem::last_write_time(f,e);
-            stamp+=std::to_string(e?0:size)+":"+std::to_string(e?0:time.time_since_epoch().count())+";";
-        }
-        if(stamp!=P.lane_stamp) {
-            P.lane_stamp=stamp;
-            local.files=std::make_shared<planning::LaneFiles>(planning::read_lane_files(path));
-            ++metrics_.planner_lane_loads;
+        if(live_) local.files=live_->lanes();
+        else {
+            const auto path=lanes_->path_file();
+            std::string stamp;
+            for(const auto& f:{path,side_file(path,"left"),side_file(path,"right")}) {
+                std::error_code e;
+                const auto size=std::filesystem::file_size(f,e);
+                const auto time=std::filesystem::last_write_time(f,e);
+                stamp+=std::to_string(e?0:size)+":"+std::to_string(e?0:time.time_since_epoch().count())+";";
+            }
+            if(stamp!=P.lane_stamp) {
+                P.lane_stamp=stamp;
+                local.files=std::make_shared<planning::LaneFiles>(planning::read_lane_files(path));
+                ++metrics_.planner_lane_loads;
+            }
         }
         if(cfg_.direct_control) {
             local.extra.clear();
             const auto& lane=planning::lane_file(*local.files,planning::lane_in_use_file(*local.files,in_use,ego.x,ego.y)).lane;
-            local.extra=planning::scene::scene_file_lanes(planning::read_map_json(side_file(path,"scene")),lane?lane->width:3.5);
+            if(live_) {
+                if(const auto map=live_->scene();map.json)
+                    local.extra=planning::scene::scene_file_lanes(*map.json,lane?lane->width:3.5);
+            } else local.extra=planning::scene::scene_file_lanes(planning::read_map_json(side_file(lanes_->path_file(),"scene")),lane?lane->width:3.5);
         }
     }
     // The game's limit now: the last speed_limit event the front bumper passed on drive_speed's lane,
@@ -1005,7 +1024,7 @@ void CitySim::plan_tick() {
     }
     check_intents();
     if(!drive_) P.lever=(plan.lever.command>0)-(plan.lever.command<0);
-    else if(!cfg_.direct_control && policy_ && !stack_turn_ && !cfg_.traj_lever && !c.planner_lever) P.wanted=0;
+    else if(!cfg_.direct_control && has_policy() && !stack_turn_ && !cfg_.traj_lever && !c.planner_lever) P.wanted=0;
     ++metrics_.planner_ticks;
     // Red lights the front bumper crossed since the last tick.
     if(w.lane) {
@@ -1047,10 +1066,10 @@ void CitySim::control() {
     control::DriveInput input(P.answers,objects_);
     input.now=control::DriveInput::Clock::time_point(std::chrono::nanoseconds(std::llround(t_*1e9)));
     input.signal_t=input.t=t_;input.dt=control_dt;
-    input.direct=cfg_.direct_control && policy_ && !stack_turn_;
+    input.direct=cfg_.direct_control && has_policy() && !stack_turn_;
     input.pilot_mode=cfg_.direct_control;
     input.settings=P.obs.speed_settings;
-    input.map=P.files.get();input.planned=P.planned.get();
+    input.map=P.map;input.planned=P.planned.get();
     input.cap_on=cfg_.junction_cap;input.paths_on=cfg_.junction_paths;input.conflicts_on=cfg_.turn_conflicts;
     input.turn_predictor=cfg_.turn_predictor;input.preview_on=cfg_.limit_preview;
     input.make_room_on=drive_ && cfg_.make_room;
@@ -1272,9 +1291,10 @@ bool CitySim::step() {
     if(int(std::lround(t_*100))%10==0) watch_turns();
     t_+=control_dt;++frame_;++metrics_.control_steps;metrics_.sim_s=t_;
     if(collides()) {++metrics_.collisions;done_=true;metrics_.end_reason="collision";}
-    if(policy_) advance_policy();
+    if(has_policy()) advance_policy();
     if(frame_%planner_every==0) plan_tick();
     measure_stops();
+    if(!log_ && cfg_.in_process) record_observation();
     if(log_) {
         const auto l0=std::chrono::steady_clock::now();
         write_log();
@@ -1633,12 +1653,11 @@ void CitySim::close_turn(CityMetrics::Turn& u) {
 }
 
 bool CitySim::scene_due() const {
-    return (cfg_.samples || policy_) && frame_%std::max(1LL,std::llround(cfg_.sample_every_s/control_dt))==0;
+    return (cfg_.samples || has_policy()) && frame_%std::max(1LL,std::llround(cfg_.sample_every_s/control_dt))==0;
 }
 
 void CitySim::record_observation() {
-    auto& L=*log_;
-    L.trace.push_back({t_,x_,y_,yaw_,v_,hitch_,!policy_ || stack_turn_});
+    if(log_) log_->trace.push_back({t_,x_,y_,yaw_,v_,hitch_,!has_policy() || stack_turn_});
     if(scene_due()) {
         const auto s0=std::chrono::steady_clock::now();
         sample_scene();
@@ -1723,7 +1742,7 @@ void CitySim::observe_ego() {
 }
 
 void CitySim::sample_scene() {
-    auto& P=*planner_;auto& L=*log_;
+    auto& P=*planner_;
     namespace S=planning::scene;
     auto& obs=P.obs;
     if(obs.t!=t_) {obs.t=t_;observe_ego();}
@@ -1754,13 +1773,13 @@ void CitySim::sample_scene() {
     std::string wait;
     auto scene=obs.request_scene && frame_%planner_every==0?std::move(P.scene):P.core.make_scene(obs,wait);
     if(scene.is_null()) return;
-    if(policy_) {
+    if(has_policy()) {
         auto input=cfg_.samples?scene:std::move(scene);
         policy_clock_.offer({std::llround(t_*1e9),std::move(input)});
         advance_policy();
-        if(!L.trace.empty()) L.trace.back().stack=stack_turn_;
+        if(log_ && !log_->trace.empty()) log_->trace.back().stack=stack_turn_;
     }
-    if(cfg_.samples) L.scenes.push_back({t_,std::move(scene)});
+    if(cfg_.samples) log_->scenes.push_back({t_,std::move(scene)});
 }
 
 namespace {
@@ -1969,8 +1988,17 @@ nlohmann::json CitySim::run_branches(const nlohmann::json& branches,double durat
 }
 
 void CitySim::advance_policy() {
-    policy_clock_.advance(std::llround(t_*1e9),[this](const auto& scene){return ask_policy(scene);},
-                          [this](auto answer){receive_policy(std::move(answer));});
+    const auto now=std::llround(t_*1e9);
+    const auto deliver=[this](auto answer){receive_policy(std::move(answer));};
+    if(cfg_.in_process) policy_clock_.deliver_ready(now,deliver);
+    else policy_clock_.advance(now,[this](const auto& scene){return ask_policy(scene);},deliver);
+}
+
+void CitySim::submit(nlohmann::json reply) {
+    if(!cfg_.in_process || !requested()) throw std::logic_error("응답을 기다리는 정책 요청이 없습니다.");
+    ++metrics_.policy_calls;
+    policy_clock_.submit(std::move(reply));
+    advance_policy();
 }
 
 nlohmann::json CitySim::ask_policy(const nlohmann::json& scene) {
@@ -2066,7 +2094,7 @@ void CitySim::finish() {
         for(auto& [t,scene]:L.scenes) {
             const auto now=at(t);
             if(!now || !at(t+cfg_.sample_future_s)) continue;
-            if(policy_) {
+            if(has_policy()) {
                 const size_t i0=trace_index(t),i1=trace_index(t+cfg_.sample_future_s);
                 bool all_stack=true;
                 for(size_t i=i0;i<i1 && all_stack;++i) all_stack=L.trace[i].stack;
@@ -2156,7 +2184,7 @@ void CitySim::finish() {
                       {"mpc_frames",{{"off",l.mpc_status[0]},{"mpc",l.mpc_status[1]},{"qp_fallback",l.mpc_status[2]},{"low_speed",l.mpc_status[3]},{"bad_input",l.mpc_status[4]}}},
                       {"lane_changes",{{"started",l.changes_started},{"done",l.changes_done},{"interrupted",l.changes_interrupted}}},
                       {"lane_finds",l.lane_finds},{"lane_takeovers",l.lane_takeovers},{"samples",e.size()}};
-        if(policy_) {m["lateral"]["lane_changes"]["kept_on_target"]=l.changes_kept;m["lateral"]["lanes_kept"]=l.lanes_kept;m["lateral"]["policy_refinds"]=l.policy_refinds;}
+        if(has_policy()) {m["lateral"]["lane_changes"]["kept_on_target"]=l.changes_kept;m["lateral"]["lanes_kept"]=l.lanes_kept;m["lateral"]["policy_refinds"]=l.policy_refinds;}
     }
     {
         // The turns (CityMetrics::Turn) with the truck's stops and the AI held by it in each one's time,
@@ -2244,13 +2272,13 @@ void CitySim::finish() {
         m["final_goal_distance_m"]=round_to(std::hypot(goal[0]-x_,goal[1]-y_),.1);
     }
     m["samples_written"]=metrics_.samples_written;
-    if(policy_) {
+    if(has_policy()) {
         const auto& cmd=cfg_.traj_policy;
         m["policy"]={{"control",cfg_.direct_control?"direct":"tracking"},{"command",cmd.starts_with("pipe:")?cmd.substr(cmd.find(' ')+1):cmd},{"calls",metrics_.policy_calls},
                      {"ms",round_to(metrics_.policy_ms,.1)},{"max_ms",round_to(metrics_.policy_max_ms,.1)}};
     }
     m["actuation_delay_ms"]=cfg_.actuation_delay_ms;
-    if(policy_) {
+    if(has_policy()) {
         m["policy"]["latency_ms"]=cfg_.policy_latency_ms;
         m["policy"]["dropped"]=policy_clock_.dropped;
         for(const auto& [age,count]:planner_->age_ms) m["policy"]["age_ms"][std::to_string(age)]=count;

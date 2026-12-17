@@ -19,25 +19,40 @@ public:
         pending_=std::move(scene);
     }
 
+    // 추론 시작과 응답 제출 사이에 다른 환경도 같은 시각까지 전진할 수 있다.
+    const Scene* request() const {return started_?&*started_:nullptr;}
+
+    void submit(nlohmann::json reply) {
+        const auto& s=*request();
+        const auto start=std::max(free_at_,s.stamp);
+        running_=Answer{s.stamp,start+latency,s.data.at("pose"),std::move(reply),s.data.at("ego").at("v")};
+        started_.reset();
+    }
+
+    template<class Deliver>
+    void deliver_ready(int64_t now,Deliver deliver) {
+        if(running_) {
+            if(running_->ready>now) return;
+            free_at_=running_->ready;
+            deliver(std::move(*running_));
+            running_.reset();
+        }
+        // 이 시각에 추론을 시작할 장면은 이미 결정됐다. 배치 응답을 기다리는 동안
+        // 같은 프레임에 발행되는 새 장면은 다음 대기 슬롯에만 넣는다.
+        if(pending_ && !started_) started_=std::exchange(pending_,std::nullopt);
+    }
+
     template<class Solve,class Deliver>
     void advance(int64_t now,Solve solve,Deliver deliver) {
-        while(true) {
-            if(running_) {
-                if(running_->ready>now) return;
-                free_at_=running_->ready;
-                deliver(std::move(*running_));
-                running_.reset();
-            }
-            if(!pending_) return;
-            auto& s=*pending_;
-            const auto start=std::max(free_at_,s.stamp);
-            running_=Answer{s.stamp,start+latency,s.data.at("pose"),solve(s.data),s.data.at("ego").at("v")};
-            pending_.reset();
+        deliver_ready(now,deliver);
+        if(const auto* s=request()) {
+            submit(solve(s->data));
+            deliver_ready(now,deliver);
         }
     }
 private:
     int64_t free_at_=0;
-    std::optional<Scene> pending_;
+    std::optional<Scene> pending_,started_;
     std::optional<Answer> running_;
 };
 } // namespace city

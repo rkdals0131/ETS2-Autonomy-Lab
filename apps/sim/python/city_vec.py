@@ -1,0 +1,110 @@
+"""Windows 도시 SIL의 동기화 지점과 연속 배열을 노출하는 C ABI 래퍼."""
+import ctypes as ct
+from functools import lru_cache
+import os
+from pathlib import Path
+
+import numpy as np
+
+from city_strips import DEFAULT_GAME, ROOT
+
+
+class Request(ct.Structure):
+    _fields_ = [("slot", ct.c_int32), ("objects", ct.c_int32),
+                ("t", ct.c_double), ("v", ct.c_double), ("steer", ct.c_double)]
+
+
+class State(ct.Structure):
+    _fields_ = ([(k, ct.c_double) for k in "t distance x y z yaw v a hitch applied".split()]
+                + [("path", ct.c_int64)]
+                + [(k, ct.c_int32) for k in "collisions red emergencies refinds done".split()]
+                + [("end", ct.c_char_p)])
+
+
+@lru_cache(maxsize=1)
+def library():
+    dll = Path(os.environ.get("CITY_VEC_DLL", ROOT / "apps/sim/build/city_vec.dll"))
+    with os.add_dll_directory(str(ROOT / ".pixi/envs/default/Library/bin")):
+        lib = ct.CDLL(str(dll))
+    handle, count, pointer = ct.c_void_p, ct.c_int, ct.POINTER
+    array = lambda dtype: np.ctypeslib.ndpointer(dtype=dtype, flags="C_CONTIGUOUS")
+    signatures = {
+        "create": (handle, count, count),
+        "destroy": (None, handle),
+        "error": (ct.c_char_p, handle),
+        "configure": (count, handle, count, count, pointer(ct.c_char_p), count),
+        "step": (count, handle, pointer(Request), pointer(count)),
+        "submit": (count, handle, count, array(np.float32), array(np.float32), array(np.int32), array(np.uint8)),
+        "state": (count, handle, count, pointer(State)),
+        "snapshot_copy": (count, handle, count, count),
+    }
+    for name, (restype, *args) in signatures.items():
+        f = getattr(lib, "city_vec_" + name)
+        f.restype, f.argtypes = restype, args
+    return lib
+
+
+class CityVec:
+    """슬롯은 configure한 뒤부터 실행한다. 비어 있는 슬롯은 분기 대상으로 쓸 수 있다."""
+
+    def __init__(self, size, threads=None):
+        self.lib = library()
+        self.size = size
+        self.rows = (Request * size)()
+        self.count = 0
+        self.ptr = self.lib.city_vec_create(size, threads if threads is not None else min(size, os.cpu_count() or 1))
+        if not self.ptr:
+            raise RuntimeError("도시 환경 풀을 만들 수 없습니다.")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if self.ptr:
+            self.lib.city_vec_destroy(self.ptr)
+            self.ptr = None
+
+    def _call(self, fn, *args):
+        if not self.ptr:
+            raise RuntimeError("이미 종료한 환경 풀입니다.")
+        if fn(self.ptr, *args):
+            raise RuntimeError(self.lib.city_vec_error(self.ptr).decode("utf-8", "replace"))
+
+    def configure(self, slot, args, *, hybrid=True, game=DEFAULT_GAME):
+        """sim_city 옵션 배열을 그대로 넘긴다. --ets2-parity도 공용 C++ 해석기에서 적용한다."""
+        if "--game" not in args:
+            args = [*args, "--game", game]
+        argv = (ct.c_char_p * len(args))(*(str(s).encode() for s in args))
+        self._call(self.lib.city_vec_configure, slot, len(args), argv, int(hybrid))
+        self.count = 0
+
+    def step_until_policy(self):
+        """요청이 있는 슬롯 번호를 오름차순으로 반환한다. rows[:count]는 다음 호출 전까지 유효하다."""
+        n = ct.c_int()
+        self._call(self.lib.city_vec_step, self.rows, ct.byref(n))
+        self.count = n.value
+        return [self.rows[i].slot for i in range(self.count)]
+
+    def submit_actions(self, traj, controls, lever, all_zero):
+        """대기 중인 슬롯 순서대로 궤적과 조향·가속 요청, 레버, 전 후보 탈락 여부를 제출한다."""
+        n = self.count
+        if not n or traj.shape != (n, 80, 4) or controls.shape != (n, 80, 2) or lever.shape != (n,) or all_zero.shape != (n,):
+            raise ValueError("응답 배열의 형태가 현재 요청과 다릅니다.")
+        self._call(self.lib.city_vec_submit, n, traj, controls, lever, all_zero)
+        self.count = 0
+
+    def state(self, slot):
+        """오차 주입 전의 평가용 차량 상태. 정책은 이 버퍼를 읽지 않는다."""
+        row = State()
+        self._call(self.lib.city_vec_state, slot, ct.byref(row))
+        result = {k: getattr(row, k) for k, _ in row._fields_}
+        result["end"] = row.end.decode("utf-8")
+        return result
+
+    def snapshot_copy(self, source, target):
+        """시드와 제출 이력으로 독립 분기를 복원한다. 이후 step_until_policy로 요청을 다시 받는다."""
+        self._call(self.lib.city_vec_snapshot_copy, source, target)
+        self.count = 0

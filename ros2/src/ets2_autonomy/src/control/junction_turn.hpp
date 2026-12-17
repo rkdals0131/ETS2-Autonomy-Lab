@@ -318,6 +318,10 @@ public:
     // new points appended to the followed lane. Throws as LanePath::extend does (the caller then reads
     // the lane anew).
     size_t extend(LanePath& lane,const std::string& file);
+    size_t extend_data(LanePath& lane,const nlohmann::json& data);
+private:
+    template<class Append> size_t extend_with(LanePath& lane,Append append);
+public:
     // The provider's arc length of a lane distance on lane, and back (identity with start_s unless
     // lane is the one this object spliced).
     double provider_s(const LanePath& lane,double s) const {return holds(lane)?to_base(s)+base_->start_s:lane.start_s+s;}

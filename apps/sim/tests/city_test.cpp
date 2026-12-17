@@ -2067,6 +2067,20 @@ void CityZoneHold() {
 void CityPolicyClock() {
     using namespace city;
     const auto scene=[](int ms) {return PolicyClock::Scene{ms*1000000LL,{{"pose",{1.,0.,0.}},{"ego",{{"v",1.}}}}};};
+    // 200 ms에 응답이 도착한 직후 새 장면도 발행한다. 배치 추론은 이미 시작된
+    // 100 ms 장면을 처리하고 200 ms 장면은 그 다음 빈 시각까지 대기해야 한다.
+    {
+        PolicyClock clock;clock.latency=200000000;
+        std::vector<int64_t> delivered;
+        auto tick=[&](int ms){clock.deliver_ready(ms*1000000LL,[&](auto a){delivered.push_back(a.stamp);});};
+        clock.offer(scene(0));tick(0);clock.submit({});
+        clock.offer(scene(100));tick(100);
+        tick(200);clock.offer(scene(200));tick(200);
+        CHECK(clock.request() && clock.request()->stamp==100000000);
+        clock.submit({});tick(400);
+        CHECK(delivered==std::vector<int64_t>({0,100000000}));
+        CHECK(clock.request() && clock.request()->stamp==200000000 && clock.dropped==0);
+    }
     for(int latency:{0,48,350}) {
         PolicyClock clock;clock.latency=latency*1000000LL;
         std::vector<int> stamps,ages;
