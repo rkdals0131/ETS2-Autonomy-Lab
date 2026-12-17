@@ -220,7 +220,11 @@ def relevant(o, paths=None):
 
 def project(corridor, xy):
     """Metre tangent projection shared with the teacher, with arbitrary query dimensions."""
-    idx = torch.cdist(xy.flatten(1, -2), corridor[..., :2]).argmin(-1)
+    # At 10 Hz four bodies produce 20,736 corner queries per scene.
+    # Retain only the nearest indices between tiles, never the full distance matrix.
+    queries = xy.flatten(1, -2)
+    idx = torch.cat([torch.cdist(tile, corridor[..., :2]).argmin(-1)
+                     for tile in queries.split(K * (CFG.horizon + 1) * 4, dim=1)], dim=1)
     at = take(corridor[..., :5], idx.view(xy.shape[:-1]))
     dx, dy = (xy-at[..., :2]).unbind(-1)
     c, s = at[..., 2], at[..., 3]
@@ -458,6 +462,29 @@ def signal_features(o, progress, speed, end=None):
     return crossed.float(), (braking-(gap-CFG.stop_margin_m).relu()).relu()
 
 
+def boundary_corners(paths, rig):
+    """Step 0 evaluates the fixed tractor envelope, including the initial pose.
+    Collision checks continue to use the actual rig dimensions.
+    """
+    centers, yaw = footprints(paths, rig)
+    initial = rig[:, None, None].expand(-1, paths.size(1), -1, -1, -1)
+    centers = torch.cat((initial[..., :2], centers), 2)
+    c = torch.cat((initial[..., 2], yaw.cos()), 2)
+    s = torch.cat((initial[..., 3], yaw.sin()), 2)
+    front = torch.stack((c, s), -1)*rig[:, None, None, :, 4:5]
+    side = torch.stack((-s, c), -1)*rig[:, None, None, :, 5:6]
+    corners = torch.stack([centers+i*front+j*side for i in (-1, 1) for j in (-1, 1)], -2)
+    zero = torch.zeros_like(paths[:, :, :1])
+    poses = torch.cat((zero, paths), 2)
+    a = poses[..., 2]
+    axis = torch.stack((a.cos(), a.sin()), -1)
+    lateral = torch.stack((-axis[..., 1], axis[..., 0]), -1)
+    tractor = torch.stack([poses[..., :2] + x*axis + y*lateral
+                           for x in (-scorer.EGO_REAR_M, scorer.EGO_FRONT_M)
+                           for y in (-scorer.EGO_WIDTH_M/2, scorer.EGO_WIDTH_M/2)], -2)
+    return torch.cat((tractor.unsqueeze(-3), corners[..., 1:, :, :]), -3)
+
+
 def road_features(o, paths, corners):
     ref = o["corridor"]
     s, offset = project(ref, corners)
@@ -468,7 +495,7 @@ def road_features(o, paths, corners):
     peak = outside[..., 1:].amax(-1)
     recovering = (outside[..., -1] < outside[..., 0]) & (peak <= outside[..., 0])
     edge = torch.where(recovering, outside[..., -1], peak)
-    front = s.masked_fill(~present, -torch.inf).amax((-2, -1))[..., 1:]
+    front = s.masked_fill(~present, -torch.inf).amax((-2, -1))[..., 5::5]
     room = o["corridor_meta"][:, None, 0:1]-front
     tail = (paths[..., 4::5, 3].square()/(2*CFG.stop_decel)-room).relu().amax(-1)
 
@@ -516,13 +543,7 @@ def physics(o, paths, controls, ids=None, world=None):
         traffic = zero, zero, zero+200., zero+8., zero, zero+1., zero+1.
     else:
         traffic = interactions(o, ids, centers, yaw, world, short)
-    initial = rig[:, None, None].expand(-1, paths.size(1), -1, -1, -1)
-    centers = torch.cat((initial[..., :2], centers), 2)
-    c = torch.cat((initial[..., 2], yaw.cos()), 2)
-    s = torch.cat((initial[..., 3], yaw.sin()), 2)
-    front = torch.stack((c, s), -1)*rig[:, None, None, :, 4:5]
-    side = torch.stack((-s, c), -1)*rig[:, None, None, :, 5:6]
-    corners = torch.stack([centers+i*front+j*side for i in (-1, 1) for j in (-1, 1)], -2)
+    corners = boundary_corners(paths, rig)
     edge, over, stop, excess, progress, tail = road_features(o, paths, corners)
     state = o["ego_hist"][:, None, -1]
     def derivative(x, start):

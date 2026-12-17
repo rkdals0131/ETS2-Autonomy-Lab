@@ -231,6 +231,17 @@ static class FollowCheck
                 var next = Lane(done, 300);
                 var taken = RollingLane.SideTaken(sides.Select(n => n.Lane), next, done.X, done.Y);
                 Check(on is not null && taken == on, $"lane change: at {done} the side lane the truck is on (path {on?.PathId.ToString() ?? "none"}) goes on as the main lane (path {taken?.PathId.ToString() ?? "none"})");
+                if (taken is not null)
+                {
+                    foreach (var n in sides)
+                    {
+                        n.Release(taken);
+                        n.Update(world, taken, taken.Project(done.X, done.Y).s, done.Position.Y,
+                                 done.X, done.Y, true, true, 300, 300, 0, ref ids, middle);
+                    }
+                    Check(sides.Count(n => n.Lane == middle) == 1,
+                          "lane change: the previous lane still covers the trailer after the neighbour becomes main");
+                }
             }
             finally {File.Delete(sideFile);}
         }

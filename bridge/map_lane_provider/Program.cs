@@ -261,7 +261,7 @@ sealed class FollowState(World world, string output, double distance, double sce
             // then, and a lane that does not go on (loop, road end) was never walked again. Every cycle
             // reads a changed file.
             bool routeChanged = world.Route?.Refresh() == true;
-            RollingLane? rewalked = null;
+            RollingLane? rewalked = null, former = null;
             if (routeChanged && world.Route!.Count > 0 && rolling is not null && rolling.Holds(projection))
                 rewalked = RollingLane.RouteRewalk(world, rolling, projection, placement.position, placement.forward, pathId + 1, distance);
             if (rolling is not null && projection.distance > rolling.Width * .75 && rolling.Holds(projection) && rolling.TurnAt(projection.s) is {} turn && held != (rolling.PathId, turn.Prefab))
@@ -275,6 +275,7 @@ sealed class FollowState(World world, string output, double distance, double sce
                 // A lane change or a turn off the published lane: the new path keeps the speed state of the lane
                 // left at the truck (the history behind the new start can run back where lanes join).
                 var seed = rolling is not null && projection.distance <= rolling.Width * 2 ? rolling.SpeedStateAt(projection.s) : null;
+                var previous = rolling;
                 rolling = null;
                 var next = RollingLane.Start(world, placement.position, placement.forward, pathId + 1, seed);
                 next.Fill(distance);
@@ -285,6 +286,7 @@ sealed class FollowState(World world, string output, double distance, double sce
                 {
                     MapLog.Error.WriteLine($"path {taken.PathId}: the side lane the truck is on ({taken.Project(x, y).distance:F2} m) goes on as the main lane");
                     foreach (var side in sides) side.Release(taken);
+                    if (!routeChanged) former = previous;
                     rolling = taken;
                 }
                 else {rolling = next;++pathId;}
@@ -309,7 +311,7 @@ sealed class FollowState(World world, string output, double distance, double sce
                 try {rolling.Write(output, revision, publish: publish);unwritten = false;inFile = rolling;}
                 catch (InvalidOperationException) {unwritten = false;throw;}
             double clockS = poseTimeS ?? Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-            foreach (var side in sides) side.Update(world, rolling, projection.s, placement.position.Y, x, y, updated, reset, distance, keepBehind, clockS, ref pathId);
+            foreach (var side in sides) side.Update(world, rolling, projection.s, placement.position.Y, x, y, updated, reset, distance, keepBehind, clockS, ref pathId, former);
             // The sectors the next cycles need: around the truck, 1.2 km along its heading, and the
             // published lane's end and 600 m on along its last direction (an extension reaches
             // about 400 m past the end; on a curving road the heading misses it).
@@ -2437,9 +2439,9 @@ sealed class Neighbour(int side, string file, Action<string, object?>? publish =
         triedAtS = triedAtS, unwritten = unwritten, failure = failure
     };
 
-    public void Update(World world, RollingLane main, double truckS, float height, double x, double y, bool mainUpdated, bool reset, double distance, double keepBehind, double clockS, ref int pathId)
+    public void Update(World world, RollingLane main, double truckS, float height, double x, double y, bool mainUpdated, bool reset, double distance, double keepBehind, double clockS, ref int pathId, RollingLane? former = null)
     {
-        Decide(world, main, truckS, height, mainUpdated, reset, distance, keepBehind, clockS, ref pathId);
+        Decide(world, main, truckS, height, mainUpdated, reset, distance, keepBehind, clockS, ref pathId, former);
         Flush();
     }
     public void Clear()
@@ -2469,7 +2471,7 @@ sealed class Neighbour(int side, string file, Action<string, object?>? publish =
             failure = ex.Message;
         }
     }
-    void Decide(World world, RollingLane main, double truckS, float height, bool mainUpdated, bool reset, double distance, double keepBehind, double clockS, ref int pathId)
+    void Decide(World world, RollingLane main, double truckS, float height, bool mainUpdated, bool reset, double distance, double keepBehind, double clockS, ref int pathId, RollingLane? former)
     {
         var (cx, cy) = main.At(truckS);
         var (hx, hy) = main.Direction(truckS);
@@ -2495,7 +2497,14 @@ sealed class Neighbour(int side, string file, Action<string, object?>? publish =
             var p = candidate.Project(sx, sy);
             // Points first: a side lane cut at a wall right at its start has one point, and At needs two (the cycle
             // failed with "Index was out of range", a follow replay r040).
-            if (candidate.Points.Count >= 2 && main.Project(candidate.At(p.s).x, candidate.At(p.s).y).distance > main.Width / 2 && p.distance <= candidate.Width / 2) {next = candidate;++pathId;}
+            if (candidate.Points.Count >= 2 && main.Project(candidate.At(p.s).x, candidate.At(p.s).y).distance > main.Width / 2 && p.distance <= candidate.Width / 2)
+            {
+                // Rebuilding from the tractor loses the part of the old lane under the trailer.
+                // Reuse only a confirmed neighbour with the same forward geometry and route events.
+                if (former is not null && RollingLane.SideTaken([former], candidate, sx, sy) is {} same)
+                    next = same;
+                else {next = candidate;++pathId;}
+            }
         }
         catch (InvalidOperationException) {}
         if (next is not null) ++revision;

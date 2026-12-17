@@ -174,7 +174,10 @@ def body_scores(scene, world, paths):
     pf, st = world.pf, world.st
     arrays = scorer.scoring_inputs(scene, GRID)
     now = np.zeros_like(paths[:, :1])
-    centers, yaw, half = scorer.ego_boxes(np.concatenate((now, paths), 1), np.r_[0., GRID.times], arrays)
+    # Score the boundary at every 0.1 s control step. The traffic model uses 0.5 s.
+    stride = paths.shape[1] // len(GRID.times)
+    times = np.arange(paths.shape[1]+1) * (GRID.times[0]/stride)
+    centers, yaw, half = scorer.ego_boxes(np.concatenate((now, paths), 1), times, arrays)
     c, s = np.cos(yaw), np.sin(yaw)
     forward = np.stack((c, s), -1) * half[:, :1]
     side = np.stack((-s, c), -1) * half[:, 1:]
@@ -186,7 +189,8 @@ def body_scores(scene, world, paths):
     recovering = (outside[:, -1] < outside[:, 0]) & (peak <= outside[:, 0])
     edge = np.where(recovering, outside[:, -1], peak)
     drivable = np.where(edge > .05, np.exp(-3 * edge), 1.)
-    front = station[:, 1:].max((2, 3))
+    paths = paths[:, stride-1::stride]
+    front = station[:, stride::stride].max((2, 3))
     valid_obs_mask = front <= world.end
     room = world.end - front
     can_stop = paths[..., 3]**2 <= 2 * world.stop_decel * room
@@ -197,7 +201,7 @@ def body_scores(scene, world, paths):
     if len(oc):
         # Every hypothesis is a possible occupancy, not a measured counterfactual.
         oc, oy = oc.transpose(1, 0, 2), oy.T
-        hit = scorer._boxes_overlap(centers[:, 1:, :, None], half[:, None], yaw[:, 1:, :, None],
+        hit = scorer._boxes_overlap(centers[:, stride::stride, :, None], half[:, None], yaw[:, stride::stride, :, None],
                                     oc[:, None], oh, oy[:, None]).any((1, 2, 3))
         h = paths[..., 2, None]
         dx, dy = np.moveaxis(oc - paths[:, :, None, :2], -1, 0)
@@ -256,8 +260,7 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
     poses, speed, _, angle = decoder.states(scene, controls)
     paths = decoder.paths(poses, speed)
     ego, dt = scene["ego"], decoder.cfg.dt
-    sample = paths[:, 4::5]
-    no_col, drivable, valid, edge = body_scores(scene, world, sample)
+    no_col, drivable, valid, edge = body_scores(scene, world, paths)
     progress, offset, *_ = road_teacher.project(world.pf, paths[..., :2])
     v = paths[..., 3]
     cap = np.interp(progress, world.pf.s, world.cap)
