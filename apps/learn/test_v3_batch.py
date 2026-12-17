@@ -12,7 +12,7 @@ import torch
 
 from mppi.planner import warm_scenes
 from traj.v3_driver import V3Driver
-from traj.v3_obs import observe
+from traj.v3_obs import History, observe
 
 
 CHECKPOINT = Path(__file__).parent/"runs/v3-stage5/v3/r0_s5/best.pt"
@@ -29,9 +29,12 @@ class DriverInput(unittest.TestCase):
         self.assertEqual(obs["agents"][0, 3, 0], 5.)
         self.assertEqual(obs["ego_hist"][3, 0], -1.)
         self.assertNotIn("corridor", obs)
-        obs, _ = observe(now, plan=(old, [[0., 0., 0., 0., 5.], [1., 5., 0., 0., 5.]]))
-        self.assertEqual(obs["prev_plan"][0, 0], 3.5)
-        self.assertEqual(obs["prev_valid"].sum(), 1)
+        # 실시간 이력은 제출한 장면과 제어열 기준으로 다음 주기의 입력을 만든다.
+        history = History()
+        history.remember(old, [[0., 0., 0., 0., 5.], [1., 5., 0., 0., 5.]])
+        live, _ = observe(now, history)
+        self.assertEqual(live["prev_plan"][0, 0], 3.5)
+        self.assertEqual(live["prev_valid"].sum(), 1)
 
     @unittest.skipUnless(torch.cuda.is_available() and CHECKPOINT.is_file(), "CUDA와 Stage 5A 가중치가 필요합니다.")
     def test_stop_and_padding(self):

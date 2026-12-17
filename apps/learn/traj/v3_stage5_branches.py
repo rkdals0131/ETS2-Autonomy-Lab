@@ -245,8 +245,7 @@ def play(driver, role, case, k, conn, folder):
                 local = np.column_stack((road.to_ego(pose, xy[j:]), yaw[j:] - pose[2], path[j:, 3]))
                 answer = tracking_answer(scene, local)
                 answer["controls"] = dict(dt=.1, steer=np.append(steer[j:], steer[-1]).tolist(), accel=accel[j:].tolist())
-                driver.plan = scene, answer["traj"]
-                driver.history.append(scene)
+                driver.history.remember(scene, answer["traj"])
             else:
                 answer = driver.solve(scene)
                 print(json.dumps(data.sample(scene)), file=log)

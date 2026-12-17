@@ -209,7 +209,9 @@ class InteractionTest(unittest.TestCase):
         for t, speed in [(10., 0.), (9., -.3), (9., 0.), (20., -.3)]:
             frame = dict(scene, t=t, route=[], lanes=[], ego=dict(scene["ego"], trailer=empty, v=speed))
             answer = driver.solve(frame)
-            self.assertEqual(len(driver.history), 1)
+            # 시간 단절 뒤 실제 신경망에 들어간 관측에는 현재 차체만 유효하다.
+            self.assertEqual(driver.obs["ego_hist"][0, :, -1].sum().item(), 1)
+            self.assertEqual(driver.obs["prev_valid"].sum().item(), 0)
             json.dumps(answer, allow_nan=False)
             self.assertIs(type(answer["lever"]), int)
             self.assertIn(answer["lever"], (-1, 0, 1))

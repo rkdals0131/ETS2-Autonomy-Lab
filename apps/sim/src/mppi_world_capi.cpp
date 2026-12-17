@@ -147,12 +147,31 @@ MPPI_API int mppi_world_tracker_seed(void* hp,const double* params,const double*
 }
 
 // 현재 관측·과거 상태·이미 선택한 궤적만 받는다. 단건 추론도 호출자가 마련한 버퍼에 쓴다.
-MPPI_API int v3_observe(const char* json,float* dst,size_t width,int64_t* ids,char* error,size_t size) {
+MPPI_API v3::History* v3_history_create() {
+    try {return new v3::History;} catch(...) {return nullptr;}
+}
+MPPI_API void v3_history_destroy(v3::History* history) {delete history;}
+
+// 단건 실행기에서도 제출한 응답만 도시 풀과 같은 History에 반영한다.
+MPPI_API int v3_remember(v3::History* history,const char* json,char* error,size_t size) {
+    try {
+        const auto data=nlohmann::json::parse(json);
+        history->remember(data.at(0),data.at(1));
+        return 0;
+    } catch(const std::exception& e) {
+        std::snprintf(error,size,"%s",e.what());
+        return -1;
+    }
+}
+
+MPPI_API int v3_observe(const v3::History* history,const char* json,float* dst,size_t width,int64_t* ids,char* error,size_t size) {
     try {
         if(width!=sizeof(v3::Observation)/sizeof(float)) throw std::invalid_argument("V3 관측 버퍼 크기가 다릅니다.");
         auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst));
         v3::Details details{};
-        v3::History::observe(nlohmann::json::parse(json),*out,details);
+        const auto input=nlohmann::json::parse(json);
+        if(history) history->pack(input.at("scene"),*out,details,input.at("road_input"));
+        else v3::History::observe(input,*out,details);
         std::copy_n(details.ids,details.count,ids);
         return int(details.count);
     } catch(const std::exception& e) {

@@ -3,6 +3,7 @@ import ctypes as ct
 from functools import lru_cache
 import json
 import math
+import weakref
 
 import numpy as np
 
@@ -34,11 +35,15 @@ def _packer():
     lib = native.load()
     if lib is None:
         raise RuntimeError("V3 관측에 mppi_world.dll이 필요합니다. pixi run test-city로 빌드하세요.")
+    lib.v3_history_create.argtypes, lib.v3_history_create.restype = [], ct.c_void_p
+    lib.v3_history_destroy.argtypes, lib.v3_history_destroy.restype = [ct.c_void_p], None
+    lib.v3_remember.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_char_p, ct.c_size_t]
+    lib.v3_remember.restype = ct.c_int
     pack = lib.v3_observe
-    pack.argtypes = [ct.c_char_p, np.ctypeslib.ndpointer(np.float32, ndim=1, flags=("C_CONTIGUOUS", "WRITEABLE")),
+    pack.argtypes = [ct.c_void_p, ct.c_char_p, np.ctypeslib.ndpointer(np.float32, ndim=1, flags=("C_CONTIGUOUS", "WRITEABLE")),
                      ct.c_size_t, ct.POINTER(ct.c_int64), ct.c_char_p, ct.c_size_t]
     pack.restype = ct.c_int
-    return pack
+    return lib
 
 
 # 녹화나 교사 장면에 포함될 수 있는 미래 정답은 전송하지 않는다.
@@ -47,19 +52,41 @@ _SCENE = (*_HISTORY, "objects_past", "blinker_state", "route", "lanes", "speed_l
           "junctions", "goal", "lights", "semaphores", "stop")
 
 
+def _encode(value):
+    return json.dumps(value, separators=(",", ":"), allow_nan=False, default=lambda v: v.tolist()).encode()
+
+
+class History:
+    """연속 요청에서는 이전 21개 장면을 매번 다시 보내지 않는다."""
+
+    def __init__(self):
+        self.ptr = _packer().v3_history_create()
+        if not self.ptr:
+            raise MemoryError("V3 관측 이력을 만들 수 없습니다.")
+        weakref.finalize(self, _packer().v3_history_destroy, self.ptr)
+        self.t = None
+
+    def remember(self, scene, path):
+        error = ct.create_string_buffer(512)
+        data = _encode([{k: scene[k] for k in _HISTORY if k in scene}, path])
+        if _packer().v3_remember(self.ptr, data, error, len(error)):
+            raise ValueError(error.value.decode("utf8", "replace"))
+        self.t = scene["t"]
+
+
 def observe(raw, previous=(), plan=None, *, road_input=True, buffer=None):
     """단건 요청과 저장된 관측 이력을 도시 풀과 같은 형식으로 패킹한다."""
     if buffer is None:
         buffer = np.empty(WIDTH, np.float32)
     scene = {k: raw[k] for k in _SCENE if k in raw}
-    history = [{k: s[k] for k in _HISTORY if k in s} for s in previous]
+    stream = previous.ptr if isinstance(previous, History) else None
+    history = [] if stream else [{k: s[k] for k in _HISTORY if k in s} for s in previous]
     if plan is not None:
         old, path = plan
         plan = [dict(t=old["t"], pose=old["pose"]), path]
-    data = json.dumps(dict(scene=scene, previous=history, plan=plan, road_input=road_input),
-                      separators=(",", ":"), allow_nan=False, default=lambda v: v.tolist()).encode()
+    data = _encode(dict(scene=scene, previous=history, plan=plan, road_input=road_input))
     ids, error = (ct.c_int64 * 32)(), ct.create_string_buffer(512)
-    count = _packer()(data, buffer, buffer.size, ids, error, len(error))
+    count = _packer().v3_observe(stream, data, buffer, buffer.size, ids, error, len(error))
     if count < 0:
         raise ValueError(error.value.decode("utf8", "replace"))
     obs = views(buffer)

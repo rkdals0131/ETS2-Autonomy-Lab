@@ -1,5 +1,4 @@
 """V3의 실게임·배치 SIL·오프라인 추론. 한 호출당 CUDA 그래프를 한 번 재생한다."""
-from collections import deque
 from dataclasses import dataclass
 import math
 import time
@@ -12,7 +11,7 @@ from . import road_teacher, scorer, v3_teacher as teacher
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
-from .v3_obs import WIDTH, observe, views
+from .v3_obs import History, WIDTH, observe, views
 
 
 def measured_edge(scene, w):
@@ -237,8 +236,8 @@ class V3Driver:
         return a.elapsed_time(b), b.elapsed_time(c), c.elapsed_time(d)
 
     def reset_episode(self, seed):
-        self.history = deque(maxlen=21)
-        self.plan = self.previous = None
+        self.history = History()
+        self.previous = None
         self.last = {}
         self.intent = 0
         self.rng = np.random.default_rng(seed)
@@ -272,13 +271,11 @@ class V3Driver:
 
     def solve(self, scene, preview=None):
         start = time.perf_counter()
-        if self.history and not 0 < scene["t"]-self.history[-1]["t"] <= 2.:
-            self.history.clear()
-            self.plan = self.previous = None
-            self.last = {}
-            self.intent = 0
-        _, keys = observe(scene, self.history, self.plan, buffer=self.rows[0])
-        fresh = self.history and scene["t"]-self.history[-1]["t"] <= .3
+        dt = scene["t"]-self.history.t if self.history.t is not None else math.inf
+        if not 0 < dt <= 2.:
+            self.previous = None
+        _, keys = observe(scene, self.history, buffer=self.rows[0])
+        fresh = 0 < dt <= .3
         self.state[0] = (scene["ego"]["v"], scene["ego"].get("steer", 0.),
                          self.last.get("lever", 0) if fresh else 0, self.intent if fresh else 0, 1)
         observed = time.perf_counter()
@@ -288,6 +285,7 @@ class V3Driver:
         self.heads = actions.heads[0]
         self.intent = int(actions.intent[0])
         self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000)
+        self.history.remember(scene, answer["traj"])
         self.last["inference_ms"] = (time.perf_counter()-start)*1000
         if self.decoder:
             choice, traj, commands = int(actions.choice[0]), actions.traj[0], actions.commands[0]
@@ -306,6 +304,4 @@ class V3Driver:
             self.previous = scene["t"], road.to_world(scene["pose"], traj[:, :2])
             if self.audit:
                 self.last["measured_edge_m"] = measured_edge(scene, w)
-        self.history.append(scene)
-        self.plan = scene, answer["traj"]
         return answer
