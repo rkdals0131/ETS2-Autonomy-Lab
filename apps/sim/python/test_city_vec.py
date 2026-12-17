@@ -115,23 +115,28 @@ class VectorCity(unittest.TestCase):
         print("단건 대조", state["end"], state["distance"], expected["distance_m"])
 
     def test_snapshot_branch(self):
-        """대기 중인 정책과 18 ms 명령 지연까지 보존하고 다른 행동을 제출하면 이후 운동만 달라진다."""
+        """분기에서 지연과 레버 이력을 보존하고 전 후보가 탈락한 슬롯만 방향 지시를 취소하고 제동한다."""
         with CityVec(2) as vec:
             vec.configure(0, options("city", 850001, 8))
-            for _ in range(15):
+            for step in range(15):
                 self.assertEqual(vec.step_until_policy(), [0])
-                vec.submit_actions(*fixed(1))
+                vec.submit_actions(*fixed(1), intent=np.array([-1 if step == 14 else 0], np.int32))
             vec.step_until_policy()
             vec.snapshot_copy(0, 1)
-            for _ in range(15):
+            for step in range(15):
                 self.assertEqual(vec.step_until_policy(), [0, 1])
+                if step == 0:
+                    self.assertEqual([r.intent for r in vec.rows], [-1, -1])
                 self.assertEqual(signature(vec, 0), signature(vec, 1))
                 vec.submit_actions(*fixed(2))
             actions = fixed(2)
             actions[1][1, :, 1] = -4.
+            actions[2][:] = 1
             actions[3][1] = 1
-            for _ in range(10):
+            for step in range(10):
                 self.assertEqual(vec.step_until_policy(), [0, 1])
+                if step:
+                    self.assertEqual([(r.lever, r.intent) for r in vec.rows], [(1, 1), (0, 0)])
                 vec.submit_actions(*actions)
             self.assertLess(vec.state(1)["v"], vec.state(0)["v"])
 
