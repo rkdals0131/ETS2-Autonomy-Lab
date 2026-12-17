@@ -184,7 +184,7 @@ class Driver:
                 choice, _, _, _, commands = self.student.infer(obs)
             else:
                 choice = self.student.last["choice"]
-                commands = self.student.result["controls"][0].cpu().numpy()
+                commands = self.student.commands
             controls = np.concatenate((commands, self.pool))
             teacher = len(commands)+self.winner
             labels = v3_teacher.evaluate(self.teacher.decoder, scene, self.world, controls, self.previous)

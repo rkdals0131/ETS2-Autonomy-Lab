@@ -141,8 +141,11 @@ class V3Driver:
         self.hybrid = hybrid
         self.value_weight = value_weight
         self.size = size
-        self.net = V3()
-        load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
+        if isinstance(checkpoint, V3):
+            self.net = checkpoint
+        else:
+            self.net = V3()
+            load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
         self.net.half().cuda().eval()
         self.graph = None
         self.host = torch.empty((WIDTH+10)*size, dtype=torch.float32, pin_memory=True)
@@ -282,7 +285,7 @@ class V3Driver:
         actions = self.replay(1)
         inferred = time.perf_counter()
         answer = actions.answer(scene, 0)
-        self.heads = actions.heads[0]
+        self.heads, self.commands = actions.heads[0], actions.commands[0]
         self.intent = int(actions.intent[0])
         self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000)
         self.history.remember(scene, answer["traj"])

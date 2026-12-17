@@ -98,24 +98,12 @@ def used_mib():
                                         "--format=csv,noheader,nounits"], text=True).strip())
 
 
-class PolicyProbe(nn.Module):
-    def __init__(self, checkpoint):
-        super().__init__()
-        from .v3 import V3
-        self.policy = V3()
-        self.policy.load_p0(torch.load(checkpoint, weights_only=True, map_location="cpu"))
-
-    def forward(self, *inputs):
-        from .v3_obs import SHAPES
-        result = self.policy(dict(zip(SHAPES, inputs)))
-        return torch.cat((result["traj"], result["selected_controls"]), -1)
-
-
 @torch.inference_mode()
 def benchmark(steps, checkpoint=None, sample=None):
     torch.manual_seed(0)
     if checkpoint:
-        from .v3_obs import SHAPES
+        from .v3 import V3, load_stage12_r0
+        from .v3_driver import V3Driver
         from .v3_recordings import split, ROOT
         from .v3_obs import P0_SHAPES, observe
         if sample is None or split(sample.stem) != "val":
@@ -123,13 +111,26 @@ def benchmark(steps, checkpoint=None, sample=None):
         with np.load(sample) as data:
             index = data["agents"][:, :, -1, 6].sum(1).argmax()
             stamp = data["arrival"][index]
-            host = [torch.from_numpy(data[k][index:index+1].copy()) for k in P0_SHAPES]
+            packed = {k: data[k][index].copy() for k in P0_SHAPES}
         with (ROOT/"game"/sample.stem/"samples.jsonl").open(encoding="utf8") as source:
             raw = next(row for row in map(json.loads, source) if row["log_time"] == stamp)
         obs, _ = observe(raw)
-        host.extend(torch.from_numpy(obs[k][None]) for k in SHAPES if k not in P0_SHAPES)
-        model = PolicyProbe(checkpoint)
-        scope = f"v3 A-D, {sample.stem} row {index}, packed CPU to selected CPU trajectory and controls"
+        obs.update(packed)
+        model = V3()
+        weights = torch.load(checkpoint, weights_only=True, map_location="cpu")
+        if any(k.startswith("proposal.") for k in weights["model"]):
+            load_stage12_r0(model, weights)
+            scope = "V3"
+        else:
+            model.load_p0(weights)
+            scope = "P0 인코더와 예측기, 초기 제안·채점 가중치"
+        scope += f", {sample.stem} {index}번 장면, 준비한 CPU 입력부터 제어열 반환까지"
+        before = used_mib()
+        driver = V3Driver(model)
+        driver.capture()
+
+        def run():
+            driver.infer(obs)
     else:
         model = Dummy()
         host = [torch.randn(1, count, dim, dtype=torch.float16) for count, dim in
@@ -137,35 +138,40 @@ def benchmark(steps, checkpoint=None, sample=None):
         host += [torch.randn(157, 3), torch.tensor([0., 0., 0., 0., 0., 0., 12., 0.])]
         host[-2][:, :2] *= 50
         scope = "synthetic packed CPU inputs to selected CPU trajectory and controls"
-    before = used_mib()
-    net = model.half().cuda().eval()
-    inputs = [x.cuda() for x in host]
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream):
-        for _ in range(3):
-            net(*inputs)
-    stream.synchronize()
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph, stream=stream):
-        output = net(*inputs)
-    graph.replay()
-    if not output.isfinite().all().item():
-        raise ArithmeticError("nonfinite trajectory")
+        before = used_mib()
+        net = model.half().cuda().eval()
+        inputs = [x.cuda() for x in host]
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                net(*inputs)
+        stream.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            output = net(*inputs)
+        graph.replay()
+        if not output.isfinite().all().item():
+            raise ArithmeticError("nonfinite trajectory")
+
+        def run():
+            for dst, src in zip(inputs, host):
+                dst.copy_(src)
+            graph.replay()
+            output.cpu()
+
+    run()
     usage = [used_mib()]
     ms = []
     for i in range(steps):
         start = time.perf_counter()
-        for dst, src in zip(inputs, host):
-            dst.copy_(src)
-        graph.replay()
-        output.cpu()
+        run()
         ms.append(1000 * (time.perf_counter() - start))
         if (i+1) % 10 == 0:
             usage.append(used_mib())
         time.sleep(max(0., .1 - (time.perf_counter() - start)))
     return dict(scope=scope,
-                gpu=torch.cuda.get_device_name(), params=sum(p.numel() for p in net.parameters()),
+                gpu=torch.cuda.get_device_name(), params=sum(p.numel() for p in model.parameters()),
                 steps=steps, device_before_mib=before, device_peak_sample_mib=max(usage),
                 device_delta_mib=max(usage)-before, allocated_mib=torch.cuda.max_memory_allocated()/2**20,
                 reserved_mib=torch.cuda.max_memory_reserved()/2**20,
