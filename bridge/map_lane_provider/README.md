@@ -19,6 +19,8 @@ $map = 'bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll'
 
 `Directory.Build.props`가 런처와 시뮬레이터가 찾는 빌드 위치를 정한다. [실제 첫 출구](testdata/drive-20261213-first-exit.json)는 같은 GPS 출구에 첫 통과로 도달하는 차로와 한 바퀴를 더 도는 차로를 구별하는 회귀 사례다.
 
+경로 탐색의 `--avoid-items`는 쉼표로 구분한 16진수 지도 항목 UID를 제외한다. 차로 추출의 `--limiter-geometry UID`는 지정한 제한물의 원본 선분을 출력한다. 기존 지도에서 벽을 지우지 않고 교차점과 우회 가능성을 확인할 때 사용한다.
+
 ## 입출력
 
 | 작업 | 입력과 출력 |

@@ -6,6 +6,12 @@
 - `ets2sim.dll`과 `python/ets2sim.py`는 합성 도로에서 같은 초기 교통의 행동 쌍을 빠르게 수집한다. 차량 상태와 반응을 바꿔 볼 수 있다. `ETS2SIM_DLL`로 다른 빌드를 선택할 수 있다.
 - `mppi_world.dll`은 [MPPI의 장면 준비](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
 
+## 개발 경로 검사
+
+루트에서 `python apps/sim/python/map_sanity.py --plan 계획.json` 또는 `python apps/sim/python/map_sanity.py 도시.strip.json --lane 0`을 실행한다. 한 편당 JSON 한 줄을 출력한다. 잘못된 참조·기하, 시작 자세나 정지선 침범, 금지 차로 없이 경로를 따라 끝점 10 m 안까지 갈 수 없는 경우 종료 코드가 1이다. 분기 수집에서도 이 경로를 제외한다. 기존 평가 분모는 유지한다.
+
+끊긴 지선, 폭·방향 변화, 교차로 여유 폭 소멸, 회전 반경과 13.6 m 트레일러의 안쪽 쏠림은 검토용 경고다. 검사 통과만으로 차체 통과나 GPS 완주가 보장되지는 않는다.
+
 ## Windows V3 배치 주행
 
 Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi run test-city`로 `city_vec.dll`을 빌드한다.

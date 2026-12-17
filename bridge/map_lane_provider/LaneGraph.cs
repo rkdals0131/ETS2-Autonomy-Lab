@@ -108,6 +108,8 @@ static class LaneGraphExport
         var thinned = new List<Vector3>();
         foreach (var p in positions) if (thinned.Count == 0 || Vector2.Distance(Lane.Flat(p), Lane.Flat(thinned[^1])) > 250) thinned.Add(p);
         world.Require(thinned, 1000);
+        if (options.TryGetValue("--limiter-geometry", out var wallUid))
+            Console.Error.WriteLine(JsonSerializer.Serialize(world.Limiters.Segments(Convert.ToUInt64(wallUid, 16))));
         double mapMs = watch.Elapsed.TotalMilliseconds;
         var graph = new LaneGraph(world, source != "none");
         graph.Build(spine);

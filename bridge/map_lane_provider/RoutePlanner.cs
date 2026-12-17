@@ -67,7 +67,7 @@ sealed class RoutePlanner(SdMap map)
     // Multi-source, multi-target A*. Sources pay the rest of their edge plus 2 s per m off it (a
     // nearby parallel road is a last resort); targets pay the part of their edge up to the spot
     // (an arrival target, fraction 1, is reached at the end of its edge).
-    public PlannedRoute? Plan(List<EdgeSpot> sources, List<EdgeSpot> targets, List<Vector2> goals, bool astar = true)
+    public PlannedRoute? Plan(List<EdgeSpot> sources, List<EdgeSpot> targets, List<Vector2> goals, bool astar = true, HashSet<ulong>? avoidItems = null)
     {
         int n = map.Edges.Length;
         var dist = new double[n];Array.Fill(dist, double.PositiveInfinity);
@@ -88,6 +88,7 @@ sealed class RoutePlanner(SdMap map)
         (int last, EdgeSpot? goal, EdgeSpot? from) found = (-1, null, null);
         foreach (var s in sources)
         {
+            if (avoidItems?.Contains(map.Items[map.Edges[s.Edge].Item].Uid) == true) continue;
             double cost = (1 - Fraction(s)) * map.Edges[s.Edge].Cost + 2 * s.Distance;
             if (cost < dist[s.Edge]) {dist[s.Edge] = cost;start[s.Edge] = s;open.Enqueue(s.Edge, cost + H(s.Edge));}
             // Goal ahead on the same edge.
@@ -105,6 +106,7 @@ sealed class RoutePlanner(SdMap map)
             ++settled;
             foreach (int next in map.Successors(e))
             {
+                if (avoidItems?.Contains(map.Items[map.Edges[next].Item].Uid) == true) continue;
                 double nd = dist[e] + map.Edges[next].Cost;
                 if (targetOf.TryGetValue(next, out var t))
                 {
@@ -612,10 +614,13 @@ static class RouteCli
         if (sources.Count == 0) sources = planner.Near(from, 40, heading, 60);
         if (sources.Count == 0) throw new InvalidOperationException("No road along the heading near the start");
         watch.Restart();
-        var route = planner.Plan(sources, targets, goals);
+        // Offline rerouting after a strip audit. Do not alter the shared SD graph or lane flags.
+        var avoid = options.TryGetValue("--avoid-items", out var ids)
+            ? ids.Split(',').Select(id => Convert.ToUInt64(id, 16)).ToHashSet() : null;
+        var route = planner.Plan(sources, targets, goals, avoidItems: avoid);
         // A depot whose way in is cut off from the start: the roads around it, further out in steps.
         foreach (var radius in RoutePlanner.DepotRadii)
-            if (route is null && places.Count > 0) route = planner.Plan(sources, places.SelectMany(p => planner.DepotTargets(p, radius)).ToList(), goals);
+            if (route is null && places.Count > 0) route = planner.Plan(sources, places.SelectMany(p => planner.DepotTargets(p, radius)).ToList(), goals, avoidItems: avoid);
         if (route is null) throw new InvalidOperationException($"No route to {goalText}");
         double queryMs = watch.Elapsed.TotalMilliseconds;
         var goalPoint = goals.Count == 1 ? goals[0] : goals.MinBy(g => Vector2.Distance(g, LastPoint(map, route)));

@@ -24,6 +24,15 @@ sealed class PlayerLimiters
     public readonly List<(ulong Uid, string Scheme, byte Guard, bool Collision)> items = new();
     readonly Dictionary<(int, int), List<int>> cells = new();
     readonly List<(Vector2 A, Vector2 B, float HeightA, float HeightB, int Item)> pieces = new();
+    // Expose original segment endpoints so graph intersections can be checked independently.
+    public IEnumerable<object> Segments(ulong uid) {
+        foreach (var p in pieces) {
+            var item = items[p.Item];
+            if (item.Uid == uid)
+                yield return new {item.Scheme, item.Guard, item.Collision,
+                    a = new[] {p.A.X,p.A.Y,p.HeightA}, b = new[] {p.B.X,p.B.Y,p.HeightB}};
+        }
+    }
     static (int, int) Key(Vector2 p) => ((int)MathF.Floor(p.X / Cell), (int)MathF.Floor(p.Y / Cell));
 
     // The walls the game puts there for this player: collision on and no DLC guard. A DLC-guarded
