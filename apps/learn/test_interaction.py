@@ -878,30 +878,19 @@ class InteractionTest(unittest.TestCase):
         from mppi.planner import warm_scenes
         from traj.v3 import V3
         from traj.v3_obs import observe
+        from traj.v3_driver import V3Driver
+        driver = V3Driver(V3(), hybrid=True)
         sample = warm_scenes()[0]
-        o = {k: torch.tensor(v[None], device="cuda") for k, v in observe(sample)[0].items()}
-        net = V3().cuda().half().eval()
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            for _ in range(3):
-                net(o, empty=True, hybrid=True)
-        stream.synchronize()
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=stream):
-            result = net(o, empty=True, hybrid=True)
-        graph.replay()
-        eager = net(o, empty=True, hybrid=True)
-        for k in ("heads", "scores"):
-            torch.testing.assert_close(result[k], eager[k])
-        self.assertFalse(result["features"][..., 6].any())
+        driver.infer(observe(sample)[0])
+        self.assertFalse(driver.result["features"][..., 6].any())
+
         sample["stop"] = {"reason": 1, "distance_m": 1.}
-        for k, v in observe(sample)[0].items():
-            o[k].copy_(torch.from_numpy(v[None]))
-        graph.replay()
-        self.assertTrue(result["features"][..., 6].all())
-        self.assertTrue(torch.isfinite(result["traj"]).all())
-        self.assertFalse(result["scores"].any())
+        choice, scores, traj, controls, _ = driver.infer(observe(sample)[0])
+        self.assertTrue(driver.result["features"][..., 6].all())
+        self.assertFalse(scores.any())
+        self.assertEqual(choice, -1)
+        self.assertTrue(np.isfinite(traj).all())
+        self.assertTrue((controls[:, 1] == -4.).all())
 
     @torch.no_grad()
     def test_v3_same_world_for_one_or_many_candidates(self):
