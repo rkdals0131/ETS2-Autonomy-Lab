@@ -3,7 +3,10 @@
 검증 수준: 단위 시험
 [구간 재생](bag_parity.py)
 """
+import json
 from pathlib import Path
+import subprocess
+import tempfile
 import sys
 import unittest
 from types import SimpleNamespace
@@ -77,6 +80,21 @@ class BagParityTest(unittest.TestCase):
         a = [1,2,3,4]+[None]*12
         b = [2,1,2,None]+[None]*12
         self.assertEqual(ordering(dict(normal=dict(values=a), assertive=dict(values=b))), (2,1))
+
+    def test_unknown_cargo_at_speed(self):
+        """화물 토픽이 없는 트레일러가 한 프레임에 25m/s에서 정지하지 않아야 한다.
+        [차량 응답](../src/plant_replay.cpp)"""
+        frame = dict(epoch=8, clutch=0, gear=13, v=25.4, rpm=1243, torque=0,
+                     x=0, y=0, yaw=0, hitch=0, applied=0, gas=.2, pedal=0, retarder=0,
+                     grade=0, trailer=True, lowered=True, job={},
+                     u=dict(steer=0, throttle=.2, brake=0, ret=0, motor=False, reverse=0, up=0))
+        with tempfile.TemporaryDirectory() as tmp:
+            source, output = Path(tmp)/"frames.jsonl", Path(tmp)/"plant.csv"
+            source.write_text("".join(json.dumps(dict(frame, stamp=t))+"\n" for t in (0, 16666000)))
+            subprocess.run([bp.ROOT/"apps/sim/build/plant_replay.exe", source, output, "8"], check=True)
+            prediction = np.genfromtxt(output, names=True, delimiter=",")
+            self.assertGreater(prediction["mass"], 0)
+            self.assertAlmostEqual(float(prediction["roll_v"]), frame["v"], delta=.2)
 
     def test_horizon(self):
         """중간에 끊긴 적분은 다음 구간과 합치지 않고 단독 트랙터의 관절각을 제외한다."""

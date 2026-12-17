@@ -25,6 +25,8 @@ struct Frame {
         std::optional<AccCargo> cargo;
         if(!job.empty()) cargo=AccCargo{job.at("active"),job.at("loaded"),job.at("kg"),job.at("unit")};
         mass=acc_mass_prior(trailer?0.:INFINITY,cargo).kg;
+        // ACC uses zero as "unknown". Powertrain needs the CitySim default in kg.
+        if(mass==0) mass=trailer?20300.:acc_truck_alone_kg;
         const auto& c=r.at("u");
         steer=c.at("steer");u={c.at("throttle"),c.at("brake"),c.at("ret"),c.at("motor")};
         reverse=c.at("reverse").get<int>()>c.at("up").get<int>();
