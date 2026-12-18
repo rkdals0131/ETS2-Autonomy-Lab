@@ -55,6 +55,35 @@ class StripTools(unittest.TestCase):
         self.assertTrue(closed_loop.finished(dict(route_kind="own", end="arrived")))
         self.assertTrue(closed_loop.finished(dict(route_kind="turn", end="lane_end")))
 
+    def test_fallback_intervals(self):
+        """A run ending under fallback has no final recovery. [Diagnostics](driving_quality.py)"""
+        import driving_quality
+        import numpy as np
+        stats = driving_quality.events([True, True, False, True], np.array([.1, .1, .1, .04]), "zero")
+        self.assertEqual(stats["zero_segments"], 2)
+        self.assertEqual(stats["zero_returns"], 1)
+        self.assertAlmostEqual(stats["zero_s"], .24)
+        self.assertAlmostEqual(stats["zero_longest_s"], .2)
+
+    def test_exit_entry(self):
+        """Losing exit metadata at a split is insufficient evidence of a lane change. [Exit](driving_quality.py)"""
+        import driving_quality
+        import numpy as np
+        data = dict(delta=np.array([1, 1, 0, 0]), remaining=np.array([20., 18., -1., -1.]),
+                    travel=np.array([0., 2., 4., 6.]), directed=np.ones(4, bool),
+                    available=np.ones(4, bool), selected=np.zeros(4, bool))
+        centered = np.array([True, False, False, True])
+        self.assertEqual(driving_quality.exits(data, None, np.zeros(4), centered)["entered"], 0)
+        entry = driving_quality.exits(data, None, np.array([0, 0, 1, 0]), centered)
+        self.assertEqual(entry["entered"], 1)
+        self.assertEqual(entry["margin_m"], 14)
+
+    def test_reversals(self):
+        """Noise around neutral cannot turn one steering reversal into many. [Controls](driving_quality.py)"""
+        import driving_quality
+        import numpy as np
+        self.assertEqual(driving_quality.reversals(np.array([.2, -.01, .01, -.2]), .1, .5), 2)
+
     def test_cut_route(self):
         """절단한 도로 구간에서 경로 항목과 연결 유지"""
         items = [{"kind": k, "uid": u, "entry_node": "e", "exit_node": "x", "s_start_m": s, "length_m": 100.0}

@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import driving_quality as quality  # noqa: E402
 import city_batch as CB  # noqa: E402
 import profile_chain as PC  # noqa: E402
 from catalog.development import development, new_observation  # noqa: E402
@@ -358,7 +359,7 @@ def run(args):
         raise SystemExit(f"sim_city command failed, see individual logs in {out}: {', '.join(failures)}")
 
 
-def route_alignment(xy, path, goal):
+def route_alignment(xy, path, goal, timeline=None):
     """Approximate ordered GPS progress, not distance driven or an arrival test."""
     def grid(points):
         s = np.r_[0., np.hypot(*np.diff(points, axis=0).T).cumsum()]
@@ -384,6 +385,8 @@ def route_alignment(xy, path, goal):
         row = d.cumsum()
         prev[1:] -= row[:-1]
         cost = row + np.minimum.accumulate(prev)
+        if timeline is not None:
+            timeline.append(int(cost.argmin()))
     progress = int(cost.argmin())
     return dict(progress_m=progress, remaining_m=dest - start - progress,
                 end_offset_m=round(float(np.linalg.norm(xy[-1] - ref[progress])), 1))
@@ -439,7 +442,7 @@ def comfort(a):
             "lat_jerk_p95": q(lat_jerk[m2]) if m2.any() else 0.0}
 
 
-def replanning(folder):
+def replanning(folder, until=math.inf, driving=None):
     """새 계획 시각의 1초 뒤를 기준으로 두 계획의 위치 차이를 구한다.
     가속 요청의 변화량은 정책 응답의 첫 값으로 측정한다. episode.jsonl에서
     acc는 DriveCore의 ACC 출력이고 powertrain은 차량에 적용된 값이다.
@@ -448,12 +451,33 @@ def replanning(folder):
     if not path.exists():
         return None
     jumps, commands, ms = [], [], []
+    if driving is not None and "clear" in driving:
+        driving["on_route"] = np.zeros(len(driving["t"]), bool)
     previous = None
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
             row = json.loads(line)
             scene, answer = row["scene"], row["answer"]
             t = scene["t"]
+            if t > until:
+                break
+            if driving is not None and "clear" in driving:
+                # The packed stop line also includes the distant route destination.
+                # Exclude actual stopping approaches, not every mission with a goal.
+                i = np.searchsorted(driving["t"], t)
+                if i < len(driving["t"]) and driving["t"][i] == t:
+                    # The reference can span multiple roads and junctions.
+                    lanes = (lane for lane in scene.get("lanes", []) if lane.get("rel") == 0)
+                    near = min(lanes, key=lambda lane: min(x*x+y*y for x,y in lane["pts"]), default={})
+                    driving["on_route"][i] = near.get("on_route", False)
+                if i < len(driving["t"]) and driving["t"][i] == t and not scene.get("objects"):
+                    cap = driving["cap"][i]
+                    gap = (scene.get("stop") or {}).get("distance_m", -1.)
+                    line = min((scene.get("goal") or {}).get("d_m", math.inf),
+                               gap if gap >= 0 else math.inf,
+                               min((x[0] for x in scene.get("lights", []) if x[0] >= 0 and x[1] in (1, 2, 4)),
+                                   default=math.inf))
+                    driving["clear"][i] = line > 2 + .4*cap + cap**2/3 + .01
             if "solve_ms" in answer:
                 ms.append(answer["solve_ms"])
             accel = answer.get("controls", {}).get("accel")
@@ -505,7 +529,7 @@ def lane_end_merges(folder):
     return {"started": started, "done": done}
 
 
-def load(out, runs, route_root=None):
+def load(out, runs, route_root=None, timelines=None):
     rows = []
     for r in runs:
         d = Path(r["dir"]) if r.get("dir") else out / r["name"]
@@ -513,14 +537,19 @@ def load(out, runs, route_root=None):
         if m is None:
             continue
         trace = episode(d)
-        route = None
+        route = alignment = None
         args = r.get("args", [])
         end = m.get("end_reason")
         if route_root and "--route" in args and trace is not None and m.get("goal_xy"):
             path = Path(route_root) / args[args.index("--route") + 1]
             line = json.loads(path.read_text(encoding="utf-8")).get("polyline")
             if line:
-                route = route_alignment(trace[:, -2:], np.asarray(line)[:, :2], m["goal_xy"])
+                xy = trace[:, -2:]
+                grid = []
+                route = route_alignment(xy, np.asarray(line)[:, :2], m["goal_xy"], grid)
+                if route:
+                    distance = np.r_[0., np.hypot(*np.diff(xy, axis=0).T).cumsum()]
+                    alignment = trace[:, 0], np.interp(distance, np.arange(len(grid)), grid)
         if route_root and "--route" in args and r["route_kind"] == "own" and end == "arrived":
             if route is None:
                 end = "unverified_arrival"
@@ -531,7 +560,16 @@ def load(out, runs, route_root=None):
             cmd = (m.get("policy") or {}).get("command", "").split()
             if "--v3" in cmd:
                 cfg["branch"] = "v3-hybrid" if "--v3-hybrid" in cmd else "v3-raw"
-        rows.append({"name": r["name"], "base": r["base"], "strip": r["strip"], "route_kind": r["route_kind"], "seed": r["seed"],
+        data = quality.read(d) if r["policy"] == "v3" else {}
+        if timelines is not None and alignment is not None:
+            timelines[r["name"]] = d, trace, alignment, data
+        policy = m.get("policy") or {}
+        plans = replanning(d, driving=data)
+        rows.append({"traffic": "empty" if "--no-traffic" in args else "traffic",
+                     "model": r.get("model"), "case": r.get("case"),
+                     "quality": quality.measure(trace, data, m.get("sim_s", 0.), alignment),
+                     "edge_events_5cm": policy.get("edge_events_5cm"), "all_zero": policy.get("all_zero"),
+                     "name": r["name"], "base": r["base"], "strip": r["strip"], "route_kind": r["route_kind"], "seed": r["seed"],
                      "policy": r["policy"], "end": end, "sim_end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),
                      "goal_xy": m.get("goal_xy"), "final_goal_distance_m": m.get("final_goal_distance_m"),
                      "collisions": m.get("collisions", 0), "reds": m.get("red_violations", 0),
@@ -542,7 +580,7 @@ def load(out, runs, route_root=None):
                      "lane_end_merges": lane_end_merges(d),
                      "ai_brakes": (m.get("ai_for_ego") or {}).get("over_2"),
                      "ai_max_decel": (m.get("ai_for_ego") or {}).get("max_decel_mps2"),
-                     "route": route, "comfort": comfort(trace), "replanning": replanning(d)})
+                     "route": route, "comfort": comfort(trace), "replanning": plans})
     return rows
 
 
@@ -579,10 +617,62 @@ def pairs(rows, teacher_by_base, baseline="teacher"):
     return out
 
 
+def common_prefix(rows, runs, timelines):
+    """Match identical simulator inputs and cut each trace at its first arrival at shared GPS progress."""
+    groups = collections.defaultdict(list)
+    by_name = {r["name"]: r for r in runs}
+    for row in rows:
+        if row["name"] in timelines:
+            cfg = row.get("execution") or {}
+            key = (row["strip"], row["seed"], tuple(by_name[row["name"]]["args"]), cfg.get("branch"))
+            groups[key].append(row)
+    pairs = []
+    for group in groups.values():
+        for base in group:
+            if (base.get("execution") or {}).get("architecture", base["policy"]) != "v3":
+                continue
+            for other in group:
+                if (other.get("execution") or {}).get("architecture") != "v4":
+                    continue
+                shared = min(r["route"]["progress_m"] for r in (base, other))
+                if shared <= 0:
+                    continue
+                for r in (base, other):
+                    folder, trace, alignment, data = timelines[r["name"]]
+                    i = np.searchsorted(np.maximum.accumulate(alignment[1]), shared)
+                    i = min(i, len(trace)-1)
+                    end = trace[i, 0]
+                    part = trace[:i+1]
+                    metrics = quality.measure(part, data, end, alignment)
+                    pairs.append(dict(name=r["name"], case=other["case"], model=r["model"],
+                                      against=other["model"], strip=r["strip"], progress_m=shared,
+                                      execution=r["execution"], traffic=r["traffic"], policy=r["policy"],
+                                      end=None, comfort=comfort(part), replanning=replanning(folder, end),
+                                      quality=metrics))
+    return pairs
+
+
 def summary(args):
     out = Path(args.out)
-    runs = json.loads(Path(args.plan or out / "plan.json").read_text(encoding="utf-8"))["runs"]
-    rows = load(out, runs, args.route_root)
+    if getattr(args, "compare", None):
+        from catalog.development import read_plan
+        runs = []
+        for i, source in enumerate(args.compare):
+            for r in read_plan(source/"plan.json")["runs"]:
+                runs.append(dict(r, dir=str(source/r["name"]), name=f"{i}-{r['name']}"))
+        out.mkdir(parents=True, exist_ok=False)
+        (out/"plan.json").write_text(json.dumps(dict(runs=runs), indent=2), encoding="utf8")
+    else:
+        runs = json.loads(Path(args.plan or out / "plan.json").read_text(encoding="utf-8"))["runs"]
+    timelines = {}
+    rows = load(out, runs, args.route_root, timelines)
+    scorecard = quality.aggregate(rows)
+    prefixes = common_prefix(rows, runs, timelines)
+    prefix_groups = {}
+    for model in dict.fromkeys(r["against"] for r in prefixes):
+        for key, values in quality.aggregate([r for r in prefixes if r["against"] == model]).items():
+            del values["arrived"]
+            prefix_groups[f"{model} vs V3 / {key}"] = values
     reported = {r["name"] for r in rows}
     missing = [r["name"] for r in runs if r["name"] not in reported]
     teacher_by_base = {r["base"]: r for r in rows if r["policy"] == args.baseline}
@@ -592,7 +682,8 @@ def summary(args):
     by_strip = {s: {p: aggregate([r for r in rows if r["policy"] == p and r["strip"] == s], teacher_by_base) for p in pols} for s in strips}
     pr = pairs(rows, teacher_by_base, args.baseline)
     (out / "summary.json").write_text(json.dumps({"baseline": args.baseline, "missing": missing, "policies": agg, "strips": by_strip,
-                                                "pairs": pr, "rows": rows}, indent=1), encoding="utf-8")
+                                                "pairs": pr, "rows": rows, "quality": scorecard,
+                                                "prefix": prefixes, "prefix_quality": prefix_groups}, indent=1), encoding="utf-8")
     f = lambda x, n=2: "-" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{n}f}"  # noqa: E731
     lines = [f"| policy | runs | finished | collisions (runs) | red crossings (runs) | deadlock | other ends | km | time / {args.baseline} | jerk p95 | lat acc p95 / max | lat jerk p95 |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -650,6 +741,9 @@ def summary(args):
         lines.append(f"| {row['name']} | {cfg.get('branch', row['policy'])} | {cfg['control']} | {cfg['sample_every_s']} | "
                      f"{cfg['policy_latency_ms']} / {cfg['actuation_delay_ms']} | {vehicle} {rig['mass_kg']} kg | "
                      f"{'켜짐' if cfg['driver_taps'] else '꺼짐'} |")
+    lines[:0] = quality.table(scorecard)
+    if prefixes:
+        lines += ["## Common GPS prefix vs V3", *quality.table(prefix_groups)]
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
@@ -699,6 +793,7 @@ def main(argv=None):
     s.add_argument("--baseline", default="teacher", help="policy to compare on the same base runs")
     s.add_argument("--out", required=True)
     s.add_argument("--plan", default=None)
+    s.add_argument("--compare", nargs="+", type=Path, help="development run folders to pair in a new output folder")
     s.add_argument("--route-root", help="read --route files under this directory and score arrivals against GPS progress and the goal")
     args = p.parse_args(argv)
     if args.cmd == "run" and not args.out and not args.view:

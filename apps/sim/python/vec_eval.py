@@ -18,8 +18,8 @@ import closed_loop as cl
 from catalog.development import development
 
 sys.path.insert(0, str(CB.ROOT/"apps/learn"))
-from traj.v3_driver import V3Driver  # noqa: E402
-from traj import scene as scenes  # noqa: E402
+from traj.v3_driver import V3Driver, lane_lever  # noqa: E402
+from traj import v3_obs, v4, scene as scenes  # noqa: E402
 
 
 def _policy_options():
@@ -64,6 +64,33 @@ def _line(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)+"\n"
 
 
+def driving_sample(obs, paths, features, choice):
+    """Measure the current rig and the proposed adjacent-lane entries before fallback."""
+    c = obs["corridor"]
+    _, line, _, speed, _, delta, remaining = obs["corridor_meta"]
+    b = obs["rig_bodies"]
+    b = b[b[:, 9] > 0]
+    front = b[:, 2:4]*b[:, 4:5]
+    side = b[:, 2:4][:, ::-1]*[-1, 1]*b[:, 5:6]
+    points = np.concatenate([b[:, :2]+i*front+j*side for i in (-1, 1) for j in (-1, 1)])
+    at = c[((points[:, None]-c[None, :61, :2])**2).sum(-1).argmin(1)]
+    dx, dy = (points-at[:, :2]).T
+    offset = c[30, 0]*c[30, 3]-c[30, 1]*c[30, 2]
+    width = c[30, 5]
+    sample = dict(offset=float(offset), width=float(width), speed=float(speed), cap=float(c[30, 15]),
+                  outside=bool((np.abs(dy*at[:, 2]-dx*at[:, 3]) > at[:, 5]/2).any()),
+                  clear=bool(line >= 1e4 and not obs["agents"][:, -1, 6].any()),
+                  delta=int(delta), remaining=float(remaining))
+    if delta and 0 <= remaining <= 250:
+        corridor = torch.from_numpy(c).expand(len(paths), -1, -1)
+        request = lane_lever(torch.from_numpy(paths), corridor, torch.zeros(len(paths)))
+        directed = request == np.sign(delta)
+        valid = directed & v4.predicted_safe(torch.from_numpy(features))
+        sample.update(directed=bool(directed.any()), available=bool(valid.any()),
+                      selected=bool(choice >= 0 and valid[choice]))
+    return sample
+
+
 class Episode:
     """장면 저장·교사 채점은 계획에서 명시한 경우에만 실행한다."""
 
@@ -88,7 +115,7 @@ class Episode:
         self.edges = self.all_zero = 0
         self.dropped = np.zeros(4, np.int64)
 
-    def record(self, pool, actions, i, observe_ms, infer_ms, edges):
+    def record(self, pool, actions, i, observe_ms, infer_ms, diagnostics):
         info, row = pool.details[i], pool.rows[i]
         elapsed = observe_ms+infer_ms
         if not self.first_ms:
@@ -113,11 +140,13 @@ class Episode:
                 self.previous = row.t, road.to_world(s["pose"], traj[:, :2])
                 edge = v3_driver.measured_edge(s, w)
             if self.dump:
+                obs, paths, features = diagnostics
+                stats["driving"] = driving_sample(v3_obs.views(obs[i]), paths[i], features[i], actions.choice[i])
                 answer = actions.answer(s, i)
                 answer.update(branch=self.branch, solve_ms=elapsed)
                 # Keep counterfactual diagnostics out of the scene consumed by the policy.
                 candidates = dict(choice=int(actions.choice[i]), terms=actions.heads[i].tolist(),
-                                  first_command=actions.commands[i, :, 0].tolist(), edge_m=edges[i].tolist())
+                                  first_command=actions.commands[i, :, 0].tolist(), edge_m=features[i, :, 5].tolist())
                 self.dump.write(_line(dict(scene=s, answer=answer, candidates=candidates)))
         self.edges += int(edge > .05 and not self.off)
         self.off = edge > .05
@@ -188,11 +217,12 @@ class Group:
             self.timing["gpu_s"] += gpu/1000
             self.timing["h2d_s"] += tx/1000
             self.timing["d2h_s"] += rx/1000
-            edges = None
+            diagnostics = None
             if any(self.slots[k].dump for k in self.pending):
-                edges = net.result["features"][:len(self.pending), :, 5].cpu().numpy()
+                diagnostics = (net.rows, *(net.result[k][:len(self.pending)].detach().cpu().numpy()
+                                           for k in ("paths", "features")))
             for i, slot in enumerate(self.pending):
-                self.slots[slot].record(pool, actions, i, self.observe_ms, tx+gpu+rx, edges)
+                self.slots[slot].record(pool, actions, i, self.observe_ms, tx+gpu+rx, diagnostics)
             start = time.perf_counter()
             actions.submit(pool)
             self.timing["submit_s"] += time.perf_counter()-start
