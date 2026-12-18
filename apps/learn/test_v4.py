@@ -2,7 +2,7 @@
 
 검증 수준: 구성요소 시험
 [녹화](bev/bag_scene.py) [장면](traj/v4_data.py) [공동 학습](traj/v4_train.py) [보정](traj/v4_reliability.py)
-[주행](traj/v4.py) [교사](traj/v4_teacher.py) [분기](traj/v3_stage5_branches.py)
+[주행](traj/v4.py) [교사](traj/v4_teacher.py) [빈 도로](traj/v4_empty.py) [배치 평가](../sim/python/vec_eval.py) [분기](traj/v3_stage5_branches.py)
 [회랑](mppi/road.py) [패커](../../ros2/src/ets2_autonomy/src/planning/mppi_world.hpp)
 """
 import numpy as np
@@ -102,6 +102,8 @@ def test_graph_tiles():
 
     torch.manual_seed(421)
     model = v4.V4()
+    model.proposal.enable_local_steering()
+    model.proposal.enable_local_accel()
     single = V3Driver(model, batch_size=8)
     batch = V3Driver(model, batch_size=32)
     examples = warm_scenes()
@@ -216,8 +218,10 @@ def test_measured_labels_and_coverage():
     safety, quality = labels(city, torch.zeros(1, 4, 16))
     assert safety[0, 2, 0] == 0 and safety[0, 3, 2] == 0
     assert quality[0, 1, 0] == 1
-    u = torch.zeros(1, 4, 1, requires_grad=True)
-    coverage_loss(u, torch.tensor([[[1.], [-1.], [3.], [4.]]]), passed).backward()
+    u = torch.zeros(1, 4, 1, 2, requires_grad=True)
+    targets = torch.zeros_like(u)
+    targets[0, :, 0, 0] = torch.tensor([.1, -.1, .3, .4])
+    coverage_loss(u, targets, passed).backward()
     assert u.grad.count_nonzero() == 2 and u.grad.sum() == 0
 
 
@@ -300,3 +304,128 @@ def test_planner_selection():
     from traj.v4_train import selection
     rows = [dict(holdout_nll=nll, val_planner=loss) for nll, loss in ((1., 3.), (1.05, 2.), (1.051, 1.))]
     assert min(rows, key=lambda row: selection(row, 1.)) is rows[1]
+
+
+def test_control_scale_and_launch_weight():
+    """같은 비율의 조향·가속·감속 오차는 같고 첫 1초의 비용은 세 배다."""
+    from traj.v4_train import coverage_loss
+
+    def loss(channel, value, i):
+        u = torch.zeros(1, 1, 80, 2)
+        u[0, 0, i, channel] = value
+        return coverage_loss(u, torch.zeros_like(u), torch.ones(1, 1, dtype=torch.bool))
+
+    steer = loss(0, v4.P.STEER_RATE_MAX, 0)
+    torch.testing.assert_close(steer, loss(1, v4.CFG.accel_max, 9))
+    torch.testing.assert_close(steer, 3*loss(1, v4.CFG.accel_min, 10))
+
+
+def test_teacher_route_seeds():
+    """빈 직선에서 출발과 제동을 함께 만들고 좌우로 휜 회랑에서 반대 방향으로 조향한다."""
+    from traj.v4_teacher import route_seeds
+    scene = warm_scenes()[0]
+    obs = observe(dict(scene, ego=dict(scene["ego"], v=0., a=0., steer=0.)))[0]
+    u = route_seeds(obs)
+    assert (u[:, :5, 1].mean(1) > .3).sum() > len(u)//2
+    assert (u[:, :5, 1].mean(1) < 0).any()
+    for sign in (-1, 1):
+        c = obs["corridor"]
+        c[:, 1] = sign*.005*c[:, 4]**2
+        assert sign*route_seeds(obs)[0, :5, 0].sum() > 0
+
+
+def test_path_supervision():
+    """다른 제어가 같아도 1·4·8초의 위치·속도 오차를 학습하고 각도 한 바퀴는 같은 방향이다."""
+    from traj.v4_train import coverage_loss
+    controls = torch.zeros(1, 1, 80, 2)
+    passed = torch.ones(1, 1, dtype=torch.bool)
+    target = torch.zeros(1, 1, 80, 4)
+    path = target.clone()
+    path[..., 2] = 2*torch.pi
+    assert coverage_loss(controls, controls, passed, path, target) < 1e-10
+    path[:, :, [9, 39, 79], :] += .1
+    path.requires_grad_()
+    coverage_loss(controls, controls, passed, path, target).backward()
+    assert (path.grad[:, :, [9, 39, 79], :] > 0).all()
+
+
+def test_local_control_projection():
+    """같은 속도에서 도로를 좌우 반사하면 조향 입력만 반전되고, 속도 상한이 바뀌면 가속 입력이 달라진다."""
+    scene = observe(warm_scenes()[0])[0]
+    o = {k: torch.from_numpy(v)[None] for k, v in scene.items()}
+    o["corridor"][:, :, 1] += 1
+    o["ego_hist"][:, -1, 3] = 8
+    o["ego_hist"][:, -1, 6] = .03
+    model = v4.V4Proposal
+    side, speed = model.lateral_features(o), model.speed_features(o)
+    o["corridor"][:, :, 1].neg_()
+    o["ego_hist"][:, -1, 6].neg_()
+    torch.testing.assert_close(-side, model.lateral_features(o))
+    torch.testing.assert_close(speed, model.speed_features(o))
+    o["corridor"][:, :, 15] = 3
+    assert not torch.equal(speed, model.speed_features(o))
+
+
+def test_expert_and_safe_stop():
+    """출발 가능한 도로에서 안전하게 정지만 한 후보는 순위 학습에 남기고 증류에서 제외한다."""
+    from traj.v4_empty import expert_targets
+    from traj.v4_train import coverage_loss, ranking
+    u = np.zeros((3, 80, 2), np.float32)
+    u[:, :, 1] = np.array([1., -1., 1.2])[:, None]
+    row = dict(passed=np.array([True, True, False]), distance=np.array([18., 0., 25.]),
+               controls=u, speed_error=np.array([3., 10., 2.]), final_offset=np.zeros(3), stop_error=np.zeros(3))
+    mask = torch.from_numpy(expert_targets(row, "start"))[None]
+    assert mask.tolist() == [[True, False, False]]
+    proposed = torch.zeros(1, 3, 80, 2, requires_grad=True)
+    coverage_loss(proposed, torch.from_numpy(u)[None], mask).backward()
+    assert proposed.grad[..., 1].sum() < 0 and (proposed.grad.abs().sum((2, 3)) > 0).sum() == 1
+    city = dict(passed=torch.from_numpy(row["passed"])[None], completed=torch.ones(1, 3, dtype=torch.bool))
+    q = torch.ones(1, 3, 4)
+    q[0, 1, 0] = 0
+    scores = torch.zeros(1, 3, requires_grad=True)
+    value, pref = ranking(scores, torch.ones_like(q), q, city, torch.rand_like(scores))
+    pref.backward()
+    assert value == 0 and scores.grad[0, 0] < scores.grad[0, 1] < scores.grad[0, 2]
+
+
+def test_empty_oracle_and_value():
+    """예측 이탈과 적색 위반을 피하고 실제 가치 로짓이 바뀌어도 마일스톤 1 선택은 같다."""
+    f = torch.zeros(1, 4, 18)
+    f[0, :, 9] = torch.tensor([.1, .6, 1., 1.])
+    f[0, 2, 5] = .051
+    f[0, 3, 6] = 1.
+    assert v4.oracle_scores(f).argmax(1).item() == 1
+    f[..., 8] = .01
+    assert 0 < v4.oracle_scores(f)[0, 1] < 1
+    assert v4.oracle_scores(f)[0, 2:].count_nonzero() == 0
+    f[..., 5] = .52
+    assert not v4.predicted_safe(f).any()
+    assert v4.oracle_scores(f).argmax(1).item() == 2
+    assert v4.oracle_scores(f)[0, 3] == 0
+    model = v4.V4().eval()
+    assert model.scorer.value_weight.item() == 2.
+    model.milestone_one = True
+    o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+    with torch.inference_mode():
+        first = model(o, value_weight=0., empty=True)
+        model.scorer.value_head[-1].bias.add_(10.)
+        second = model(o, value_weight=0., empty=True)
+    assert not torch.equal(first["heads"][..., 8], second["heads"][..., 8])
+    torch.testing.assert_close(first["scores"], second["scores"])
+
+
+def test_oracle_evaluation_scope():
+    """빈 도로용 Oracle은 교통이 있거나 Hybrid 또는 장기 가치가 켜진 계획에 적용하지 않는다."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    import pytest
+    import vec_eval
+
+    args = SimpleNamespace(physics_oracle=True, mode=None, model=Path(__file__).parent/"runs/v3-stage5/v3/r0_s5/best.pt")
+    weight = "--v3-value-weight 0"
+    for sim, flags in (([], weight), (["--no-traffic"], "--v3-hybrid "+weight), (["--no-traffic"], "")):
+        with pytest.raises(ValueError):
+            vec_eval.groups(args, [dict(policy="v3", args=sim, mppi_args=flags)])
+    row = dict(policy="v3", args=["--no-traffic"], mppi_args=weight)
+    vec_eval.groups(args, [row])
+    assert row["selection"] == "physics_oracle"

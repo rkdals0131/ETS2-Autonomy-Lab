@@ -42,9 +42,26 @@ def forecast_loss(model, data):
     return (nll+.1*brier).mean()/count.clamp_min(1)
 
 
-def coverage_loss(proposed, targets, passed):
-    """Greedy one-to-one assignment. Each verified trajectory uses a distinct query."""
-    cost = torch.cdist(proposed.flatten(2), targets.flatten(2)).square()/targets[0, 0].numel()
+def control_features(u):
+    rate, accel = u.unbind(-1)
+    gas = accel / torch.where(accel >= 0, v4.CFG.accel_max, -v4.CFG.accel_min)
+    unit = torch.stack((rate/v4.P.STEER_RATE_MAX, gas), -1)
+    return torch.cat((unit[..., :10, :]*3**.5, unit[..., 10:, :]), -2).flatten(2)
+
+
+def coverage_loss(proposed, targets, passed, predicted_paths=None, paths=None):
+    """Assign distinct queries, with equal normalized actuator ranges and 3x launch weight."""
+    cost = torch.cdist(control_features(proposed), control_features(targets)).square()
+    cost = cost/(2*(targets.size(-2)+2*min(10, targets.size(-2))))
+    if paths is not None:
+        # Compare matching horizons at 1, 4 and 8 s. Wrap headings across the branch cut.
+        pred = predicted_paths[:, :, None, (9, 39, 79), :4]
+        ref = paths[:, None, :, (9, 39, 79), :4]
+        dx, dy, yaw, dv = (pred-ref).unbind(-1)
+        seconds = dx.new_tensor([1., 4., 8.])
+        residual = torch.stack((dx/seconds, dy/seconds, 2*(yaw*.5).sin(), dv), -1)
+        cost = cost + .1*F.smooth_l1_loss(residual, torch.zeros_like(residual),
+                                         reduction="none").mean((-1, -2))
     remaining = cost.detach().masked_fill(~passed[:, None], torch.inf)
     loss = cost.new_zeros(())
     for _ in range(targets.size(1)):
@@ -52,7 +69,14 @@ def coverage_loss(proposed, targets, passed):
         loss = loss + (cost.flatten(1).gather(1, pair[:, None]).squeeze(1)*best.isfinite()).sum()
         remaining.scatter_(1, (pair//targets.size(1))[:, None, None].expand(-1, 1, targets.size(1)), torch.inf)
         remaining.scatter_(2, (pair%targets.size(1))[:, None, None].expand(-1, proposed.size(1), 1), torch.inf)
-    return loss/passed.sum().clamp_min(1)
+    cover = loss/passed.sum().clamp_min(1)
+    if predicted_paths is None:
+        return cover
+    # Unassigned queries can still win at deployment. Keep every query near a verified expert.
+    nearest = cost.masked_fill(~passed[:, None], torch.inf).amin(-1)
+    observed = passed.any(1)
+    precision = nearest.masked_fill(~observed[:, None], 0.).mean(1).sum()/observed.sum().clamp_min(1)
+    return .5*(cover+precision)
 
 
 def labels(city, feat):
@@ -65,19 +89,21 @@ def labels(city, feat):
     signal = (city["red"] == 0) & (feat[..., 6] == 0) & (feat[..., 7] == 0)
     safety = torch.stack(((city["collisions"] == 0).float(), (city["measured"] <= .05).float(),
                           signal.float(), (-.2*feat[..., 8]).exp()), -1)
-    comfort = (-.15*feat[..., 10]-.6*(feat[..., 11]-1.2).relu().square()
-               -.45*feat[..., 12]-.80*feat[..., 13]).exp()
-    comfort = (comfort-.2*(city["emergencies"] > 0)).clamp_min(0.)
-    quality = torch.stack((progress, comfort, ((3-feat[..., 4])/2).clamp(0, 1), (-.5*feat[..., 14]).exp()), -1)
+    quality = v4.physical_quality(feat, progress, city["emergencies"] > 0)
     return safety, quality
 
 
 def ranking(scores, safety, quality, city, predicted_value):
     """Regress score gaps. Compare both styles only for paired, measured futures."""
-    valid = city["return_valid"].all(-1)
-    value = city["returns"].mean(-1)
-    value_loss = ((predicted_value-value).square()*valid).sum()/valid.sum().clamp_min(1)
-    target = v3.total_score(safety, quality, value, 2.)
+    if "returns" in city:
+        valid = city["return_valid"].all(-1)
+        value = city["returns"].mean(-1)
+        value_loss = ((predicted_value-value).square()*valid).sum()/valid.sum().clamp_min(1)
+        target = v3.total_score(safety, quality, value, 2.)
+    else:
+        valid = city["completed"] | ~city["passed"]
+        value_loss = scores.new_zeros(())
+        target = v4.driving_score(safety, quality)*city["passed"]
     # A witnessed violation establishes a zero score even if the branch stopped early.
     known = valid | (safety[..., :3] == 0).any(-1)
     pairs = (known[:, :, None] & known[:, None, :]).triu(1)
@@ -100,9 +126,10 @@ def selection(row, baseline):
 def losses(model, real, city):
     u = city["controls"]
     enc = model.encoder(city)
-    proposed = model.proposal(city, enc)[2]
+    _, predicted_paths, proposed, _ = model.proposal(city, enc)
     paths, angle = v4.rollout(city, u)
-    out = model.evaluate(city, enc, paths, u, angle)
+    short = "returns" not in city
+    out = model.evaluate(city, enc, paths, u, angle, value_weight=0. if short else None)
     heads = out["heads"]
     safety, quality = labels(city, out["features"].detach())
     # An incomplete rollout can establish a violation, never an all-clear.
@@ -111,26 +138,39 @@ def losses(model, real, city):
     complete = city["completed"]
     value, preference = ranking(out["scores"], safety, quality, city, heads[..., 8])
     terms = dict(
-                proposal=coverage_loss(proposed, u, city["passed"]),
+                proposal=coverage_loss(proposed, u, city.get("expert", city["passed"]), predicted_paths, paths),
                 safety=(bce*known).sum()/known.sum().clamp_min(1),
                 quality=((heads[..., 4:8]-quality).square().mean(-1)*complete).sum()/complete.sum().clamp_min(1),
                 value=value, preference=preference)
     if real is not None:
-        terms["world"] = .95*forecast_loss(model, real)+.05*forecast_loss(model, city)
+        terms["world"] = forecast_loss(model, real)
+        if not short:
+            terms["world"] = .95*terms["world"]+.05*forecast_loss(model, city)
     return terms
 
 
-def load(files, role=None):
+def load(files, role=None, *, short=False):
     fields = [*SHAPES, "truth", "valid", "condition"]
+    if role and short:
+        from .v4_empty import TRAIN, VAL
+        fields = [*SHAPES, "expert"]
     if role:
         from .v3_stage4_collect import check_split
-        fields.extend(("controls", "returns", "return_valid", "passed", "distance", "measured",
+        if not short:
+            fields.extend(("returns", "return_valid"))
+        fields.extend(("controls", "passed", "distance", "measured",
                        "collisions", "red", "emergencies", "completed"))
     rows = []
     for path in files:
         with np.load(path) as f:
             if role:
-                check_split(role, str(f["strip"]))
+                if short:
+                    if str(f["strip"]) not in (TRAIN if role == "train" else VAL):
+                        raise ValueError("Wrong empty-road split")
+                    if (f["expert"] & ~f["passed"]).any() or f["agents"][:, -1, 6].any():
+                        raise ValueError("Expected verified empty-road demonstrations")
+                else:
+                    check_split(role, str(f["strip"]))
             rows.append({k: torch.from_numpy(np.asarray(f[k])) for k in fields})
     if not rows:
         raise ValueError("학습 가능한 장면이 없습니다.")
@@ -179,31 +219,103 @@ def validate_city(model, data, size):
     return {"val_"+k: float(v/n) for k, v in totals.items()}
 
 
+@torch.no_grad()
+def initialize_controls(proposal, city, seed):
+    """Fit local control sensitivity off the centreline using only training roads."""
+    from .v4_teacher import route_seeds
+
+    rng = np.random.default_rng(seed)
+    n = len(city["passed"])
+    # Also teach recovery. Teacher-labelled perturbations initialize the layer only,
+    # never enter verified plant outcomes or validation metrics.
+    inputs, targets = [], []
+    for i in range(n):
+        if not city["expert"][i, 0]:
+            continue
+        scene = {k: city[k][i].numpy() for k in SHAPES}
+        for perturb in range(5):
+            c = scene["corridor"].copy()
+            h = scene["ego_hist"].copy()
+            if perturb:
+                a = rng.uniform(-.09, .09)
+                rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+                c[:, :2] = c[:, :2] @ rot
+                c[:, 2:4] = c[:, 2:4] @ rot
+                c[:, 1] += rng.uniform(-1., 1.)
+                h[-1, 6] += rng.uniform(-.09, .09)
+                limit = rng.uniform(5, 25)
+                c[:, 15] = np.minimum(c[:, 15], limit)
+                h[-1, 3] = rng.uniform(0, 1.3*limit)
+            obs = dict(scene, corridor=c, ego_hist=h)
+            u = route_seeds(obs)[0] if perturb else city["controls"][i, 0].numpy()
+            inputs.append((c, h, obs["corridor_meta"]))
+            targets.append(u)
+    obs = {k: torch.from_numpy(np.stack(x)) for k, x in zip(("corridor", "ego_hist", "corridor_meta"), zip(*inputs))}
+    x = proposal.lateral_features(obs).double()
+    # Project rates to the same linear knot interpolation used at deployment.
+    interp = F.interpolate(torch.eye(v4.T, dtype=torch.double)[None], size=80,
+                           mode="linear", align_corners=False)[0].T
+    u = torch.from_numpy(np.stack(targets)).double()
+    rate = u[..., 0]/v4.P.STEER_RATE_MAX
+    accel = u[..., 1]
+    gas = accel / torch.where(accel >= 0, v4.CFG.accel_max, -v4.CFG.accel_min)
+    gas = gas.clamp(-.98, .98).atanh()
+    z = proposal.speed_features(obs).double()
+    proposal.enable_local_accel()
+    target = gas @ torch.linalg.pinv(interp).T
+    proposal.local_accel.weight.copy_(torch.linalg.solve(
+        z.T@z+.01*torch.eye(z.shape[1], dtype=z.dtype), z.T@target).T)
+    hold = round(v4.CFG.steer_delay_s/v4.CFG.dt)
+    interp[:hold] = 0.
+    rate[:, :hold] = 0.
+    knots = rate.cumsum(1) @ torch.linalg.pinv(interp.cumsum(0)).T
+    proposal.enable_local_steering()
+    ridge = torch.eye(x.shape[1], dtype=x.dtype)
+    proposal.local_steering.weight.copy_(torch.linalg.solve(x.T@x+ridge, x.T@knots).T)
+
+
 def fit(args):
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
     joint = args.stage == "joint"
     if joint:
-        city, val = (load(sorted(args.city.glob(role+"-*.npz")), role) for role in ("train", "val"))
+        city, val = (load(sorted(args.city.glob(role+"-*.npz")), role, short=args.short) for role in ("train", "val"))
     train = sorted((args.real/"train").glob("*.npz"))
     # Early stopping for pretraining uses the last training drive only.
     monitor = sorted((args.real/"holdout").glob("*.npz")) if joint else [train.pop()]
     real, holdout = load(train), load(monitor)
-    model = v4.V4()
     if args.resume:
         state = torch.load(args.resume, map_location="cpu", weights_only=True)
         if not state.get("motion_version"):
             raise ValueError("현재 속도 기준으로 학습한 World 체크포인트가 필요합니다.")
-        model.load_state_dict(state["model"])
+        model = v4.V4.from_checkpoint(state)
         model.world.temperature.fill_(1.)
+    else:
+        model = v4.V4()
+    if joint and args.short and model.proposal.local_steering is None:
+        initialize_controls(model.proposal, city, args.seed)
     model.cuda()
     groups = parameter_groups(model)
     if not joint:
         groups = {k: groups[k] for k in ("encoder", "world")}
-    # Preserve the pretrained forecast during the first planner updates.
-    opt = torch.optim.AdamW([
-        dict(params=params, lr=args.lr * (.001 if joint and args.resume and k in ("encoder", "world") else 1.))
-        for k, params in groups.items()])
+    if joint and args.short:
+        model.milestone_one = True
+        model.scorer.value_weight.fill_(0.)
+        groups.pop("value_head")
+        model.scorer.value_head.requires_grad_(False)
+    if joint and args.resume:
+        if state["stage"] == "world":
+            # The pretraining stage did not optimize the randomly initialized action head.
+            torch.nn.init.normal_(model.proposal.actions.weight, std=.003)
+            torch.nn.init.zeros_(model.proposal.actions.bias)
+        route = list(model.encoder.route.parameters()) + list(model.encoder.global_attention.parameters())
+        ids = {id(p) for p in route}
+        groups["encoder"] = [p for p in groups["encoder"] if id(p) not in ids]
+        groups["route"] = route
+    rates = {"encoder": .01, "world": .01, "route": .2} if joint and args.resume else {}
+    opt = torch.optim.AdamW([dict(params=params, lr=args.lr*rates.get(k, 1.))
+                             for k, params in groups.items()])
+    shortlist = []
     args.out.mkdir(parents=True, exist_ok=False)
     start = time.perf_counter()
     steps, best = 0, float("inf")
@@ -218,7 +330,8 @@ def fit(args):
 
         def checkpoint(name):
             torch.save(dict(architecture="v4", motion_version=2, model=model.state_dict(),
-                            stage=args.stage, steps=steps, seed=args.seed, monitor="holdout" if joint else "train-last"), args.out/name)
+                            stage=args.stage, steps=steps, seed=args.seed, milestone=1 if joint and args.short else None,
+                            monitor="holdout" if joint else "train-last"), args.out/name)
 
         initial = validate(model, holdout, 32)
         baseline = initial["holdout_nll"]
@@ -259,6 +372,14 @@ def fit(args):
                         if metric < best:
                             best = metric
                             checkpoint("best.pt")
+                        if joint and np.isfinite(metric) and (len(shortlist) < 3 or metric < max(shortlist)[0]):
+                            name = f"candidate-{steps}.pt"
+                            checkpoint(name)
+                            shortlist.append((metric, name))
+                            if len(shortlist) > 3:
+                                worst = max(shortlist)
+                                shortlist.remove(worst)
+                                (args.out/worst[1]).unlink()
                     record(row)
                 if last_step:
                     break
@@ -274,6 +395,7 @@ if __name__ == "__main__":
     for key in ("real", "out"):
         p.add_argument("--"+key, type=Path, required=True)
     p.add_argument("--city", type=Path)
+    p.add_argument("--short", action="store_true", help="8 s teacher without terminal returns")
     p.add_argument("--resume", type=Path)
     p.add_argument("--epochs", type=int, default=16)
     p.add_argument("--steps", type=int, default=100)

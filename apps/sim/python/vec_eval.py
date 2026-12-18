@@ -52,6 +52,10 @@ def groups(args, runs):
                 flags.append("--v3-hybrid")
             row["mppi_args"] = shlex.join(flags)
         cfg = options.parse_args(flags)
+        if getattr(args, "physics_oracle", False):
+            if cfg.v3_hybrid or cfg.v3_value_weight != 0. or "--no-traffic" not in row["args"]:
+                raise ValueError("Physics Oracle requires an empty-road RAW plan with value weight zero")
+            row["selection"] = "physics_oracle"
         groups[model, cfg.v3_hybrid, cfg.v3_value_weight, cfg.v3_audit].append(row)
     return groups
 
@@ -145,6 +149,10 @@ class Group:
         self.pool = stack.enter_context(CityVec(n, args.threads))
         self.net = V3Driver(model, batch_size=args.batch_size, hybrid=self.hybrid, value_weight=weight,
                             commands=self.audit or any(r.get("dump") for r in todo))
+        if args.physics_oracle:
+            if not getattr(self.net.net, "milestone_one", False):
+                raise ValueError("Physics Oracle requires a milestone 1 checkpoint")
+            self.net.net.oracle = True
         self.slots = {}
         self.pending = []
         self.timing = defaultdict(float)
@@ -287,6 +295,7 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("raw", "hybrid"), help="생략하면 계획의 채점 방식을 유지한다.")
     parser.add_argument("--case", action="append")
     parser.add_argument("--summary-only", action="store_true")
+    parser.add_argument("--physics-oracle", action="store_true", help="V4 빈 도로 예측 물리 진단")
     args = parser.parse_args(argv)
     run(args)
 
