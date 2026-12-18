@@ -1,7 +1,7 @@
 """연속 제어와 주변차 예측의 공용 계약.
 
 검증 수준: 구성요소 시험
-[장면](traj/v4_data.py) [공동 학습](traj/v4_train.py) [보정](traj/v4_reliability.py)
+[녹화](bev/bag_scene.py) [장면](traj/v4_data.py) [공동 학습](traj/v4_train.py) [보정](traj/v4_reliability.py)
 [주행](traj/v4.py) [교사](traj/v4_teacher.py) [분기](traj/v3_stage5_branches.py)
 [회랑](mppi/road.py) [패커](../../ros2/src/ets2_autonomy/src/planning/mppi_world.hpp)
 """
@@ -145,3 +145,45 @@ def test_frozen_v3_limits():
     edge = raw["features"][..., 5]
     assert (edge[0] > edge[1]).any()
     assert (hybrid["heads"][..., 1] <= torch.where(edge > .05, (-3*edge).exp(), 1.)).all()
+
+def test_sparse_history():
+    """저장 간격과 관계없이 같은 시각의 차체·주변차 이력과 도로 관측이 같다."""
+    from types import SimpleNamespace
+    from bev.bag_scene import Converter
+
+    class Drive(Converter):
+        def __init__(self):
+            self.bag = SimpleNamespace(pose=np.array([[0.], [30.]]), received={i*.5: i*.5 for i in range(80)})
+            self.lane_streams = {}
+            self.route_stream = self.scene_stream = SimpleNamespace(advance=lambda *args: None)
+            self.object_horizon = 8.
+
+        def prefetch(self, g):
+            pass
+
+        def traffic(self, g):
+            return {"stamp": g*.5}
+
+        def pose_ok(self, a, b):
+            return True
+
+        def sample(self, g, t, *args):
+            return dict(warm_scenes()[0], t=t, stamp_s=t, pose=[t, 0., 0.],
+                        objects=[[12., 4., 0., 1., 4., 2., 0., 0, 11]],
+                        objects_future={}, future=np.zeros((80, 5)))
+
+    dense = dict(v4_data.examples(Drive(), 1))[16]
+    sparse = dict(v4_data.examples(Drive(), 16))[16]
+    assert sparse["ego_hist"][:4, 9].all() and sparse["agents"][0, :4, 6].all()
+    for key in dense:
+        np.testing.assert_array_equal(dense[key], sparse[key])
+
+
+def test_unapproved_recording():
+    """허용 목록에 섞인 제외 녹화, 평가 지도 및 다른 루트의 동명 녹화를 거부한다."""
+    import pytest
+    root = v4_data.RECORDINGS
+    name = min(v4_data.APPROVED)
+    for bad in (root/"20261218-061458-8b6a6427", root/"s56-lyon", root.parent/name):
+        with pytest.raises(ValueError):
+            v4_data.recordings([root/name, bad])

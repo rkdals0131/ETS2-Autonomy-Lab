@@ -697,7 +697,10 @@ class Converter:
             self.side_path[side] = pid
         return apply
 
-    def run(self, out_lines, *, stride=1):
+    def samples(self, *, stride=1, history_steps=0):
+        """Yield retained grid ticks and their requested context in chronological order."""
+        if stride < 1:
+            raise ValueError("stride must be positive")
         b = self.bag
         if not len(b.pose):
             return 0
@@ -706,7 +709,6 @@ class Converter:
         g1 = math.floor((t_last - FUTURE_S) / GRID_S)
         self.done_g = g0 - 3
         self.t0 = t_first
-        n = 0
         for g in range(g0, g1 + 1):
             self.prefetch(g + int(round(self.object_horizon / GRID_S)))
             snap = self.traffic(g)
@@ -719,12 +721,16 @@ class Converter:
                 stream.advance(t, received, self.on_lane_version(LANE_TOPICS[topic]))
             route_file = self.route_stream.advance(t, received)
             scene = self.scene_stream.advance(t, received)
-            if (g-g0) % stride:
+            if (g0-g) % stride > history_steps:
                 continue
             if not self.pose_ok(t - PAST_S - 0.1, t + FUTURE_S + 0.05):
                 self.stats["skipped_pose"] += 1
                 continue
-            sample = self.sample(g, t, snap, route_file, scene)
+            yield g-g0, self.sample(g, t, snap, route_file, scene)
+
+    def run(self, out_lines, *, stride=1):
+        n = 0
+        for _, sample in self.samples(stride=stride):
             for key, filled in coverage(sample).items():
                 self.coverage[key] = self.coverage.get(key, 0) + int(filled)
             out_lines.append(json.dumps(sample, separators=(",", ":")))

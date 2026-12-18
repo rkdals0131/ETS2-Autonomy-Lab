@@ -24,19 +24,62 @@ def example(scene, history):
     return dict(**obs, truth=truth, valid=valid, condition=condition)
 
 
+# Approved by the recording parity screen. Unknown drives need a new screen.
+RECORDINGS = Path(__file__).resolve().parents[3]/"bridge"/"recordings"
+APPROVED = {
+    "20261201-010731-6e11b4e7",
+    "20261201-023026-702b3e07",
+    "20261201-110804-0631f3b5",
+    "20261201-210613-c745c98a",
+    "20261201-234054-3723b586",
+    "20261207-021022-6a40681f",
+    "20261207-025741-3ede7dc0",
+    "20261207-145158-d3706e69",
+    "20261207-145353-a583db94",
+    "20261207-161436-4174c783",
+    "20261208-130432-065552ed",
+    "20261208-132816-b7063dfc",
+    "20261208-153754-6833c65e",
+    "20261209-175915-3af5eed2",
+    "20261209-182849-70b92e3c",
+    "20261209-233258-06530093",
+    "20261209-235433-aeb393ad",
+    "20261210-023651-7050b5aa",
+    "20261210-235039-68a003b6",
+    "20261211-010236-4a1fdefe",
+    "20261217-021436-d4019244",
+    "20261217-023144-f3305dad",
+    "20261217-033429-7f617e6d",
+}
+
+
+def recordings(entries):
+    """Reject the entire manifest before any bag is opened or a worker is started."""
+    selected = set()
+    for entry in entries:
+        path = Path(entry)
+        if path.name not in APPROVED or ".." in path.parts:
+            raise ValueError("Recording not approved for V4")
+        canonical = RECORDINGS/path.name
+        if path.absolute() != canonical or canonical.resolve() != canonical:
+            raise ValueError("Recording outside the approved root")
+        selected.add(canonical)
+    return split(selected)
+
+
+def examples(converter, stride):
+    previous = deque(maxlen=4)
+    for tick, scene in converter.samples(stride=stride, history_steps=4):
+        if tick % stride == 0:
+            yield tick, example(scene, previous)
+        previous.append(scene)
+
+
 def convert(job):
     from bev.bag_scene import Bag, Converter, Yards
     recording, out, stride = job
-    lines = []
-    Converter(Bag(recording), Yards(), object_horizon=8.).run(lines, stride=stride)
-    previous = deque(maxlen=4)
-    rows = []
-    for line in lines:
-        scene = json.loads(line)
-        item = example(scene, previous)
-        previous.append(scene)
-        if item["valid"].any():
-            rows.append(item)
+    converter = Converter(Bag(recording), Yards(), object_horizon=8.)
+    rows = [item for _, item in examples(converter, stride) if item["valid"].any()]
     if not rows:
         return recording.name, 0, 0, 0
     out.mkdir(exist_ok=True, parents=True)
@@ -58,7 +101,8 @@ if __name__ == "__main__":
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
-    train, holdout = split(set(map(Path, json.loads(args.manifest.read_text(encoding="utf8")))))
+    train, holdout = recordings(json.loads(args.manifest.read_text(encoding="utf8")))
+    args.out.mkdir(parents=True, exist_ok=False)
     jobs = [(p, args.out/role, args.stride) for role, paths in (("train", train), ("holdout", holdout)) for p in paths]
     with ProcessPoolExecutor(args.jobs) as pool:
         for result in pool.map(convert, jobs):
