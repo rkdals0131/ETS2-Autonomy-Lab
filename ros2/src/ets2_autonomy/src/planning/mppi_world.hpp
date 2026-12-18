@@ -487,6 +487,7 @@ inline Stations build_stations(const Lanes& l,const std::vector<LaneInfo>& info,
     st.left.assign(n,kNaN);
     st.right.assign(n,kNaN);
     st.junction.assign(n,0);
+    std::vector<double> begin(n,kInf),end(n,-kInf);
     std::vector<std::uint8_t> own_cov(n,0),on0(n,0),on_l(n,0),on_r(n,0);
     const double s_first=pf_s[0],s_last=pf_s[n-1];
     const long nl=long(n);
@@ -515,7 +516,11 @@ inline Stations build_stations(const Lanes& l,const std::vector<LaneInfo>& info,
                 st.width[kk]=lw;
                 own_cov[kk]=1;
                 on0[kk]|=std::uint8_t(li.on_route);
-                if(li.junction) st.junction[kk]=1;
+                if(li.junction) {
+                    st.junction[kk]=1;
+                    begin[kk]=std::min(begin[kk],s);
+                    end[kk]=std::max(end[kk],s);
+                }
             }
             if(d>p.adj_band_lo*lw && d<p.adj_band_hi*lw) {
                 st.left[kk]=std::isnan(st.left[kk])?d:std::fmin(st.left[kk],d);
@@ -574,12 +579,30 @@ inline Stations build_stations(const Lanes& l,const std::vector<LaneInfo>& info,
     for(long k=0;k<nl;++k) if(st.covered[std::size_t(k)]) last=k;
     if(last>=0 && last<nl-1)
         for(long k=last+1;k<nl;++k) {st.left[std::size_t(k)]=st.left[std::size_t(last)];st.right[std::size_t(k)]=st.right[std::size_t(last)];}
+    // Keep the support of each projected sample (half a station on either
+    // side). Blend over the connecting lane width, with zero slope and
+    // second derivative at both ends. Internal connector seams stay open.
+    std::vector<double> room(n,0.);
+    const double cell=.5*p.station_m;
+    for(std::size_t first=0;first<n;) {
+        if(!st.junction[first]) {++first;continue;}
+        auto exit_index=first;
+        while(exit_index+1<n && st.junction[exit_index+1]) ++exit_index;
+        const auto reach=std::size_t(std::ceil(.5*std::max(st.width[first],st.width[exit_index])/p.station_m))+1;
+        for(auto j=first>reach?first-reach:0;j<=std::min(exit_index+reach,n-1);++j) {
+            const double inside=std::min((pf_s[j]-begin[first]+cell)/st.width[first],
+                                         (end[exit_index]-pf_s[j]+cell)/st.width[exit_index]);
+            const double u=std::clamp(.5+inside,0.,1.);
+            room[j]=std::max(room[j],p.junction_room_m*u*u*u*(10+u*(6*u-15)));
+        }
+        first=exit_index+1;
+    }
     st.edge_left.resize(n);
     st.edge_right.resize(n);
     for(std::size_t k=0;k<n;++k) {
         const double half=st.width[k]/2;
-        st.edge_left[k]=(std::isfinite(st.left[k])?st.left[k]+half:half)+(st.junction[k]?p.junction_room_m:0.0);
-        st.edge_right[k]=(std::isfinite(st.right[k])?st.right[k]-half:-half)-(st.junction[k]?p.junction_room_m:0.0);
+        st.edge_left[k]=(std::isfinite(st.left[k])?st.left[k]+half:half)+room[k];
+        st.edge_right[k]=(std::isfinite(st.right[k])?st.right[k]-half:-half)-room[k];
     }
     const double v_cap=speed_limit>0?(set_speed<=speed_limit?set_speed:speed_limit):set_speed;
     const auto h=unwrap(std::vector<double>(pf_heading,pf_heading+n));

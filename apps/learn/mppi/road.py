@@ -351,6 +351,7 @@ class Stations:
         left = np.full(n, np.nan)
         right = np.full(n, np.nan)
         junction = np.zeros(n, dtype=bool)
+        begin, end = np.full(n, np.inf), np.full(n, -np.inf)
         own_cov = np.zeros(n, dtype=bool)
         on = {0: np.zeros(n, dtype=bool), 1: np.zeros(n, dtype=bool), -1: np.zeros(n, dtype=bool)}
         lanes, dense = lanes_dense or lane_points(scene)
@@ -376,6 +377,8 @@ class Stations:
             on[0][ks[own]] |= route_lane
             if lane.get("kind") == "junction":
                 junction[ks[own]] = True
+                np.minimum.at(begin, ks[own], s[same][own])
+                np.maximum.at(end, ks[own], s[same][own])
             wl = lw
             l_ok = (dd > ADJ_BAND[0] * wl) & (dd < ADJ_BAND[1] * wl)
             r_ok = (dd < -ADJ_BAND[0] * wl) & (dd > -ADJ_BAND[1] * wl)
@@ -419,8 +422,16 @@ class Stations:
         if 0 <= last < n - 1:
             left[last + 1:] = left[last]
             right[last + 1:] = right[last]
-        edge_left = np.where(np.isfinite(left), left + width / 2, width / 2) + np.where(junction, JUNCTION_ROOM_M, 0.0)
-        edge_right = np.where(np.isfinite(right), right - width / 2, -width / 2) - np.where(junction, JUNCTION_ROOM_M, 0.0)
+        room = np.zeros(n)
+        transitions = np.flatnonzero(np.diff(np.r_[False, junction, False]))
+        cell = .5*STATION_M
+        for first, after in transitions.reshape(-1, 2):
+            last = after - 1
+            inside = np.minimum((pf.s-begin[first]+cell)/width[first], (end[last]-pf.s+cell)/width[last])
+            u = np.clip(.5+inside, 0, 1)
+            room = np.maximum(room, JUNCTION_ROOM_M*u*u*u*(10+u*(6*u-15)))
+        edge_left = np.where(np.isfinite(left), left + width / 2, width / 2) + room
+        edge_right = np.where(np.isfinite(right), right - width / 2, -width / 2) - room
         ego = scene.get("ego") or {}
         v_cap = speed_cap(ego)
         a_lat, decel = curve_rule(ego)

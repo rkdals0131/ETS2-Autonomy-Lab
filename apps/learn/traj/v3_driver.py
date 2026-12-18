@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from mppi import planner as P, road
-from . import road_teacher, scorer, v3_teacher as teacher
+from . import road_teacher, scorer, v3, v3_teacher as teacher
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
@@ -130,21 +130,62 @@ class Actions:
                       controls=dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=accel.tolist()))
         return answer
 
-    def metrics(self, keys, i, hybrid, observe_ms, infer_ms):
+    def metrics(self, keys, i, hybrid, observe_ms, infer_ms, architecture="v3"):
         choice = int(self.choice[i])
         zero = bool(self.all_zero[i])
         terms = [] if zero else self.heads[i, choice].tolist()
         return dict(observe_ms=observe_ms, infer_ms=infer_ms, inference_ms=observe_ms+infer_ms,
                     relevant_ids=[str(keys[j]) for j in self.ids[i] if j >= 0],
-                    branch="v3-hybrid" if hybrid else "v3-raw", choice=choice, scores=self.scores[i].tolist(),
+                    # The ROS/CityVec branch identifies the shared control protocol.
+                    branch="v3-hybrid" if hybrid else "v3-raw", architecture=architecture,
+                    choice=choice, scores=self.scores[i].tolist(),
                     lever=int(self.lever[i]), choice_terms=dict(safety=terms[:4], quality=terms[4:],
                                                               all_zero=zero, zero_mask=self.zero_mask[i].tolist()))
+
+
+class FrozenV3(V3):
+    """Keep the V3 neural feature distribution, with continuous physical limits."""
+
+    def forward(self, o, hybrid=False, value_weight=None, empty=False):
+        c = o["corridor"]
+        half = .5*c[..., 5]
+        left, right = half+c[..., 8], c[..., 9]-half
+        # Invert the midpoint of the symmetric taper for the checkpoint's
+        # discrete junction feature only. Never modify the shared observation.
+        room = (c[..., 6]-left >= road.JUNCTION_ROOM_M/2)*road.JUNCTION_ROOM_M
+        prior = torch.cat((c[..., :6], (left+room)[..., None], (right-room)[..., None], c[..., 8:]), -1)
+        result = super().forward(dict(o, corridor=prior), False, value_weight, empty)
+        paths, features = result["paths"], result["features"]
+        edge = v3.road_features(o, paths, v3.boundary_corners(paths, o["rig_bodies"]))[0]
+        features[..., 5] = edge
+        if not hybrid:
+            return result
+
+        # Reapply the four physical caps before selecting the command. The
+        # original decoder's steering rate is independent of longitudinal lag.
+        heads = result["heads"]
+        clear = (~v3.slow_contact(o, paths)).float()
+        drivable = torch.where(edge > .05, (-3*edge).exp(), 1.)*(features[..., 15] <= 0)
+        signal = ((features[..., 6] == 0) & (features[..., 7] == 0)).float()
+        caps = torch.stack((clear, drivable, signal, (-.2*features[..., 8]).exp()), -1)
+        safety = torch.minimum(heads[..., :4], caps)
+        weight = self.scorer.value_weight if value_weight is None else value_weight
+        quality = v3.total_score(torch.ones_like(safety), heads[..., 4:8], heads[..., 8], weight)
+        a, b, c, d = safety.unbind(-1)
+        scores = (a*b*c*d)*quality
+        choice = scores.argmax(1)
+        u = take(result["controls"], choice)
+        angle = v3.rollout(o, u[:, None], False)[1][:, 0]
+        result.update(heads=torch.cat((safety, heads[..., 4:]), -1), scores=scores,
+                      choice=choice, traj=take(paths, choice),
+                      selected_controls=torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1))
+        return result
 
 
 class V3Driver:
     """입력 행 순서와 독립적인 고정 배치. 요청 이력과 레버는 풀에서 읽고 제출한 뒤에만 갱신한다."""
 
-    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True):
+    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True, graph_rows=None):
         size = batch_size
         self.expert = expert
         self.decoder = teacher.CoupledDecoder() if audit or expert else None
@@ -156,15 +197,22 @@ class V3Driver:
         self.size = size
         self.include_commands = bool(commands or self.decoder)
         self.checkpoint_id = None
-        if isinstance(checkpoint, V3):
+        if isinstance(checkpoint, torch.nn.Module):
             self.net = checkpoint
         else:
             path = Path(checkpoint).resolve()
             with path.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()[:12]
             self.checkpoint_id = dict(path=str(path), sha256=digest)
-            self.net = V3()
-            load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
+            state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            if state.get("architecture") == "v4":
+                from .v4 import V4
+                self.net = V4()
+                self.net.load_state_dict(state["model"])
+            else:
+                self.net = FrozenV3()
+                load_stage12_r0(self.net, state)
+        self.architecture = getattr(self.net, "architecture", "v3")
         self.net.half().cuda().eval()
         self.graph = None
         self.host = torch.empty((WIDTH+10)*size, dtype=torch.float32, pin_memory=True)
@@ -174,26 +222,46 @@ class V3Driver:
         self.state = self.host[end:].view(torch.float64).view(size, 5).numpy()
         self.obs = views(self.input[:end].view(size, WIDTH))
         self.context = self.input[end:].view(torch.float64).view(size, 5)
+        # Keep one graph for the whole pool. Large V4 batches reuse its scratch
+        # space over consecutive tiles, including the diagnostic tensors.
+        self.graph_rows = graph_rows or (8 if self.architecture == "v4" and size >= 16 else size)
+        if self.graph_rows <= 0 or size % self.graph_rows:
+            raise ValueError("그래프 행 수는 배치 크기의 약수여야 합니다.")
+        self.tile = None
+        self.graph_input = self.input if size == self.graph_rows else self.input.new_empty((WIDTH+10)*self.graph_rows)
         self.events = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
         self.capture_s = 0.
 
     def _forward(self):
-        self.result = self.net(self.obs, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
-        return _output(self.result, self.obs, self.context, self.include_commands)
+        n = self.graph_rows
+        obs = views(self.graph_input[:n*WIDTH].view(n, WIDTH))
+        context = self.graph_input[n*WIDTH:].view(torch.float64).view(n, 5)
+        self.result = self.net(obs, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
+        return _output(self.result, obs, context, self.include_commands)
 
     @torch.inference_mode()
     def _capture(self):
         start = time.perf_counter()
         self.input.copy_(self.host, non_blocking=True)
+        if self.graph_rows < self.size:
+            self._load_tile(0)
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for _ in range(3):
                 self._forward()
         stream.synchronize()
+        if self.architecture == "v4" and self.size > 1:
+            # Release the eager warm-up buffers before the private graph pool is allocated.
+            del self.result
+            torch.cuda.empty_cache()
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph, stream=stream):
             self.out = self._forward()
+        if self.graph_rows < self.size:
+            self.tile = self.result, self.out
+            self.result = {k: t.new_empty((self.size, *t.shape[1:])) for k, t in self.result.items()}
+            self.out = self.out.new_empty(self.out.numel() * (self.size//self.graph_rows))
         self.response = torch.empty_like(self.out, device="cpu", pin_memory=True)
         self.arrays = {}
         start_col = 0
@@ -204,6 +272,27 @@ class V3Driver:
             self.arrays[key] = self.response[start_col:end].view(self.size, *shape).numpy()
             start_col = end
         self.capture_s = time.perf_counter()-start
+
+    def _load_tile(self, start):
+        n = self.graph_rows
+        obs = self.input[:self.size*WIDTH].view(self.size, WIDTH)
+        self.graph_input[:n*WIDTH].view(n, WIDTH).copy_(obs[start:start+n])
+        self.graph_input[n*WIDTH:].view(torch.float64).view(n, 5).copy_(self.context[start:start+n])
+
+    def _replay_tiles(self):
+        result, packed = self.tile
+        n = self.graph_rows
+        for i in range(0, self.size, n):
+            self._load_tile(i)
+            self.graph.replay()
+            for key, tensor in result.items():
+                self.result[key][i:i+n].copy_(tensor)
+            offset = 0
+            for array in self.arrays.values():
+                width = array[0:1].size
+                begin = offset*self.size + i*width
+                self.out[begin:begin+n*width].copy_(packed[n*offset:n*(offset+width)])
+                offset += width
 
     def fixed_signals(self, paths, start=0):
         """Re-evaluate a fixed plan on the current lane after each branch step."""
@@ -248,7 +337,10 @@ class V3Driver:
         a.record()
         self.input.copy_(self.host, non_blocking=True)
         b.record()
-        self.graph.replay()
+        if self.tile is None:
+            self.graph.replay()
+        else:
+            self._replay_tiles()
         c.record()
         self.response.copy_(self.out, non_blocking=True)
         d.record()
@@ -303,13 +395,13 @@ class V3Driver:
         # 채점 방식은 그래프 캡처 때 고정된다. 각 그래프에 연결된 결과와
         # CPU 응답을 함께 교체해야 다른 분기의 미제출 명령이 덮어쓰이지 않는다.
         if self.graph is not None:
-            current = self.graph, self.result, self.out, self.response, self.arrays
+            current = self.graph, self.result, self.out, self.response, self.arrays, self.tile
             other = getattr(self, '_other_mode', None)
             self._other_mode = current
             if other is None:
                 self.graph = None
             else:
-                self.graph, self.result, self.out, self.response, self.arrays = other
+                self.graph, self.result, self.out, self.response, self.arrays, self.tile = other
         self.hybrid = hybrid
 
     def capture(self):
@@ -371,7 +463,7 @@ class V3Driver:
         self.heads = actions.heads[0]
         self.commands = actions.commands[0] if actions.commands is not None else None
         self.intent = int(actions.intent[0])
-        self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000)
+        self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000, self.architecture)
         self.history.remember(scene, answer["traj"])
         self.last["inference_ms"] = (time.perf_counter()-start)*1000
         if self.decoder:

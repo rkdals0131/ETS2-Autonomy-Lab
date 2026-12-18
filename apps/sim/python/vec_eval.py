@@ -63,9 +63,10 @@ def _line(data):
 class Episode:
     """장면 저장·교사 채점은 계획에서 명시한 경우에만 실행한다."""
 
-    def __init__(self, run, folder, audit, hybrid, stack):
+    def __init__(self, run, folder, audit, hybrid, stack, architecture):
         self.run, self.folder = run, folder
         self.hybrid = hybrid
+        self.architecture = architecture
         self.branch = "v3-hybrid" if hybrid else "v3-raw"
         self.start = time.time()
         folder.mkdir()
@@ -90,7 +91,7 @@ class Episode:
             self.first_ms = elapsed
         self.total_ms += elapsed
         self.max_ms = max(self.max_ms, elapsed)
-        stats = actions.metrics(info.ids, i, self.hybrid, observe_ms, infer_ms)
+        stats = actions.metrics(info.ids, i, self.hybrid, observe_ms, infer_ms, self.architecture)
         mask = actions.zero_mask[i]
         edge = info.measured_edge
         if self.dump or self.decoder:
@@ -125,7 +126,7 @@ class Episode:
         if self.dump:
             self.dump.close()
         m = CB.episode_metrics(self.folder)
-        m["execution"].update(engine="city_vec", batch_size=width, branch=self.branch)
+        m["execution"].update(engine="city_vec", batch_size=width, branch=self.branch, architecture=self.architecture)
         m["phase_ms"]["policy_first"] = self.first_ms
         m["policy"].update(command=self.branch, ms=self.total_ms, max_ms=self.max_ms, timing="batch",
                            all_zero=self.all_zero, zero_mask=self.dropped.tolist(), edge_events_5cm=self.edges)
@@ -153,7 +154,7 @@ class Group:
     def start(self, i):
         run = self.todo.popleft()
         d = self.out/run["name"]
-        self.slots[i] = Episode(run, d, self.audit, self.hybrid, self.stack)
+        self.slots[i] = Episode(run, d, self.audit, self.hybrid, self.stack, self.net.architecture)
         self.pool.configure(i, [*run["args"], "--out", str(d)], hybrid=self.hybrid, game=self.args.game)
 
     def finish(self, i):

@@ -1,4 +1,4 @@
-"""Batch-one V3 latency from prepared host observations to CPU predictions."""
+"""Batch-one V3 and V4 latency from prepared host observations to CPU predictions."""
 import os
 from pathlib import Path
 import time
@@ -20,6 +20,9 @@ def test_v3_inference_latency(record_property, tmp_path):
     stage5 = {"1": "v2", "2": "v2", "3": "v3"}.get(os.environ.get("ETS2_LATENCY_STAGE5"))
     if stage5:
         checkpoint = Path(__file__).parent / f"runs/v3-stage5/{stage5}/r0_s5/best.pt"
+    v4 = os.environ.get("ETS2_LATENCY_V4")
+    if v4:
+        checkpoint = Path(v4)
     random_weights = not checkpoint.is_file()
     if random_weights and os.environ.get("ETS2_LATENCY_RANDOM") != "1":
         pytest.skip(f"Missing {checkpoint}. Set ETS2_LATENCY_RANDOM=1 for a synthetic run.")
@@ -44,6 +47,8 @@ def test_v3_inference_latency(record_property, tmp_path):
     hybrid = os.environ.get("ETS2_LATENCY_HYBRID") == "1"
     record_property("hybrid", int(hybrid))
     driver = V3Driver(checkpoint, hybrid=hybrid)
+    if v4:
+        assert driver.architecture == "v4"
     if stage5:
         assert driver.net.scorer.value_weight.item() == 2.
     driver.capture()  # FP16, batch 1, empty=False
@@ -85,6 +90,6 @@ def test_v3_inference_latency(record_property, tmp_path):
     for name, value in metrics.items():
         record_property(name, value)
     assert nonfinite == 0
-    assert metrics["continuous_p99_ms"] <= 25.0
-    assert metrics["paced_10hz_p99_ms"] <= 40.0
-    assert metrics["vram_delta_mib"] <= 400
+    assert metrics["continuous_p99_ms"] <= (20.0 if v4 else 25.0)
+    assert metrics["paced_10hz_p99_ms"] <= (35.0 if v4 else 40.0)
+    assert metrics["vram_delta_mib"] <= (350 if v4 else 400)
