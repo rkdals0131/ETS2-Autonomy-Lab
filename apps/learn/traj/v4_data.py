@@ -89,9 +89,11 @@ def convert(job):
 
 
 def split(paths):
-    ordered = sorted(paths, key=lambda p: p.name)
-    cut = len(ordered)*4//5
-    return ordered[:cut], ordered[cut:]
+    # A partial re-export must never move a held-out recording into training.
+    names = sorted(APPROVED)
+    paths = {p.name: p for p in paths}
+    return {role: [paths[name] for name in group if name in paths]
+            for role, group in (("train", names[:-8]), ("cal", names[-8:-5]), ("holdout", names[-5:]))}
 
 
 if __name__ == "__main__":
@@ -101,9 +103,9 @@ if __name__ == "__main__":
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
-    train, holdout = recordings(json.loads(args.manifest.read_text(encoding="utf8")))
+    splits = recordings(json.loads(args.manifest.read_text(encoding="utf8")))
     args.out.mkdir(parents=True, exist_ok=False)
-    jobs = [(p, args.out/role, args.stride) for role, paths in (("train", train), ("holdout", holdout)) for p in paths]
+    jobs = [(p, args.out/role, args.stride) for role, paths in splits.items() for p in paths]
     with ProcessPoolExecutor(args.jobs) as pool:
         for result in pool.map(convert, jobs):
             print(*result, flush=True)

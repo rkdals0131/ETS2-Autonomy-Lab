@@ -1,11 +1,11 @@
-"""Temperature fitting on training tracks and first-entry reliability on chronological holdout."""
+"""Temperature fitting on separate calibration drives and first-entry reliability on chronological holdout."""
 import argparse
 import json
 from pathlib import Path
 
 import torch
 from . import v3, v4
-from .v4_train import actor_batch, batch, load
+from .v4_train import actor_batch, batch, load, validate
 
 
 def enters(xy, corridor):
@@ -60,6 +60,24 @@ def reliability(rows, temperatures):
     return result
 
 
+def fit_temperature(rows):
+    grid = [.25, .5, .75, 1., 1.5, 2., 4.]
+    stats = {t: reliability(rows, [t, t]) for t in grid}
+    temperatures = []
+    for key in ("stopped", "moving"):
+        if key not in stats[1.]:
+            temperatures.append(1.)
+            continue
+        base = stats[1.][key]["total"]
+        candidates = {1.: base["brier"]}
+        for t, result in stats.items():
+            row = result[key]["total"]
+            if row["nll"] < base["nll"] and row["brier"] < base["brier"]:
+                candidates[t] = row["brier"]
+        temperatures.append(min(candidates, key=candidates.get))
+    return temperatures
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("checkpoint", type=Path)
@@ -70,17 +88,20 @@ def main():
     model = v4.V4.from_checkpoint(state).cuda().eval()
     temperature = model.world.temperature.clone()
     model.world.temperature.fill_(1.)
+    result = {}
     if args.calibrated:
-        rows = tracks(model, args.data/"train")
-        grid = [.25, .5, .75, 1., 1.5, 2., 4.]
-        stats = [reliability(rows, [t, t]) for t in grid]
-        for i, key in enumerate(("stopped", "moving")):
-            if key in stats[0]:
-                temperature[i] = grid[min(range(len(grid)), key=lambda j: stats[j][key]["total"]["brier"])]
+        rows = tracks(model, args.data/"cal")
+        temperature = temperature.new_tensor(fit_temperature(rows))
+        result["cal"] = dict(before=reliability(rows, [1., 1.]), after=reliability(rows, temperature))
         state["model"]["world.temperature"] = temperature.cpu()
         with args.calibrated.open("xb") as f:
             torch.save(state, f)
-    result = dict(temperature=temperature.tolist())
+    result["temperature"] = temperature.tolist()
+    holdout = load(sorted((args.data/"holdout").glob("*.npz")))
+    result["trajectory"] = {"before": validate(model, holdout, 32)}
+    model.world.temperature.copy_(temperature)
+    result["trajectory"]["after"] = validate(model, holdout, 32)
+    model.world.temperature.fill_(1.)
     for mode in ("prior", "conditional_diagnostic"):
         test = tracks(model, args.data/"holdout", conditional=mode != "prior")
         result[mode] = dict(before=reliability(test, [1., 1.]), after=reliability(test, temperature))

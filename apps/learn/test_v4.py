@@ -253,3 +253,23 @@ def test_teacher_moving_contact():
         u = torch.zeros(1, 16, 80, 2)
         paths, _ = v4.rollout(o, u)
         assert (traffic_features(o, paths, u)[..., 0] == float(hit)).all()
+
+
+def test_fixed_calibration_split():
+    """부분 재변환에서도 보정용·최종 평가용 녹화가 학습에 섞이지 않는다."""
+    paths = [v4_data.RECORDINGS/name for name in sorted(v4_data.APPROVED)]
+    full = v4_data.split(reversed(paths))
+    assert full["holdout"] == paths[-5:]
+    for role, rows in full.items():
+        assert rows and v4_data.split(rows)[role] == rows
+    assert sum(map(len, full.values())) == len(set().union(*full.values())) == len(paths)
+
+
+def test_no_harm_temperature():
+    """보정 분할에서 진입을 완벽하게 구별하면 확신을 높이고 오판과 상쇄될 때는 그대로 둔다."""
+    logits = torch.tensor([[0., 1.], [0., -1.]])
+    hits = torch.tensor([[False, True], [False, True]])
+    rows = (torch.ones(2, dtype=torch.bool), logits, hits, torch.tensor([True, False]))
+    assert v4_reliability.fit_temperature(rows)[0] < 1.
+    rows = (rows[0], logits*0, hits, rows[-1])
+    assert v4_reliability.fit_temperature(rows) == [1., 1.]
