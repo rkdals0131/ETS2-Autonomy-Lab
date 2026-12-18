@@ -5,7 +5,7 @@ from pathlib import Path
 
 import torch
 from . import v3, v4
-from .v4_train import actor_batch, load
+from .v4_train import actor_batch, batch, load
 
 
 def enters(xy, corridor):
@@ -19,20 +19,22 @@ def enters(xy, corridor):
 
 
 @torch.inference_mode()
-def tracks(model, root):
+def tracks(model, root, *, conditional=False):
     rows = []
     for path in sorted(root.glob("*.npz")):
         data = load([path])
         for start in range(0, len(data["truth"]), 16):
-            batch = {k: v[start:start+16] for k, v in data.items()}
-            future, logits, truth, valid, ids = actor_batch(model, batch)
-            corridor = batch["corridor"]
-            now = v3.take(batch["agents"][:, :, -1], ids)
-            use = valid.all(-1) & batch["map"][..., 4].any((1, 2))[:, None]
+            x = batch(data, slice(start, start+16))
+            if not conditional:
+                del x["condition"]
+            future, logits, truth, valid, ids = actor_batch(model, x, conditional=conditional)
+            corridor = x["corridor"]
+            now = v3.take(x["agents"][:, :, -1], ids)
+            use = valid.all(-1) & x["map"][..., 4].any((1, 2))[:, None]
             use &= ~enters(now[:, :, None, None, :2], corridor).squeeze(-1)
             pred = enters(future[..., :2], corridor)
             observed = enters(truth[:, :, None], corridor).squeeze(-1)
-            rows.append((now[..., 4][use] < .5, logits[use], pred[use], observed[use]))
+            rows.append((now[..., 4][use] < .5, logits[:, 0 if conditional else -1][use], pred[use], observed[use]))
     return tuple(torch.cat(x) for x in zip(*rows))
 
 
@@ -65,8 +67,7 @@ def main():
     parser.add_argument("--calibrated", type=Path)
     args = parser.parse_args()
     state = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    model = v4.V4().cuda().eval()
-    model.load_state_dict(state["model"])
+    model = v4.V4.from_checkpoint(state).cuda().eval()
     temperature = model.world.temperature.clone()
     model.world.temperature.fill_(1.)
     if args.calibrated:
@@ -79,9 +80,11 @@ def main():
         state["model"]["world.temperature"] = temperature.cpu()
         with args.calibrated.open("xb") as f:
             torch.save(state, f)
-    test = tracks(model, args.data/"holdout")
-    print(json.dumps(dict(temperature=temperature.tolist(), before=reliability(test, [1., 1.]),
-                          after=reliability(test, temperature)), indent=2))
+    result = dict(temperature=temperature.tolist())
+    for mode in ("prior", "conditional_diagnostic"):
+        test = tracks(model, args.data/"holdout", conditional=mode != "prior")
+        result[mode] = dict(before=reliability(test, [1., 1.]), after=reliability(test, temperature))
+    print(json.dumps(result, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

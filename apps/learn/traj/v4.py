@@ -79,6 +79,10 @@ class V4World(nn.Module):
         self.key = nn.Linear(D, 32)
         self.condition = nn.Linear(T*4, 32)
         self.register_buffer("temperature", torch.ones(2))
+        self.register_buffer("times", torch.arange(1, T+1)*.5, persistent=False)
+        self.legacy_motion = False
+        nn.init.normal_(self.motion[-1].weight, std=.01)
+        nn.init.zeros_(self.motion[-1].bias)
 
     def forward(self, o, enc, ids, paths):
         actors = take(enc[0], ids+5)
@@ -89,16 +93,23 @@ class V4World(nn.Module):
         start = take(o["agents"][:, :, -1], ids)
         angle = take(o["poses"], ids+5)[..., 2, None, None]
         moving = params[:, :, 1:, :, :2] * 4
+        logstd = params[..., 2:]
+        if not self.legacy_motion:
+            speed = start[..., 4, None, None].clamp_min(0)
+            moving = torch.stack((moving[..., 0]+speed, moving[..., 1]), -1)
+            logstd = logstd + self.times.float().log()[:, None]
         velocity = v3.local(moving, -angle)
         velocity = torch.cat((torch.zeros_like(velocity[:, :, :1]), velocity), 2)
         pos = start[:, :, None, None, :2] + velocity.cumsum(-2)*.5
-        modes_xy = torch.cat((pos, velocity, params[..., 2:].clamp(-3, 4)), -1)
-        plans = self.condition(paths[..., :4].asinh().flatten(-2).to(actors.dtype))
-        delta = plans @ self.key(modes).flatten(1, 2).transpose(1, 2)
+        modes_xy = torch.cat((pos, velocity, logstd.clamp(-3, 4)), -1)
         logits = out[..., 0][:, None]
-        conditional = logits + delta.float().view(*paths.shape[:2], -1, MODES) / 32**.5
+        if paths is not None:
+            plans = self.condition(paths[..., :4].asinh().flatten(-2).to(actors.dtype))
+            delta = plans @ self.key(modes).flatten(1, 2).transpose(1, 2)
+            conditional = logits + delta.float().view(*paths.shape[:2], -1, MODES) / 32**.5
+            logits = torch.cat((conditional, logits), 1)
         temp = self.temperature.float()[(start[..., 4] >= .5).long()]
-        logits = torch.cat((conditional, logits), 1) / temp[:, None, :, None]
+        logits = logits / temp[:, None, :, None]
         return modes_xy[:, None].expand(-1, logits.size(1), -1, -1, -1, -1), logits, start[..., 6].bool()
 
 
@@ -137,24 +148,36 @@ class V4(nn.Module):
         self.world = V4World()
         self.scorer = V4Scorer()
 
+    @classmethod
+    def from_checkpoint(cls, state):
+        model = cls()
+        model.world.legacy_motion = "motion_version" not in state
+        model.load_state_dict(state["model"])
+        return model
+
     def forward(self, o, hybrid=False, value_weight=None, empty=False):
         enc = self.encoder(o)
         knots, paths, u, angle = self.proposal(o, enc)
-        return self.evaluate(o, enc, paths, u, angle, hybrid, value_weight, knots)
+        return self.evaluate(o, enc, paths, u, angle, hybrid, value_weight, knots, empty)
 
-    def evaluate(self, o, enc, paths, u, angle, hybrid=False, value_weight=None, knots=None):
-        ids = v3.relevant(o, paths)
-        short = paths[:, :, 4::5]
-        world = self.world(o, enc, ids, short)
-        features = v3.physics(o, paths, u, ids, world)
-        risk, clearance = soft_risk(o, short, ids, world)
-        features = torch.cat((risk[..., None], features[..., 1:2], clearance[..., None],
-                              features[..., 3:]), -1)
+    def evaluate(self, o, enc, paths, u, angle, hybrid=False, value_weight=None, knots=None, empty=False):
+        forecast = {}
+        if empty:
+            features = v3.physics(o, paths, u)
+        else:
+            ids = v3.relevant(o, paths)
+            short = paths[:, :, 4::5]
+            world = self.world(o, enc, ids, short)
+            features = v3.physics(o, paths, u, ids, world)
+            risk, clearance = soft_risk(o, short, ids, world)
+            features = torch.cat((risk[..., None], features[..., 1:2], clearance[..., None],
+                                  features[..., 3:]), -1)
+            forecast = dict(ids=ids, active=world[2], future=world[0][:, :K],
+                            logits=world[1][:, :K], prior=world[1][:, -1])
         heads, scores = self.scorer(paths, u[..., 1], enc, features, hybrid, value_weight,
                                     v3.terminal_features(o, paths), v3.slow_contact(o, paths) if hybrid else None)
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1)
         return dict(knots=knots, paths=paths, controls=u, features=features, heads=heads, scores=scores,
                     choice=choice, traj=take(paths, choice), selected_controls=take(applied, choice),
-                    ids=ids, active=world[2], future=world[0][:, :K], logits=world[1][:, :K],
-                    prior=world[1][:, -1])
+                    **forecast)

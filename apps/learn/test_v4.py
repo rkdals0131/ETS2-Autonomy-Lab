@@ -189,6 +189,60 @@ def test_unapproved_recording():
             v4_data.recordings([root/name, bad])
 
 
+def test_prior_motion_and_empty():
+    """잔차가 0이면 현재 속도를 유지한다. 미래 없이 prior를 재현하고 빈 도로에서는 예측을 생략한다."""
+    from unittest.mock import patch
+    scene = dict(warm_scenes()[0], objects=[[12., 4., 0., 6., 4., 2., 0., 0, 11]])
+    o = {k: torch.from_numpy(x)[None] for k, x in observe(scene)[0].items()}
+    model = v4.V4().eval()
+    torch.nn.init.zeros_(model.world.motion[-1].weight)
+    enc, ids = model.encoder(o), torch.tensor([[0]])
+    future, prior, _ = model.world(o, enc, ids, None)
+    _, both, _ = model.world(o, enc, ids, torch.randn(1, 1, 16, 4))
+    torch.testing.assert_close(prior[:, 0], both[:, -1])
+    torch.testing.assert_close(future[0, 0, 0, 1:, -1, 0], torch.full((3,), 60.))
+    assert (future.diff(dim=-2)[..., 4:] > 0).all()
+    with patch.object(model.world, "forward", side_effect=AssertionError):
+        assert "future" not in model(o, empty=True)
+
+
+def test_measured_labels_and_coverage():
+    """실측 충돌·적색 위반은 예측과 무관하게 탈락한다. 긴 탈락 경로가 통과 해의 진행을 낮추지 않는다."""
+    from traj.v4_train import coverage_loss, labels
+    passed = torch.tensor([[True, True, False, False]])
+    city = dict(passed=passed, distance=torch.tensor([[5., 10., 80., 20.]]),
+                measured=torch.zeros(1, 4), emergencies=torch.zeros(1, 4),
+                collisions=torch.tensor([[0, 0, 1, 0]]), red=torch.tensor([[0, 0, 0, 1]]))
+    safety, quality, _ = labels(city, torch.zeros(1, 4, 16))
+    assert safety[0, 2, 0] == 0 and safety[0, 3, 2] == 0
+    assert quality[0, 1, 0] == 1
+    u = torch.zeros(1, 4, 1, requires_grad=True)
+    coverage_loss(u, torch.tensor([[[1.], [-1.], [3.], [4.]]]), passed).backward()
+    assert u.grad.count_nonzero() == 2 and u.grad.sum() == 0
+
+
+def test_forecast_supervises_both_distributions():
+    """실제 자차 계획을 뺀 예측도 같은 우도를 학습하고 두 분포 모두 기울기를 받는다."""
+    from traj.v4_train import actor_batch, forecast_loss
+    scene = dict(warm_scenes()[0], objects=[[12., 4., 0., 6., 4., 2., 0., 0, 11]],
+                 objects_future={"11": [[.5, 15., 4.]]}, future=np.ones((80, 5)))
+    data = {k: torch.from_numpy(x)[None] for k, x in v4_data.example(scene, []).items()}
+    model = v4.V4().eval()
+    captured = []
+
+    def retain(module, args, out):
+        out[1].retain_grad()
+        captured.append(out[1])
+
+    with model.world.register_forward_hook(retain):
+        forecast_loss(model, data).backward()
+    logits, = captured
+    assert (logits.grad.abs().sum((0, 2, 3)) > 0).all()
+    del data["condition"]
+    prior = actor_batch(model, data, conditional=False)[1]
+    torch.testing.assert_close(prior[:, 0], logits[:, -1])
+
+
 def test_teacher_moving_contact():
     """등속으로 접근하는 5m/s 차량은 정지한 자차와 충돌하고 반대 방향으로 멀어지면 통과한다."""
     from traj.v4_teacher import traffic_features

@@ -207,8 +207,7 @@ class V3Driver:
             state = torch.load(checkpoint, map_location="cpu", weights_only=True)
             if state.get("architecture") == "v4":
                 from .v4 import V4
-                self.net = V4()
-                self.net.load_state_dict(state["model"])
+                self.net = V4.from_checkpoint(state)
             else:
                 self.net = FrozenV3()
                 load_stage12_r0(self.net, state)
