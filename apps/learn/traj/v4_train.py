@@ -61,7 +61,7 @@ def labels(city, feat):
     eligible = torch.where(passed.any(1, keepdim=True), passed, clean)
     distance = city["distance"].float()
     goal = distance.masked_fill(~eligible, 0).amax(1, keepdim=True)
-    progress = (distance/goal.clamp_min(1e-6)).clamp(0, 1)
+    progress = torch.where(goal > 1e-3, (distance/goal.clamp_min(1e-3)).clamp(0, 1), 0.)
     signal = (city["red"] == 0) & (feat[..., 6] == 0) & (feat[..., 7] == 0)
     safety = torch.stack(((city["collisions"] == 0).float(), (city["measured"] <= .05).float(),
                           signal.float(), (-.2*feat[..., 8]).exp()), -1)
@@ -69,7 +69,32 @@ def labels(city, feat):
                -.45*feat[..., 12]-.80*feat[..., 13]).exp()
     comfort = (comfort-.2*(city["emergencies"] > 0)).clamp_min(0.)
     quality = torch.stack((progress, comfort, ((3-feat[..., 4])/2).clamp(0, 1), (-.5*feat[..., 14]).exp()), -1)
-    return safety, quality, passed*progress
+    return safety, quality
+
+
+def ranking(scores, safety, quality, city, predicted_value):
+    """Regress score gaps. Compare both styles only for paired, measured futures."""
+    valid = city["return_valid"].all(-1)
+    value = city["returns"].mean(-1)
+    value_loss = ((predicted_value-value).square()*valid).sum()/valid.sum().clamp_min(1)
+    target = v3.total_score(safety, quality, value, 2.)
+    # A witnessed violation establishes a zero score even if the branch stopped early.
+    known = valid | (safety[..., :3] == 0).any(-1)
+    pairs = (known[:, :, None] & known[:, None, :]).triu(1)
+    error = scores-target
+    gap = error[:, :, None]-error[:, None, :]
+    loss = F.smooth_l1_loss(gap, torch.zeros_like(gap), beta=.1, reduction="none")
+    return value_loss, (loss*pairs).sum()/pairs.sum().clamp_min(1)
+
+
+def planner_loss(terms):
+    return 3*terms["proposal"] + terms["safety"] + terms["quality"] + terms["value"] + terms["preference"]
+
+
+def selection(row, baseline):
+    if row["holdout_nll"] > baseline + .05:
+        return float("inf")
+    return row["val_planner"]
 
 
 def losses(model, real, city):
@@ -79,32 +104,37 @@ def losses(model, real, city):
     paths, angle = v4.rollout(city, u)
     out = model.evaluate(city, enc, paths, u, angle)
     heads = out["heads"]
-    safety, quality, value = labels(city, out["features"].detach())
+    safety, quality = labels(city, out["features"].detach())
     # An incomplete rollout can establish a violation, never an all-clear.
     known = city["completed"][..., None] | (safety == 0)
     bce = F.binary_cross_entropy(heads[..., :4], safety, reduction="none")
     complete = city["completed"]
-    preference = F.cross_entropy(out["scores"]*10, city["winner"], ignore_index=-1, reduction="sum")
-    return dict(world=.5*(forecast_loss(model, real)+forecast_loss(model, city)),
+    value, preference = ranking(out["scores"], safety, quality, city, heads[..., 8])
+    terms = dict(
                 proposal=coverage_loss(proposed, u, city["passed"]),
                 safety=(bce*known).sum()/known.sum().clamp_min(1),
                 quality=((heads[..., 4:8]-quality).square().mean(-1)*complete).sum()/complete.sum().clamp_min(1),
-                value=F.mse_loss(heads[..., 8], value),
-                preference=preference/city["passed"].any(1).sum().clamp_min(1))
+                value=value, preference=preference)
+    if real is not None:
+        terms["world"] = .95*forecast_loss(model, real)+.05*forecast_loss(model, city)
+    return terms
 
 
-def load(files, city=False):
+def load(files, role=None):
     fields = [*SHAPES, "truth", "valid", "condition"]
-    if city:
-        fields.extend(("controls", "winner", "passed", "distance", "measured",
+    if role:
+        from .v3_stage4_collect import check_split
+        fields.extend(("controls", "returns", "return_valid", "passed", "distance", "measured",
                        "collisions", "red", "emergencies", "completed"))
     rows = []
     for path in files:
         with np.load(path) as f:
+            if role:
+                check_split(role, str(f["strip"]))
             rows.append({k: torch.from_numpy(np.asarray(f[k])) for k in fields})
     if not rows:
         raise ValueError("학습 가능한 장면이 없습니다.")
-    return {k: (torch.stack if city else torch.cat)([r[k] for r in rows]) for k in rows[0]}
+    return {k: (torch.stack if role else torch.cat)([r[k] for r in rows]) for k in rows[0]}
 
 
 def batch(data, i):
@@ -135,12 +165,30 @@ def validate(model, data, size):
     return dict(holdout_nll=float(totals[0]/totals[2]), holdout_brier=float(totals[1]/totals[2]))
 
 
+@torch.inference_mode()
+def validate_city(model, data, size):
+    model.eval()
+    totals = {}
+    n = len(data["passed"])
+    for i in range(0, n, size):
+        x = batch(data, slice(i, i+size))
+        terms = losses(model, None, x)
+        terms["planner"] = planner_loss(terms)
+        for key, loss in terms.items():
+            totals[key] = totals.get(key, 0.) + loss*len(x["passed"])
+    return {"val_"+k: float(v/n) for k, v in totals.items()}
+
+
 def fit(args):
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
     joint = args.stage == "joint"
-    city = load(sorted(args.city.glob("train*.npz")), True) if joint else None
-    real, holdout = (load(sorted((args.real/role).glob("*.npz"))) for role in ("train", "holdout"))
+    if joint:
+        city, val = (load(sorted(args.city.glob(role+"-*.npz")), role) for role in ("train", "val"))
+    train = sorted((args.real/"train").glob("*.npz"))
+    # Early stopping for pretraining uses the last training drive only.
+    monitor = sorted((args.real/"holdout").glob("*.npz")) if joint else [train.pop()]
+    real, holdout = load(train), load(monitor)
     model = v4.V4()
     if args.resume:
         state = torch.load(args.resume, map_location="cpu", weights_only=True)
@@ -154,7 +202,7 @@ def fit(args):
         groups = {k: groups[k] for k in ("encoder", "world")}
     # Preserve the pretrained forecast during the first planner updates.
     opt = torch.optim.AdamW([
-        dict(params=params, lr=args.lr * (.1 if joint and args.resume and k in ("encoder", "world") else 1.))
+        dict(params=params, lr=args.lr * (.001 if joint and args.resume and k in ("encoder", "world") else 1.))
         for k, params in groups.items()])
     args.out.mkdir(parents=True, exist_ok=False)
     start = time.perf_counter()
@@ -170,18 +218,21 @@ def fit(args):
 
         def checkpoint(name):
             torch.save(dict(architecture="v4", motion_version=2, model=model.state_dict(),
-                            stage=args.stage, steps=steps, seed=args.seed), args.out/name)
+                            stage=args.stage, steps=steps, seed=args.seed, monitor="holdout" if joint else "train-last"), args.out/name)
 
-        record(dict(epoch=0, **validate(model, holdout, 32)))
+        initial = validate(model, holdout, 32)
+        baseline = initial["holdout_nll"]
+        if joint:
+            initial.update(validate_city(model, val, size))
+        record(dict(epoch=0, **initial))
         for epoch in range(1, epochs+1):
             for idx in torch.randperm(n).split(size):
                 model.train()
                 opt.zero_grad(set_to_none=True)
                 x = batch(real, idx)
                 if joint:
-                    terms = losses(model, x, batch(city, torch.randint(len(city["winner"]), (len(idx),))))
-                    total = (.1*terms["world"] + 3*terms["proposal"] + terms["safety"]
-                             + terms["quality"] + terms["value"] + terms["preference"])
+                    terms = losses(model, x, batch(city, torch.randint(len(city["passed"]), (len(idx),))))
+                    total = .1*terms["world"] + planner_loss(terms)
                 else:
                     nll, brier, count = forecast_terms(model, x)
                     terms = dict(prior_nll=nll[-1]/count.clamp_min(1), conditional_nll=nll[0]/count.clamp_min(1))
@@ -192,7 +243,7 @@ def fit(args):
                 opt.step()
                 steps += 1
                 last_step = joint and steps == args.steps
-                evaluate = last_step or (steps % 20 == 0 if joint else steps % per_epoch == 0)
+                evaluate = last_step or (steps % 50 == 0 if joint else steps % per_epoch == 0)
                 if steps == 1 or steps % 10 == 0 or evaluate:
                     raw = {k: float(x) for k, x in norms.items()}
                     clipped = {k: min(x, 1.) for k, x in raw.items()}
@@ -202,14 +253,19 @@ def fit(args):
                                **{k: float(x.detach()) for k, x in terms.items()})
                     if evaluate:
                         row.update(validate(model, holdout, 32))
-                        if row["holdout_nll"] < best:
-                            best = row["holdout_nll"]
+                        if joint:
+                            row.update(validate_city(model, val, size))
+                        metric = selection(row, baseline) if joint else row["holdout_nll"]
+                        if metric < best:
+                            best = metric
                             checkpoint("best.pt")
                     record(row)
                 if last_step:
                     break
         checkpoint("last.pt")
-    print(args.stage, steps, "best prior NLL", best, "seconds", time.perf_counter()-start)
+    if not np.isfinite(best):
+        raise RuntimeError("No checkpoint within the prior NLL budget")
+    print(args.stage, steps, "best planner" if joint else "best prior NLL", best, "seconds", time.perf_counter()-start)
 
 
 if __name__ == "__main__":

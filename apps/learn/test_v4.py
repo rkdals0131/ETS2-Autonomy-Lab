@@ -213,7 +213,7 @@ def test_measured_labels_and_coverage():
     city = dict(passed=passed, distance=torch.tensor([[5., 10., 80., 20.]]),
                 measured=torch.zeros(1, 4), emergencies=torch.zeros(1, 4),
                 collisions=torch.tensor([[0, 0, 1, 0]]), red=torch.tensor([[0, 0, 0, 1]]))
-    safety, quality, _ = labels(city, torch.zeros(1, 4, 16))
+    safety, quality = labels(city, torch.zeros(1, 4, 16))
     assert safety[0, 2, 0] == 0 and safety[0, 3, 2] == 0
     assert quality[0, 1, 0] == 1
     u = torch.zeros(1, 4, 1, requires_grad=True)
@@ -273,3 +273,30 @@ def test_no_harm_temperature():
     assert v4_reliability.fit_temperature(rows)[0] < 1.
     rows = (rows[0], logits*0, hits, rows[-1])
     assert v4_reliability.fit_temperature(rows) == [1., 1.]
+
+
+def test_zero_goal_and_long_return():
+    """모든 후보가 충돌하면 진행은 0이다. 같은 진행에서도 장기 결과와 승차감이 좋은 후보를 우선한다."""
+    from traj.v4_train import labels, ranking
+    city = dict(passed=torch.tensor([[False, False]]), distance=torch.tensor([[5., 6.]]),
+                measured=torch.zeros(1, 2), emergencies=torch.zeros(1, 2),
+                collisions=torch.ones(1, 2), red=torch.zeros(1, 2))
+    _, quality = labels(city, torch.zeros(1, 2, 16))
+    assert not quality[..., 0].any()
+    city.update(returns=torch.tensor([[[.9, .7], [.3, .1]]]), return_valid=torch.ones(1, 2, 2, dtype=torch.bool))
+    scores = torch.zeros(1, 2, requires_grad=True)
+    quality[0, 0, 1] = 1.
+    quality[0, 1, 1] = .8
+    value, preference = ranking(scores, torch.ones(1, 2, 4), quality, city, torch.tensor([[.8, .2]]))
+    torch.testing.assert_close(value, torch.tensor(0.))
+    preference.backward()
+    assert scores.grad[0, 0] < 0 < scores.grad[0, 1]
+    city["return_valid"][0, 1, 1] = False
+    assert ranking(scores, torch.ones(1, 2, 4), quality, city, scores)[1] == 0.
+
+
+def test_planner_selection():
+    """허용 범위 안에서는 플래너 손실로 고르고 World가 크게 나빠지면 후보에서 뺀다."""
+    from traj.v4_train import selection
+    rows = [dict(holdout_nll=nll, val_planner=loss) for nll, loss in ((1., 3.), (1.05, 2.), (1.051, 1.))]
+    assert min(rows, key=lambda row: selection(row, 1.)) is rows[1]
