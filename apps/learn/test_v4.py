@@ -187,3 +187,15 @@ def test_unapproved_recording():
     for bad in (root/"20261218-061458-8b6a6427", root/"s56-lyon", root.parent/name):
         with pytest.raises(ValueError):
             v4_data.recordings([root/name, bad])
+
+
+def test_teacher_moving_contact():
+    """등속으로 접근하는 5m/s 차량은 정지한 자차와 충돌하고 반대 방향으로 멀어지면 통과한다."""
+    from traj.v4_teacher import traffic_features
+    for heading, hit in ((np.pi, True), (0., False)):
+        scene = dict(warm_scenes()[0], objects=[[16., 0., heading, 5., 4., 2., 0., 0, 11]])
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(scene)[0].items()}
+        o["ego_hist"][:, -1, 3:5] = 0.
+        u = torch.zeros(1, 16, 80, 2)
+        paths, _ = v4.rollout(o, u)
+        assert (traffic_features(o, paths, u)[..., 0] == float(hit)).all()
