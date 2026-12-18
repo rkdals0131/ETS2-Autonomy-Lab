@@ -1,4 +1,5 @@
 """CEM proposal search and distance-indexed verification on live CityVec snapshots."""
+import json
 import math
 import numpy as np
 import torch
@@ -67,7 +68,47 @@ def search(obs, count, seed, population=256, iterations=4):
     return [x[group[:, None], ix].flatten(0, 1).cpu().numpy() for x in arrays]
 
 
-def verify(pool, driver, source, slots, seed, out, min_distance):
+def continuation(pool, driver, source, candidates, passed, start, initial, root, case, role):
+    """Replay identical controls under both traffic styles, then follow the frozen policy."""
+    from collections import Counter
+    from .v3_stage5_branches import play
+    from .v3_stage5_data import Outcome, read
+
+    paths, u, angle = candidates[:3]
+    values = np.zeros((len(passed), 2), np.float32)
+    valid = np.zeros_like(values, dtype=bool)
+    # Round-robin across intents, taking the highest ranked survivors first.
+    order = np.arange(len(passed)).reshape(len(INTENTS), -1).T.flatten()
+    indices = order[passed[order]][:len(passed)//2]
+    batch = {}
+    for k in indices:
+        controls = np.stack((angle[k]/v3.P.WHEEL_PER_APPLIED, u[k, :, 1]), -1)
+        for style in range(2):
+            slot = len(batch)
+            folder = root/f"post-{k}-{style}"
+            pool.snapshot_copy(source, slot, out=folder, duration=38., assertive=bool(style))
+            batch[slot] = DistancePlan(start["pose"], paths[k], controls, initial["distance"]), folder
+    if batch:
+        play(pool, driver, batch, Counter())
+    for k in indices:
+        for style in range(2):
+            folder = root/f"post-{k}-{style}"
+            with (folder/"post.jsonl").open() as stream:
+                samples = [json.loads(line) for line in stream]
+            if not samples:
+                m = read(folder/"metrics.json")
+                valid[k, style] = m["end_reason"] in ("collision", "left_strip", "lane_departure") or m["red_violations"] > 0
+                continue
+            t = initial["t"]
+            outcome = Outcome(case["row"], folder, samples, branch=(role, t), origin=root/"source")
+            value, _ = outcome.post(t)
+            if value is not None:
+                values[k, style] = value
+                valid[k, style] = True
+    return dict(returns=values, return_valid=valid)
+
+
+def verify(pool, driver, source, slots, seed, out, min_distance, *, case=None, role=None):
     """Source is paused at a policy request. Reject truncated or unsafe eight-second branches."""
     driver.pack(pool)
     row = next(i for i in range(pool.count) if pool.rows[i].slot == source)
@@ -84,6 +125,8 @@ def verify(pool, driver, source, slots, seed, out, min_distance):
             break
     frames = result.pop("frames")
     result.update(city_targets(start, frames, obs, ids))
+    if case is not None:
+        result.update(continuation(pool, driver, source, candidates, result["passed"], start, initial, out, case, role))
     result["attempt"] = attempt
     return result
 
@@ -153,13 +196,17 @@ def collect(plan, checkpoint, out, role, min_distance):
     from .v3_stage5_data import checked
     from .v3_stage5_branches import CityVec, V3Driver, loop
 
+    source_driver = V3Driver(checkpoint, hybrid=True)
     driver = V3Driver(checkpoint, hybrid=True, batch_size=v3.K)
-    out.mkdir(parents=True, exist_ok=False)
+    out.mkdir(parents=True, exist_ok=True)
     for index, case in enumerate(plan):
         row = checked(role, case["row"])
+        dest = out/f"{role}-{index}.npz"
+        if dest.exists():
+            raise FileExistsError(dest)
         tick = case["index"]
         args = loop.parity_args(row["args"].copy())
-        args[args.index("--seconds")+1] = str(tick*.1+9.)
+        args[args.index("--seconds")+1] = str(tick*.1+39.)
         with TemporaryDirectory(dir=out) as folder, CityVec(v3.K+1) as pool:
             root = Path(folder)
             source = v3.K
@@ -168,11 +215,11 @@ def collect(plan, checkpoint, out, role, min_distance):
                 if not pool.step_until_policy(slots=[source]):
                     break
                 if step < tick:
-                    driver.enqueue_pool(pool)
-                    driver.collect().submit(pool)
+                    source_driver.enqueue_pool(pool)
+                    source_driver.collect().submit(pool)
                     continue
-                record = verify(pool, driver, source, range(v3.K), row["seed"], root, min_distance)
-                np.savez_compressed(out/f"{role}-{index}.npz", **record)
+                record = verify(pool, driver, source, range(v3.K), row["seed"], root, min_distance, case=case, role=role)
+                np.savez_compressed(dest, **record, strip=row["strip"], seed=row["seed"], tick=tick)
                 print(row["name"], tick, int(record["passed"].sum()), flush=True)
 
 
