@@ -99,10 +99,8 @@ def compare(driver, decoder, event, area, out):
             for k in range(16):
                 dest = folder/str(k)
                 pool.snapshot_copy(16, k, out=dest, duration=38.)
-                path = paths[k].astype(float)
-                path[:, :2] = branches.road.to_world(start, path[:, :2])
-                path[:, 2] += start[2]
-                batch[k] = path, controls[k], dest
+                plan = branches.DistancePlan(start, paths[k], controls[k], pool.state(16)["distance"])
+                batch[k] = plan, dest
             branches.play(pool, driver, batch, Counter())
         values, reasons = [], []
         rear = None

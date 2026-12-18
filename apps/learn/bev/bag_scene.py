@@ -575,7 +575,8 @@ def observed(rows, t):
 
 
 class Converter:
-    def __init__(self, bag, yards):
+    def __init__(self, bag, yards, *, object_horizon=OBJ_FUTURE_S):
+        self.object_horizon = object_horizon
         self.bag, self.yards = bag, yards
         b = bag
         self.paths = {}
@@ -696,7 +697,7 @@ class Converter:
             self.side_path[side] = pid
         return apply
 
-    def run(self, out_lines):
+    def run(self, out_lines, *, stride=1):
         b = self.bag
         if not len(b.pose):
             return 0
@@ -707,7 +708,7 @@ class Converter:
         self.t0 = t_first
         n = 0
         for g in range(g0, g1 + 1):
-            self.prefetch(g + int(round(OBJ_FUTURE_S / GRID_S)))
+            self.prefetch(g + int(round(self.object_horizon / GRID_S)))
             snap = self.traffic(g)
             if snap is None:
                 self.stats["skipped_no_traffic"] += 1
@@ -718,6 +719,8 @@ class Converter:
                 stream.advance(t, received, self.on_lane_version(LANE_TOPICS[topic]))
             route_file = self.route_stream.advance(t, received)
             scene = self.scene_stream.advance(t, received)
+            if (g-g0) % stride:
+                continue
             if not self.pose_ok(t - PAST_S - 0.1, t + FUTURE_S + 0.05):
                 self.stats["skipped_pose"] += 1
                 continue
@@ -836,7 +839,7 @@ class Converter:
         d["objects_future"], d["objects_future_info"] = self.object_future(g, F, ex, ey, listed, snap)
         if any(o[8] == 0 for o in objects):
             rows = []
-            for j in range(1, int(round(OBJ_FUTURE_S / OBJ_FUTURE_STEP_S)) + 1):
+            for j in range(1, int(round(self.object_horizon / OBJ_FUTURE_STEP_S)) + 1):
                 tj = t + j * OBJ_FUTURE_STEP_S
                 at = self.player_trailer(F, tj, self.trailer_at(tj, future=True))
                 if not at:
@@ -968,7 +971,7 @@ class Converter:
         return out
 
     def object_future(self, g, F, ex, ey, listed, snap):
-        steps = int(round(OBJ_FUTURE_S / OBJ_FUTURE_STEP_S))
+        steps = int(round(self.object_horizon / OBJ_FUTURE_STEP_S))
         rows, started, ended, info = {}, set(listed), set(), {}
         for tid, k in listed.items():
             rows[tid] = []

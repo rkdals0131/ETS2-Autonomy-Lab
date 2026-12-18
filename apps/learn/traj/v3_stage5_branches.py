@@ -244,6 +244,34 @@ def apply_recorded(pool, answers):
     pool.submit_actions(trajectory, controls, lever, np.zeros(n, np.uint8), intent)
 
 
+class DistancePlan:
+    """Follow the spatial steering profile while keeping acceleration on the policy clock."""
+
+    def __init__(self, pose, path, controls, distance):
+        self.path = path[:, :4].astype(float)
+        self.path[:, :2] = road.to_world(pose, self.path[:, :2])
+        self.path[:, 2] += pose[2]
+        points = np.vstack((pose[:2], self.path[:, :2]))
+        self.stations = distance + np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()
+        self.controls = controls
+
+    def remaining(self, pose, distance, step):
+        start = self.stations.searchsorted(distance)
+        idx = np.minimum(start + np.arange(len(self.path)-step), len(self.path)-1)
+        path = self.path[idx]
+        path[:, :2] = road.to_ego(pose, path[:, :2])
+        path[:, 2] -= pose[2]
+        controls = self.controls[step:].copy()
+        controls[:, 0] = self.controls[idx, 0]
+        return path.astype("f"), controls
+
+
+def follow(pool, driver, active, plans, step):
+    rows = [plans[s].remaining(pool.scene(s, sample=True)["pose"], pool.state(s)["distance"], step)
+            for s in active]
+    submit_branch(pool, driver, np.stack([p for p, _ in rows]), np.stack([u for _, u in rows]))
+
+
 def submit_branch(pool, driver, local, controls):
     """Reprojected plan and current corridor use the same confirmation state as deployment."""
     driver.pack(pool)
@@ -265,14 +293,13 @@ def copy_candidates(pool, decoder, role, source, case, targets, batch, root):
         data.save(folder / "job.json", dict(k=k, case=case))
         slot = len(batch)
         pool.snapshot_copy(source, slot, out=folder, duration=38., assertive=assertive)
-        path = paths[k].astype(float)
-        path[:, :2] = road.to_world(start["pose"], path[:, :2])
-        path[:, 2] += start["pose"][2]
-        batch[slot] = path, controls[k], folder
+        plan = DistancePlan(start["pose"], paths[k], controls[k], pool.state(source)["distance"])
+        batch[slot] = plan, folder
 
 
 def play(pool, driver, batch, timing):
     """한 묶음의 분기는 시작 시각이 달라도 같은 상대 스텝을 실행한다."""
+    plans = {slot: item[0] for slot, item in batch.items()}
     logs = {slot: [] for slot in batch}
     active = list(batch)
     step = 0
@@ -284,14 +311,7 @@ def play(pool, driver, batch, timing):
             break
         timing["frames"] += len(active)
         if step < 80:
-            local = np.empty((len(active), 80-step, 4), "f")
-            for i, slot in enumerate(active):
-                pose = pool.scene(slot, sample=True)["pose"]
-                path = batch[slot][0][step:]
-                local[i, :, :2] = road.to_ego(pose, path[:, :2])
-                local[i, :, 2] = path[:, 2] - pose[2]
-                local[i, :, 3] = path[:, 3]
-            submit_branch(pool, driver, local, np.stack([batch[s][1][step:] for s in active]))
+            follow(pool, driver, active, plans, step)
         else:
             driver.enqueue_pool(pool)
             start = time.perf_counter()
@@ -301,7 +321,7 @@ def play(pool, driver, batch, timing):
             driver.collect().submit(pool)
         step += 1
     start = time.perf_counter()
-    for slot, (_, _, folder) in batch.items():
+    for slot, (_, folder) in batch.items():
         cf.require_complete(folder)
         with (folder / "post.jsonl").open("x", encoding="utf8") as f:
             f.writelines(json.dumps(row)+"\n" for row in logs[slot])

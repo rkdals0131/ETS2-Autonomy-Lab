@@ -1,6 +1,6 @@
 # V3 주행 연구와 판정
 
-[동결 계약](58_v3_unified_spec.md) · [학습과 추론](../../apps/learn/README.md) · [도시 SIL](../../apps/sim/README.md) · [B더블 회귀](55_recorded_regression.md)
+[동결 계약](58_v3_unified_spec.md) · [V4 개발](59_v4_architecture.md) · [학습과 추론](../../apps/learn/README.md) · [도시 SIL](../../apps/sim/README.md) · [B더블 회귀](55_recorded_regression.md)
 
 Stage 5A는 개발 모델이다. 진급은 신경망 단독(RAW)으로 판정하고 규칙 병용(HYBRID)은 별도로 보고한다.
 

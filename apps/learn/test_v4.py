@@ -1,0 +1,147 @@
+"""연속 제어와 주변차 예측의 공용 계약.
+
+검증 수준: 구성요소 시험
+[장면](traj/v4_data.py) [공동 학습](traj/v4_train.py) [보정](traj/v4_reliability.py)
+[주행](traj/v4.py) [교사](traj/v4_teacher.py) [분기](traj/v3_stage5_branches.py)
+[회랑](mppi/road.py) [패커](../../ros2/src/ets2_autonomy/src/planning/mppi_world.hpp)
+"""
+import numpy as np
+import torch
+
+from mppi.planner import warm_scenes
+from traj import v3, v4, v4_data, v4_reliability
+from traj.v3_obs import observe
+from traj.v4_train import gradients
+from traj.v3_stage5_branches import DistancePlan
+
+
+def test_junction_taper():
+    """교차로 끝이 격자 반올림 경계를 지나도 바깥 폭이 한 번에 3m 줄지 않는다.
+    [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+    """
+    def edge(x):
+        scene = dict(warm_scenes()[0], route=[[0., 0.], [100., 0.]],
+                     lanes=[dict(pts=[[0., 0.], [x, 0.]], kind="junction", width_m=4.5),
+                            dict(pts=[[x, 0.], [100., 0.]], kind="road", width_m=4.5)])
+        return observe(scene)[0]["corridor"][30:55, 6]
+    a, b = edge(10.49), edge(10.51)
+    assert np.max(np.abs(a-b)) < .05
+    assert a[5] == 5.25 and a[-1] == 2.25
+    assert np.all(np.diff(a[:6]) >= 0) and np.all(np.diff(a[5:]) <= 0)
+    assert np.abs(np.diff(a)).max() < 1.5
+
+
+def test_distance_plan():
+    """차량이 늦게 출발하면 조향 해제도 늦추되 제동 시각은 지킨다.
+    [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+    """
+    path = np.zeros((8, 4))
+    path[:, 0] = np.arange(1, 9)
+    plan = DistancePlan([0., 0., 0.], path, np.column_stack((np.arange(8)/10., -np.arange(8))), 50.)
+    local, u = plan.remaining([1.1, 0., 0.], 51.1, 5)
+    np.testing.assert_allclose(u[0], [.1, -5.])
+    np.testing.assert_allclose(local[0, 0], .9)
+
+
+def test_continuous_and_gradient():
+    """계획 점수가 의도 확률과 관절 제어를 거쳐 인코더 및 가치 헤드까지 미분된다."""
+    torch.manual_seed(421)
+    scene = next(x for x in warm_scenes() if x["objects"])
+    o = {k: torch.from_numpy(v)[None] for k, v in observe(scene)[0].items()}
+    model = v4.V4()
+    r = model(o)
+    assert r["controls"].shape == (1, 16, 80, 2)
+    assert r["future"].shape == (1, 16, 12, 4, 16, 6)
+    assert (r["future"][..., 0, :, 2:4] == 0).all()
+    assert r["controls"][..., 0].abs().max() <= v3.P.STEER_RATE_MAX
+    policy = model.proposal.distribution(r["knots"], torch.zeros(2))
+    sample = policy.sample()
+    assert model.proposal.decode(sample).shape == r["controls"].shape
+    assert torch.isfinite(policy.log_prob(sample)).all()
+    r["scores"].sum().backward()
+    for norm in gradients(model).values():
+        assert np.isfinite(norm) and norm > 0
+
+
+def test_launch():
+    """정지 출발의 클러치 지연은 감속 요구와 순항 중인 차의 가속에 적용하지 않는다."""
+    o = {k: torch.from_numpy(v)[None] for k, v in observe(warm_scenes()[0])[0].items()}
+    u = torch.zeros(1, 2, 80, 2)
+    u[:, 0, :, 1], u[:, 1, :, 1] = 1., -2.
+    for speed in (0., 8.):
+        o["ego_hist"][0, -1, 3:5] = torch.tensor([speed, 0.])
+        pred = v4.rollout(o, u)[0]
+        old = v3.rollout(o, u)[0]
+        torch.testing.assert_close(pred[:, 1], old[:, 1])
+        if speed:
+            torch.testing.assert_close(pred, old)
+        else:
+            assert pred[0, 0, 9, 3] < old[0, 0, 9, 3]
+
+
+def test_truth_and_reliability():
+    """미래 8초의 정답은 차량 ID로 연결되고 입력과 분리되며 정차와 이동의 보정 오차를 별도로 센다."""
+    scene = dict(warm_scenes()[0], objects=[[12., 4., 0., 0., 4., 2., 0., 0, 11]],
+                 future=[[i/10., i, 0., 0., 1.] for i in range(1, 81)],
+                 objects_future={"11": [[8., 12., 0., 0., 1.]]})
+    x = v4_data.example(scene, [])
+    assert x["valid"].sum() == 1 and x["valid"][0, 15]
+    np.testing.assert_array_equal(x["truth"][0, 15], [12., 0.])
+    assert x["agents"][0, -1, 1] == 4.
+    rows = (torch.tensor([True, False]), torch.zeros(2, 2), torch.tensor([[True, False], [False, False]]),
+            torch.tensor([True, False]))
+    result = v4_reliability.reliability(rows, [1., 1.])
+    assert result["stopped"]["total"]["brier"] == .25
+    assert result["moving"]["total"]["brier"] == 0.
+
+
+
+def test_graph_tiles():
+    """부분 배치와 모드 전환에서도 슬롯별 선택, 후보 제어와 진단 텐서가 단일 그래프와 일치한다."""
+    from traj.v3_driver import V3Driver
+
+    torch.manual_seed(421)
+    model = v4.V4()
+    single = V3Driver(model, batch_size=8)
+    batch = V3Driver(model, batch_size=32)
+    examples = warm_scenes()
+    for i in range(29):
+        scene = dict(examples[i % len(examples)])
+        scene["ego"] = dict(scene["ego"], v=1.+i*.3)
+        observe(scene, buffer=batch.rows[i])
+        batch.state[i] = scene["ego"]["v"], 0., 0., 0., 1.
+    for hybrid in (False, True, False):
+        single.select_mode(hybrid)
+        batch.select_mode(hybrid)
+        actual = batch.replay(29)
+        for i in range(0, 29, 8):
+            n = min(29-i, 8)
+            single.rows[:n] = batch.rows[i:i+n]
+            single.state[:n] = batch.state[i:i+n]
+            expected = single.replay(n)
+            for key in ("choice", "scores", "controls", "commands", "lever", "intent", "zero_mask"):
+                np.testing.assert_allclose(getattr(actual, key)[i:i+n], getattr(expected, key))
+            torch.testing.assert_close(batch.result["paths"][i:i+n], single.result["paths"][:n])
+
+
+def test_frozen_v3_limits():
+    """같은 V3 도로 특징을 가진 두 회랑에서도 Hybrid는 현재 모서리 초과에 맞춰 상한을 적용한다.
+    [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+    """
+    from traj.v3_driver import FrozenV3
+
+    model = FrozenV3().eval()
+    scene = dict(warm_scenes()[0], route=[[0., 0.], [200., 0.]], lanes=[])
+    o = {k: torch.from_numpy(x)[None].repeat(2, *([1]*x.ndim)) for k, x in observe(scene)[0].items()}
+    c = o["corridor"]
+    c[..., 5] = 2.
+    c[..., 8:10] = 0.
+    c[0, :, 6:8] = torch.tensor([1., -1.])
+    c[1, :, 6:8] = torch.tensor([2., -2.])
+    with torch.inference_mode():
+        raw = model(o)
+        hybrid = model(o, hybrid=True)
+    torch.testing.assert_close(raw["scores"][0], raw["scores"][1])
+    edge = raw["features"][..., 5]
+    assert (edge[0] > edge[1]).any()
+    assert (hybrid["heads"][..., 1] <= torch.where(edge > .05, (-3*edge).exp(), 1.)).all()
