@@ -388,6 +388,21 @@ def test_expert_and_safe_stop():
     assert value == 0 and scores.grad[0, 0] < scores.grad[0, 1] < scores.grad[0, 2]
 
 
+def test_verified_braking_alternative():
+    """A measured brake can retain its query, while a rejected brake must return to the expert."""
+    from traj.v4_train import coverage_loss
+    u = torch.zeros(1, v4.K, 80, 2)
+    u[:, -1, :, 1] = -1.5
+    expert = torch.zeros(1, v4.K, dtype=torch.bool)
+    expert[:, 0] = True
+    safe = expert.clone()
+    safe[:, -1] = True
+    paths = torch.zeros(1, v4.K, 80, 4)
+    accepted = coverage_loss(u, u, expert, paths, paths, safe)
+    rejected = coverage_loss(u, u, expert, paths, paths, expert)
+    assert accepted < rejected
+
+
 def test_empty_oracle_and_value():
     """예측 이탈과 적색 위반을 피하고 실제 가치 로짓이 바뀌어도 마일스톤 1 선택은 같다."""
     f = torch.zeros(1, 4, 18)

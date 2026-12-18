@@ -49,7 +49,7 @@ def control_features(u):
     return torch.cat((unit[..., :10, :]*3**.5, unit[..., 10:, :]), -2).flatten(2)
 
 
-def coverage_loss(proposed, targets, passed, predicted_paths=None, paths=None):
+def coverage_loss(proposed, targets, passed, predicted_paths=None, paths=None, alternatives=None):
     """Assign distinct queries, with equal normalized actuator ranges and 3x launch weight."""
     cost = torch.cdist(control_features(proposed), control_features(targets)).square()
     cost = cost/(2*(targets.size(-2)+2*min(10, targets.size(-2))))
@@ -62,6 +62,12 @@ def coverage_loss(proposed, targets, passed, predicted_paths=None, paths=None):
         residual = torch.stack((dx/seconds, dy/seconds, 2*(yaw*.5).sin(), dv), -1)
         cost = cost + .1*F.smooth_l1_loss(residual, torch.zeros_like(residual),
                                          reduction="none").mean((-1, -2))
+    if alternatives is not None:
+        # Preserve the two teacher braking seeds and the left/right approach
+        # when the measured branch passed. A failed intent gets no assignment.
+        passed = passed.clone()
+        for slot in (11, 13, 14, 15):
+            passed[:, slot] |= alternatives[:, slot]
     remaining = cost.detach().masked_fill(~passed[:, None], torch.inf)
     loss = cost.new_zeros(())
     for _ in range(targets.size(1)):
@@ -72,9 +78,10 @@ def coverage_loss(proposed, targets, passed, predicted_paths=None, paths=None):
     cover = loss/passed.sum().clamp_min(1)
     if predicted_paths is None:
         return cover
-    # Unassigned queries can still win at deployment. Keep every query near a verified expert.
-    nearest = cost.masked_fill(~passed[:, None], torch.inf).amin(-1)
-    observed = passed.any(1)
+    # Unassigned queries can still win at deployment. Allow verified alternatives.
+    support = passed if alternatives is None else alternatives
+    nearest = cost.masked_fill(~support[:, None], torch.inf).amin(-1)
+    observed = support.any(1)
     precision = nearest.masked_fill(~observed[:, None], 0.).mean(1).sum()/observed.sum().clamp_min(1)
     return .5*(cover+precision)
 
@@ -140,8 +147,11 @@ def losses(model, real, city):
     bce = F.binary_cross_entropy(heads[..., :4], safety, reduction="none")
     complete = city["completed"]
     value, preference = ranking(out["scores"], safety, quality, city, heads[..., 8])
+    # Use the same expert-only validation objective for both experiments.
+    alternatives = city["passed"] if model.training and model.proposal.lane_response is not None else None
     terms = dict(
-                proposal=coverage_loss(proposed, u, city.get("expert", city["passed"]), predicted_paths, paths),
+                proposal=coverage_loss(proposed, u, city.get("expert", city["passed"]), predicted_paths, paths,
+                                       alternatives),
                 safety=(bce*known).sum()/known.sum().clamp_min(1),
                 quality=((heads[..., 4:8]-quality).square().mean(-1)*complete).sum()/complete.sum().clamp_min(1),
                 value=value, preference=preference)
@@ -176,7 +186,8 @@ def load(files, role=None, *, short=False):
                     check_split(role, str(f["strip"]))
             sample = {k: torch.from_numpy(np.asarray(f[k])) for k in fields}
             if role and short:
-                sample["entered"] = (torch.from_numpy(f["entered"]) if str(f["bucket"]) == "exit"
+                sample["exit_scene"] = torch.tensor(str(f["bucket"]) == "exit")
+                sample["entered"] = (torch.from_numpy(f["entered"]) if sample["exit_scene"]
                                      else torch.ones_like(sample["passed"]))
             rows.append(sample)
     if not rows:
@@ -281,6 +292,26 @@ def initialize_controls(proposal, city, seed):
     proposal.local_steering.weight.copy_(torch.linalg.solve(x.T@x+ridge, x.T@knots).T)
 
 
+@torch.no_grad()
+def initialize_modes(proposal, city):
+    """Fit the signed per-metre lane response from verified training transitions."""
+    gap = city["corridor_meta"][:, 5]
+    adjacent = city["corridor"][:, 30, 8:10]
+    offset = torch.where(gap < 0, adjacent[:, 0], adjacent[:, 1])
+    scene, query = torch.where(city["expert"] & city["exit_scene"][:, None])
+    basis = proposal.speed_basis(city)[scene]*offset[scene, None]
+    base = proposal.local_steering(proposal.lateral_features(city))[scene]
+    rate = city["controls"][scene, query, :, 0]/v4.P.STEER_RATE_MAX
+    interp = F.interpolate(torch.eye(v4.T)[None], size=80, mode="linear", align_corners=False)[0].T
+    # Fit integrated wheel angles, as in the local controller initialization.
+    hold = round(v4.CFG.steer_delay_s/v4.CFG.dt)
+    interp[:hold] = 0.
+    rate[:, :hold] = 0.
+    target = rate.cumsum(1) @ torch.linalg.pinv(interp.cumsum(0)).T
+    proposal.enable_modes()
+    proposal.lane_response.copy_(torch.linalg.lstsq(basis, target-base).solution)
+
+
 def fit(args):
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
@@ -301,6 +332,8 @@ def fit(args):
         model = v4.V4()
     if joint and args.short and model.proposal.local_steering is None:
         initialize_controls(model.proposal, city, args.seed)
+    if args.modes:
+        initialize_modes(model.proposal, city)
     model.cuda()
     groups = parameter_groups(model)
     if not joint:
@@ -403,6 +436,7 @@ if __name__ == "__main__":
         p.add_argument("--"+key, type=Path, required=True)
     p.add_argument("--city", type=Path)
     p.add_argument("--short", action="store_true", help="8 s teacher without terminal returns")
+    p.add_argument("--modes", action="store_true", help="learn adjacent-lane and braking alternatives")
     p.add_argument("--resume", type=Path)
     p.add_argument("--epochs", type=int, default=16)
     p.add_argument("--steps", type=int, default=100)
@@ -412,4 +446,6 @@ if __name__ == "__main__":
     args = p.parse_args()
     if args.stage == "joint" and not args.city:
         p.error("--stage joint requires --city")
+    if args.modes and not (args.stage == "joint" and args.short):
+        p.error("--modes requires --stage joint --short")
     fit(args)

@@ -48,6 +48,24 @@ class V4Proposal(nn.Module):
         self.actions = nn.Linear(D, T*2)
         self.local_steering = None
         self.local_accel = None
+        self.lane_response = None
+
+    def enable_modes(self):
+        # Query preferences are initial values only. No route rule selects a query.
+        self.lane_response = nn.Parameter(torch.zeros(6, T))
+        preference = torch.zeros(K, 2)
+        preference[:3, 0] = torch.tensor([.8, 1., 1.2])
+        preference[3:6, 1] = preference[:3, 0]
+        self.lane_gain = nn.Parameter(preference)
+        braking = torch.zeros(K)
+        braking[-2:] = torch.tensor([-.6, -1.5])/(-CFG.accel_min)
+        self.braking = nn.Parameter(braking.atanh())
+        self.residual_scale = nn.Parameter(torch.tensor([.05, .15]))
+
+    @staticmethod
+    def speed_basis(o):
+        speed = (o["ego_hist"][:, -1, 3:4].float()/5).clamp(0, 5)
+        return (1-(speed-torch.arange(6, device=speed.device)).abs()).relu()
 
     @staticmethod
     def lateral_features(o):
@@ -56,8 +74,7 @@ class V4Proposal(nn.Module):
         ego = o["ego_hist"][:, -1].float()
         y = c[..., 1]/(1+c[..., 4].abs()*.1)
         local = torch.cat((ego[:, 6:7]*10, y), -1)
-        speed = (ego[:, 3:4]/5).clamp(0, 5)
-        basis = (1-(speed-torch.arange(6, device=c.device)).abs()).relu()
+        basis = V4Proposal.speed_basis(o)
         return (basis[:, :, None]*local[:, None]).flatten(1)
 
     def enable_local_steering(self):
@@ -103,11 +120,20 @@ class V4Proposal(nn.Module):
             features = self.lateral_features(o).to(self.local_steering.weight.dtype)
             steer = self.local_steering(features).float()[:, None]
             # The common steering prediction is in normalized rate units. Queries refine it.
+            rate_scale, gas_scale = .05, .15
+            if self.lane_response is not None:
+                adjacent = o["corridor"][:, 30, 8:10].float()
+                offset = adjacent @ self.lane_gain.float().T
+                response = self.speed_basis(o) @ self.lane_response.float()
+                steer = steer + offset[..., None]*response[:, None]
+                rate_scale, gas_scale = self.residual_scale.float().unbind()
             gas = knots[..., 1]
             if self.local_accel is not None:
                 speed = self.speed_features(o, self.local_accel.in_features > 54).to(self.local_accel.weight.dtype)
-                gas = self.local_accel(speed).float()[:, None] + .15*gas
-            knots = torch.stack((steer + .05*knots[..., 0], gas), -1)
+                gas = self.local_accel(speed).float()[:, None] + gas_scale*gas
+                if self.lane_response is not None:
+                    gas = gas + self.braking.float()[None, :, None]
+            knots = torch.stack((steer + rate_scale*knots[..., 0], gas), -1)
         u = self.decode(knots)
         paths, angle = rollout(o, u)
         return knots, paths, u, angle
@@ -231,6 +257,8 @@ class V4(nn.Module):
             model.proposal.enable_local_steering()
         if "proposal.local_accel.weight" in state["model"]:
             model.proposal.enable_local_accel(state["model"]["proposal.local_accel.weight"].shape[1])
+        if "proposal.lane_response" in state["model"]:
+            model.proposal.enable_modes()
         model.load_state_dict(state["model"])
         return model
 
