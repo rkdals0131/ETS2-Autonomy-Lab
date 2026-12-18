@@ -1,6 +1,7 @@
 """CEM proposal search and distance-indexed verification on live CityVec snapshots."""
 import json
 import math
+from types import SimpleNamespace
 import numpy as np
 import torch
 from torch.nn import functional as F
@@ -11,7 +12,7 @@ from .v3_obs import views
 from mppi import road
 
 
-INTENTS = ("progress", "yield", "left", "right")
+INTENTS = ("cruise",)*6 + ("follow",)*4 + ("left",)*2 + ("right",)*2 + ("yield",)*2
 
 
 def traffic_features(o, paths, controls):
@@ -27,45 +28,82 @@ def traffic_features(o, paths, controls):
     return v3.physics(o, paths, controls, ids, world)
 
 
+def route_seeds(obs):
+    """Offline pursuit over the packed metre grid, including curve caps and stop lines."""
+    c = obs["corridor"].astype(np.float64)
+    s = c[:, 4]
+    pf = SimpleNamespace(s=s, xy=c[:, :2], heading=np.arctan2(c[:, 3], c[:, 2]))
+    v, acc, steer = obs["ego_hist"][-1, [3, 4, 6]].astype(float)
+    cfg = v3.CFG
+    args = cfg, v3.RIG, pf, v, acc, steer
+    offsets = np.array([0., .12, -.12, 0., .22, -.22, 0., .1, -.1, 0., .48, .85, -.48, -.85, 0., 0.])
+    ramp = np.clip(s/max(16., 3*v), 0., 1.)
+    targets = offsets[:, None]*(ramp*ramp*(3-2*ramp))
+    for slot, column in ((11, 8), (13, 9)):
+        if c[30, column]:
+            targets[slot] = c[:, column]*ramp*ramp*(3-2*ramp)
+    end, line = obs["corridor_meta"][:2]
+    stop = min(line + v3.scorer.EGO_FRONT_M, end) - cfg.stop_margin_m
+    nominal = v3.P.tracker_seed(*args, targets, np.full(v3.K, stop), c[:, 15])
+    request = nominal[..., 1].copy()
+    request[:10] *= np.array([1., 1., 1., 1.2, .85, .85, .75, .65, .65, .45])[:, None]
+    request = np.minimum(request, np.where(nominal[..., 1] < 0, nominal[..., 1], cfg.accel_max))
+    # Include explicit following and stopping alternatives without braking every free-road seed.
+    agents = obs["agents"][:, -1]
+    gap = agents[:, 0] - obs["agent_attr"][:, 0]/2 - v3.scorer.EGO_FRONT_M
+    lead = (agents[:, 6] > 0) & (agents[:, 2] > .7) & (gap > 0) & (abs(agents[:, 1]) < 2.2)
+    if lead.any():
+        j = np.argmin(np.where(lead, gap, np.inf))
+        closing = (agents[j, 4]**2-v*v)/(2*max(gap[j]-cfg.lead_gap_m, .5))
+        request[6:10] = np.minimum(request[6:10], closing)
+    request[-2:] = np.minimum(request[-2:], np.array([[-.6], [-1.5]]))
+    return v3.P.tracker_seed(*args, targets, None, None,
+                             requests=request.clip(cfg.accel_min, cfg.accel_max)).astype(np.float32)
+
+
 @torch.inference_mode()
-def search(obs, count, seed, population=256, iterations=4):
-    """Run independent CEM distributions, keeping an equal quota for each intent."""
+def search(obs, count, seed, population=128, iterations=3):
+    """Keep viable seeds. Optimize local 16-knot residuals only for unsafe paths."""
+    if count != v3.K:
+        raise ValueError("Expected one slot per teacher intent")
     o = {k: torch.as_tensor(v, device="cuda")[None] for k, v in obs.items()}
+    base = torch.as_tensor(route_seeds(obs), device="cuda")
     rng = torch.Generator(device="cuda").manual_seed(seed)
-    groups = len(INTENTS)
-    if count % groups:
-        raise ValueError("의도별로 같은 수의 후보 슬롯이 필요합니다.")
-    per = population//groups
-    mu = torch.zeros(groups, 1, 8, 2, device="cuda")
-    scale = torch.ones_like(mu)
-    best = []
-    for _ in range(iterations):
-        z = mu + scale*torch.randn(groups, per, 8, 2, generator=rng, device="cuda")
-        knots = F.interpolate(z.flatten(0, 1).transpose(1, 2), size=v3.T, mode="linear", align_corners=False)
-        u = v4.V4Proposal.decode(knots.transpose(1, 2).reshape(-1, v3.K, v3.T, 2)).view(1, population, 80, 2)
+
+    def evaluate(u):
         p, angle = v4.rollout(o, u)
         features = traffic_features(o, p, u)
-        edge, over, stop, excess, progress, acc, lat, jerk, rate = features[..., 5:14].unbind(-1)
+        edge, over, stop, excess = features[..., 5:9].unbind(-1)
         violation = over + stop + features[..., 15] + v3.slow_contact(o, p) + excess
-        cost = .15*acc + .6*(lat-1.2).relu().square() + .45*jerk + .80*rate
-        distance = p[..., 3].sum(-1)*.1
-        _, offset = v3.project(o["corridor"], p[:, :, -1, :2])
-        lateral = (offset / o["corridor"][:, 30, 5:6].clamp_min(1.)).clamp(-1, 1)
-        # The projection is a search prior. Only measured contacts become labels.
-        penalty = 100*(violation + (edge-.05).relu() + features[..., 0])
-        reward = torch.stack((3*progress + distance, -p[..., -1, 3] - distance/8,
-                              3*(progress+lateral), 3*(progress-lateral)))
-        group = torch.arange(groups, device="cuda")
-        intent = reward.reshape(groups, groups, per)[group, group]
-        score = intent + (2.5*(-cost).exp()-penalty).view(groups, per)
-        elite = z[group[:, None], score.topk(per//8).indices]
-        mu, scale = elite.mean(1, keepdim=True), elite.std(1, keepdim=True).clamp_min(.08)
-        values, idx = score.topk(count//groups)
-        ix = idx + group[:, None]*per
-        best.append((values, p[0, ix], u[0, ix], angle[0, ix], edge[0, ix], violation[0, ix]))
-    score, *arrays = [torch.cat(x, dim=1) for x in zip(*best)]
-    ix = score.topk(count//groups).indices
-    return [x[group[:, None], ix].flatten(0, 1).cpu().numpy() for x in arrays]
+        cost = 100*(violation + (edge-.05).relu() + features[..., 0])
+        return [p[0], u[0], angle[0], edge[0], violation[0]], cost[0]
+
+    best, cost = evaluate(base[None])
+    slots = torch.where(cost > 0)[0]
+    if slots.numel():
+        n = max(8, population//len(slots))
+        mean = base.new_zeros(len(slots), 1, v3.T, 2)
+        std = base.new_tensor([v3.P.STEER_RATE_MAX*.09, .22])
+        lo = base.new_tensor([-v3.P.STEER_RATE_MAX, v3.CFG.accel_min])
+        hi = base.new_tensor([v3.P.STEER_RATE_MAX, v3.CFG.accel_max])
+        rows = torch.arange(len(slots), device="cuda")[:, None]
+        for _ in range(iterations):
+            z = mean + std*torch.randn(len(slots), n, v3.T, 2, generator=rng, device="cuda")
+            delta = F.interpolate(z.flatten(0, 1).transpose(1, 2), size=80,
+                                  mode="linear", align_corners=False).transpose(1, 2)
+            u = base[slots, None]+delta.reshape(len(slots), n, 80, 2)
+            arrays, loss = evaluate(u.clamp(lo, hi).reshape(1, -1, 80, 2))
+            loss = loss.view(len(slots), n)+(z/hi).square().mean((-2, -1))
+            elite = loss.topk(max(2, n//5), largest=False).indices
+            sample = z[rows, elite]
+            mean, std = sample.mean(1, keepdim=True), sample.std(1, keepdim=True)
+            val, index = loss.min(1)
+            better = val < cost[slots]
+            idx = (rows[:, 0]*n + index)[better]
+            cost[slots[better]] = val[better]
+            for dst, src in zip(best, arrays):
+                dst[slots[better]] = src[idx]
+    return [x.cpu().numpy() for x in best]
 
 
 def continuation(pool, driver, source, candidates, passed, start, initial, root, case, role):
@@ -78,7 +116,7 @@ def continuation(pool, driver, source, candidates, passed, start, initial, root,
     values = np.zeros((len(passed), 2), np.float32)
     valid = np.zeros_like(values, dtype=bool)
     # Round-robin across intents, taking the highest ranked survivors first.
-    order = np.arange(len(passed)).reshape(len(INTENTS), -1).T.flatten()
+    order = np.array([0, 6, 10, 12, 14, 3, 7, 11, 13, 15, 1, 2, 4, 5, 8, 9])
     indices = order[passed[order]][:len(passed)//2]
     batch = {}
     for k in indices:
@@ -118,7 +156,7 @@ def verify(pool, driver, source, slots, seed, out, min_distance, *, case=None, r
     start = pool.scene(source)
     initial = pool.state(source)
     # Retry once with broader search only when predicted candidates fail on the plant.
-    for attempt, (population, iterations) in enumerate(((256, 4), (1024, 8))):
+    for attempt, (population, iterations) in enumerate(((128, 3), (256, 5))):
         candidates = search(obs, len(slots), seed+attempt, population, iterations)
         result = execute(pool, driver, source, slots, out/str(attempt), min_distance, start, initial, candidates)
         if result["winner"] >= 0:
@@ -136,8 +174,13 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
     plans = {}
     traces = {s: [] for s in slots}
     peak = dict.fromkeys(slots, 0.)
+    final_offset = np.zeros(len(slots), np.float32)
+    speed_error = np.zeros(len(slots), np.float32)
+    stop_error = np.zeros(len(slots), np.float32)
+    indices = {s: i for i, s in enumerate(slots)}
+    response = np.zeros((len(slots), 81, 4), np.float32)
     for i, s in enumerate(slots):
-        pool.snapshot_copy(source, s, out=out/str(s), duration=8.1)
+        pool.snapshot_copy(source, s, out=out/str(s) if out else None, duration=8.1)
         controls = np.stack((angle[i]/v3.P.WHEEL_PER_APPLIED, u[i, :, 1]), -1)
         plans[s] = DistancePlan(start["pose"], path[i], controls, initial["distance"])
     active = list(slots)
@@ -145,19 +188,30 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
         active = pool.step_until_policy(slots=active)
         if not active:
             break
-        if step and step % 5 == 0:
+        if out and step and step % 5 == 0:
             for s in active:
                 traces[s].append(pool.scene(s))
         if step < 80:
             follow(pool, driver, active, plans, step)
         else:
             driver.pack(pool)
+        if not out:
+            current = views(driver.rows[:len(active)])
+            index = [indices[s] for s in active]
+            line = current["corridor"][:, 30]
+            final_offset[index] = line[:, 0]*line[:, 3]-line[:, 1]*line[:, 2]
+            response[index, step] = current["ego_hist"][:, -1, 3:7]
+            v = current["ego_hist"][:, -1, 3]
+            speed_error[index] += np.abs(v-line[:, 15])/81
+            stop_error[index] = np.maximum(stop_error[index], np.where(
+                (current["corridor_meta"][:, 4] < 3) & (v < .5),
+                np.maximum(0., u[index, min(step, 79), 1]), 0.))
         for i, s in enumerate(active):
             peak[s] = max(peak[s], pool.details[i].measured_edge)
     states = [pool.state(s) for s in slots]
     distance = np.array([state["distance"]-initial["distance"] for state in states])
     measured = np.array([peak[s] for s in slots])
-    completed = np.array([len(traces[s]) == 16 and state["t"]-initial["t"] >= 7.999
+    completed = np.array([(s in active if not out else len(traces[s]) == 16) and state["t"]-initial["t"] >= 7.999
                           for s, state in zip(slots, states)])
     events = {key: np.array([state[key]-initial[key] for state in states])
               for key in ("collisions", "red", "emergencies")}
@@ -166,8 +220,14 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
         ok &= counts == 0
     winner = int(np.argmax(np.where(ok, distance, -np.inf))) if ok.any() else -1
     result = dict(distance=distance, measured=measured, edge=edge, passed=ok, controls=u,
-                  completed=completed, winner=winner, intent=np.repeat(INTENTS, len(slots)//len(INTENTS)),
+                  final_offset=final_offset, speed_error=speed_error, stop_error=stop_error,
+                  completed=completed, winner=winner, intent=np.asarray(INTENTS),
                   frames=traces[slots[winner]] if winner >= 0 else [], **events)
+    if not out:
+        v, a, yaw_rate, steer = response.transpose(2, 0, 1)
+        result["ride"] = np.stack(((a[:, 1:]**2).mean(1), abs(v*yaw_rate).max(1),
+                                   ((np.diff(a)/v3.CFG.dt)**2).mean(1),
+                                   abs(np.diff(steer)/v3.CFG.dt).max(1)), axis=1)
     return result
 
 
