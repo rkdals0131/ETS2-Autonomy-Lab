@@ -84,6 +84,9 @@ def labels(city, feat):
     clean = (city["collisions"] == 0) & (city["red"] == 0)
     eligible = torch.where(passed.any(1, keepdim=True), passed, clean)
     distance = city["distance"].float()
+    if "entered" in city:
+        # Only verified progress into the required adjacent lane counts on exit examples.
+        distance = distance * city["entered"]
     goal = distance.masked_fill(~eligible, 0).amax(1, keepdim=True)
     progress = torch.where(goal > 1e-3, (distance/goal.clamp_min(1e-3)).clamp(0, 1), 0.)
     signal = (city["red"] == 0) & (feat[..., 6] == 0) & (feat[..., 7] == 0)
@@ -171,7 +174,11 @@ def load(files, role=None, *, short=False):
                         raise ValueError("Expected verified empty-road demonstrations")
                 else:
                     check_split(role, str(f["strip"]))
-            rows.append({k: torch.from_numpy(np.asarray(f[k])) for k in fields})
+            sample = {k: torch.from_numpy(np.asarray(f[k])) for k in fields}
+            if role and short:
+                sample["entered"] = (torch.from_numpy(f["entered"]) if str(f["bucket"]) == "exit"
+                                     else torch.ones_like(sample["passed"]))
+            rows.append(sample)
     if not rows:
         raise ValueError("학습 가능한 장면이 없습니다.")
     return {k: (torch.stack if role else torch.cat)([r[k] for r in rows]) for k in rows[0]}

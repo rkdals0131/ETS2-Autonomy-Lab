@@ -28,7 +28,7 @@ def traffic_features(o, paths, controls):
     return v3.physics(o, paths, controls, ids, world)
 
 
-def route_seeds(obs):
+def route_seeds(obs, exit_side=0):
     """Offline pursuit over the packed metre grid, including curve caps and stop lines."""
     c = obs["corridor"].astype(np.float64)
     s = c[:, 4]
@@ -42,6 +42,12 @@ def route_seeds(obs):
     for slot, column in ((11, 8), (13, 9)):
         if c[30, column]:
             targets[slot] = c[:, column]*ramp*ramp*(3-2*ramp)
+    if exit_side:
+        # Spread the adjacent-lane approach over distinct transition durations.
+        adjacent = c[:, 8 if exit_side < 0 else 9]
+        for slot, seconds in enumerate((2.5, 3., 3.5, 4., 4.5, 5.), 6):
+            t = np.clip(s/max(16., seconds*v), 0., 1.)
+            targets[slot] = adjacent*t*t*(3-2*t)
     end, line = obs["corridor_meta"][:2]
     stop = min(line + v3.scorer.EGO_FRONT_M, end) - cfg.stop_margin_m
     nominal = v3.P.tracker_seed(*args, targets, np.full(v3.K, stop), c[:, 15])
@@ -62,12 +68,12 @@ def route_seeds(obs):
 
 
 @torch.inference_mode()
-def search(obs, count, seed, population=128, iterations=3):
+def search(obs, count, seed, population=128, iterations=3, exit_side=0):
     """Keep viable seeds. Optimize local 16-knot residuals only for unsafe paths."""
     if count != v3.K:
         raise ValueError("Expected one slot per teacher intent")
     o = {k: torch.as_tensor(v, device="cuda")[None] for k, v in obs.items()}
-    base = torch.as_tensor(route_seeds(obs), device="cuda")
+    base = torch.as_tensor(route_seeds(obs, exit_side), device="cuda")
     rng = torch.Generator(device="cuda").manual_seed(seed)
 
     def evaluate(u):
@@ -179,6 +185,14 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
     stop_error = np.zeros(len(slots), np.float32)
     indices = {s: i for i, s in enumerate(slots)}
     response = np.zeros((len(slots), 81, 4), np.float32)
+    need = (start.get("exit_need") or {}).get("delta", 0) if not out else 0
+    if need:
+        # Follow the original adjacent centre even after the reference switches lanes.
+        origin = views(driver.rows[0])["corridor"].copy()
+        yaw = initial["yaw"]
+        rotation = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    indicated = np.zeros(len(slots), bool)
+    entered = np.zeros(len(slots), bool)
     for i, s in enumerate(slots):
         pool.snapshot_copy(source, s, out=out/str(s) if out else None, duration=8.1)
         controls = np.stack((angle[i]/v3.P.WHEEL_PER_APPLIED, u[i, :, 1]), -1)
@@ -200,6 +214,17 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
             index = [indices[s] for s in active]
             line = current["corridor"][:, 30]
             final_offset[index] = line[:, 0]*line[:, 3]-line[:, 1]*line[:, 2]
+            if need:
+                indicated[index] |= driver.state[:len(active), 2] == np.sign(need)
+                if step % 2 == 0:
+                    states = [pool.state(s) for s in active]
+                    xy = np.array([[r["x"]-initial["x"], r["y"]-initial["y"]] for r in states]) @ rotation
+                    at = origin[((xy[:, None]-origin[None, :, :2])**2).sum(-1).argmin(1)]
+                    dx, dy = (xy-at[:, :2]).T
+                    off = dy*at[:, 2]-dx*at[:, 3]
+                    target = at[:, 8 if need < 0 else 9]
+                    entered[index] |= (indicated[index] & (at[:, 4] < start["exit_need"]["distance_m"])
+                                       & (target*np.sign(need) < 0) & (abs(off-target) < at[:, 5]/4))
             response[index, step] = current["ego_hist"][:, -1, 3:7]
             v = current["ego_hist"][:, -1, 3]
             speed_error[index] += np.abs(v-line[:, 15])/81
@@ -224,6 +249,7 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
                   completed=completed, winner=winner, intent=np.asarray(INTENTS),
                   frames=traces[slots[winner]] if winner >= 0 else [], **events)
     if not out:
+        result.update(indicated=indicated, entered=entered)
         v, a, yaw_rate, steer = response.transpose(2, 0, 1)
         result["ride"] = np.stack(((a[:, 1:]**2).mean(1), abs(v*yaw_rate).max(1),
                                    ((np.diff(a)/v3.CFG.dt)**2).mean(1),

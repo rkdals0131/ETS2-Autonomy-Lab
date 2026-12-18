@@ -115,6 +115,85 @@ def branch(pool, driver, candidates):
     return result
 
 
+def exit_starts(pool, driver, names, folder):
+    """Probe extracted multi-lane roads. The simulator determines the actual rank gap."""
+    from map_sanity import load
+    starts = {}
+    for name in names:
+        strip = strip_data(name)
+        for lane in load(Path(strip["graph"]))["lanes"]:
+            if (lane["kind"] != "road" or not lane["route_item"] or lane["lanes_in_group"] < 2
+                    or lane.get("player_blocked")):
+                continue
+            xy = np.asarray(lane["points"])[:, :2]
+            stations = np.r_[0., np.hypot(*np.diff(xy, axis=0).T).cumsum()]
+            for distance in np.arange(min(40., stations[-1]/2), stations[-1], 100.):
+                k = np.searchsorted(stations, distance, side="right")
+                direction = (xy[k]-xy[k-1])/(stations[k]-stations[k-1])
+                center = xy[k-1]+(distance-stations[k-1])*direction
+                yaw = math.degrees(math.atan2(*direction[::-1]))
+                opts = options(strip, [*center, yaw], 35, 70, 0., 1, 9)
+                obs = source(pool, driver, opts, folder/"scan")
+                if obs is None:
+                    continue
+                delta, left = obs["corridor_meta"][5:]
+                if (1 <= abs(delta) <= 3 and 45 <= left <= 270
+                        and obs["corridor"][30, 8 if delta < 0 else 9] != 0):
+                    starts.setdefault(int(delta), []).append((strip, center, direction, yaw))
+    return starts
+
+
+def collect_exits(args):
+    """Balance observed rank gaps and retain measured alternatives for ranking."""
+    from .v3_driver import lane_lever
+    torch.set_num_threads(1)
+    names = TRAIN if args.role == "train" else VAL
+    rng = np.random.default_rng(args.seed)
+    driver = V3Driver(args.model, batch_size=v3.K)
+    args.out.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.out) as folder, CityVec(v3.K+1, threads=6) as pool:
+        starts = exit_starts(pool, driver, names, Path(folder))
+        print("starts", {k: len(v) for k, v in starts.items()}, flush=True)
+        counts = dict.fromkeys(starts, 0)
+        attempts = dict.fromkeys(starts, 0)
+        for _ in range(10*args.exits):
+            if not starts or sum(counts.values()) >= args.exits:
+                break
+            delta = min(starts, key=lambda k: counts[k]+attempts[k]/8)
+            group = starts[delta]
+            attempts[delta] += 1
+            strip, center, direction, yaw = group[rng.integers(len(group))]
+            pose = [*(center+direction*rng.uniform(-20., 20.)), yaw]
+            seed = int(rng.integers(1, 2**30))
+            speed = int(rng.integers(20, 56))
+            opts = options(strip, pose, speed, int(rng.choice([50, 60, 70, 90])), 0., seed, 9)
+            checked("train", dict(args=opts, strip=strip["name"], name=strip["name"]))
+            obs = source(pool, driver, opts, Path(folder)/str(seed))
+            if obs is None:
+                continue
+            gap, left = obs["corridor_meta"][5:]
+            if gap != delta or not 4*speed/3.6 < left <= 250:
+                continue
+            side = int(np.sign(delta))
+            candidates = teacher.search(obs, v3.K, seed, exit_side=side)
+            corridor = torch.from_numpy(obs["corridor"]).expand(v3.K, -1, -1)
+            lever = lane_lever(torch.from_numpy(candidates[0]), corridor, torch.zeros(v3.K)).numpy()
+            eligible = (lever == side) & (candidates[3] <= .05) & (candidates[4] == 0)
+            if not eligible.any():
+                continue
+            row = branch(pool, driver, candidates)
+            expert = eligible & row["entered"] & row["passed"]
+            if not expert.any():
+                continue
+            row.update(obs, expert=expert, bucket="exit", seed=seed, strip=strip["name"],
+                       args=json.dumps(opts), offset=0.)
+            path = args.out/f"{args.role}-{args.seed}-{sum(counts.values())}.npz"
+            with path.open("xb") as f:
+                np.savez_compressed(f, **row)
+            counts[delta] += 1
+        print("collected", counts, "attempts", attempts)
+
+
 def collect(args):
     torch.set_num_threads(1)
     names = TRAIN if args.role == "train" else VAL
@@ -205,8 +284,16 @@ def approaches(args):
 
 def audit(folder, role):
     rows = {}
+    required = {}
     for path in sorted(folder.glob(role+"-*.npz")):
         with np.load(path) as z:
+            gap, distance = z["corridor_meta"][5:]
+            if gap and 0 <= distance <= 250:
+                item = required.setdefault(int(gap), dict(scenes=0, verified_experts=0, measured=0))
+                item["scenes"] += 1
+                if "entered" in z:
+                    item["measured"] += 1
+                    item["verified_experts"] += int((z["expert"] & z["entered"] & z["indicated"]).sum())
             group = rows.setdefault(str(z["bucket"]), [])
             group.append({k: z[k] for k in ("passed", "expert", "distance", "controls", "measured",
                                              "red", "collisions", "emergencies", "completed")})
@@ -223,6 +310,7 @@ def audit(folder, role):
                            launch=int(launch.any(1).sum()), edge=int((data["measured"] > .05).sum()),
                            incomplete=int((~data["completed"]).sum()),
                            **{k: int((data[k] > 0).sum()) for k in ("red", "collisions", "emergencies")})
+    result["required_exits"] = required
     return result
 
 
@@ -252,6 +340,14 @@ def diagnose(args):
             best = int(oracle[j].argmax()) if oracle[j].any() else -1
             raw = int(y["choice"][j])
             result = dict(scene=path.name, bucket=bucket, oracle=best, raw=raw, any_safe=bool(feasible[j].any()))
+            if bucket == "exit":
+                from .v3_driver import lane_lever
+                corridor = x["corridor"][j].expand(v3.K, -1, -1)
+                lever = lane_lever(y["paths"][j], corridor, corridor.new_zeros(v3.K))
+                directed = lever == x["corridor_meta"][j, 5].sign()
+                valid = directed & feasible[j]
+                result.update(directed=bool(directed.any()), available=bool(valid.any()),
+                              selected=bool(valid[raw]), oracle_exit=bool(best >= 0 and valid[best]))
             for key, k in (("oracle", best), ("raw", raw)):
                 result[key+"_safe"] = bool(k >= 0 and feasible[j, k])
                 result[key+"_accel"] = float(accel[j, k]) if k >= 0 else 0.
@@ -260,7 +356,7 @@ def diagnose(args):
             rows.append(result)
             # First two per group plus the first predicted failure, independent of replay outcomes.
             subset = selected.setdefault(bucket, [])
-            if len(subset) < 2 or (len(subset) == 2 and not result["raw_safe"]):
+            if len(subset) < 2 or (len(subset) == 2 and not result.get("selected", result["raw_safe"])):
                 paths, u = y["paths"][j], y["controls"][j]
                 angle = v4.rollout({k: v[j:j+1] for k, v in x.items()}, u[None])[1][0]
                 feat = y["features"][j]
@@ -274,9 +370,14 @@ def diagnose(args):
                 record = branch(pool, driver, candidates)
                 safe = (record["completed"] & (record["measured"] <= .05) &
                         (record["collisions"] == 0) & (record["red"] == 0) & (record["emergencies"] == 0))
+                if result["bucket"] == "exit":
+                    result["plant_exits"] = int((record["entered"] & safe).sum())
+                    result["raw_entered"] = bool((record["entered"] & safe)[result["raw"]])
                 record["passed"] = safe
                 city = {k: torch.as_tensor(record[k])[None] for k in
                         ("passed", "distance", "measured", "collisions", "red", "emergencies")}
+                if result["bucket"] == "exit":
+                    city["entered"] = torch.from_numpy(record["entered"])[None]
                 feat[:, 10:14] = torch.from_numpy(record["ride"])
                 _, quality = labels(city, feat[None])
                 score = v4.driving_score(torch.tensor(safe)[None, :, None], quality)[0]
@@ -303,8 +404,11 @@ if __name__ == "__main__":
     p.add_argument("--diagnose", type=Path)
     p.add_argument("--audit", action="store_true")
     p.add_argument("--approach", type=int)
+    p.add_argument("--exits", type=int)
     args = p.parse_args()
-    if args.approach:
+    if args.exits and args.role:
+        collect_exits(args)
+    elif args.approach:
         approaches(args)
     elif args.diagnose:
         diagnose(args)
