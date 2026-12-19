@@ -144,3 +144,56 @@ def test_tile_events_follow_selected_slot(tmp_path, monkeypatch):
     finally:
         tab.shutdown()
         tab.close()
+
+
+@pytest.mark.parametrize('compact', [False, True])
+def test_dashboard_direction_and_pedals(compact):
+    """전진 좌회전은 핸들 마커를 왼쪽으로 돌리고, 제동 막대는 가속 막대 왼쪽에 표시한다."""
+    from PySide6.QtGui import QImage, QPainter
+    from apps.sim.viewer.canvas import draw
+    app = QApplication.instance() or QApplication([])
+    width, height = (360, 245) if compact else (960, 540)
+
+    def render(**values):
+        image = QImage(width, height, QImage.Format_RGB32)
+        frame = dict(name='test', t=0, distance=0, v=10, **values)
+        with QPainter(image) as painter:
+            draw(painter, image.rect(), frame, compact=compact)
+        return image
+
+    def changes(a, b):
+        return [x for y in range(height-150, height) for x in range(width//2, width)
+                if a.pixel(x, y) != b.pixel(x, y)]
+
+    neutral = render(applied=0, brake=0, throttle=0)
+    brake = changes(neutral, render(applied=0, brake=1, throttle=0))
+    gas = changes(neutral, render(applied=0, brake=0, throttle=1))
+    assert max(brake) < min(gas)
+    # At ±90° the top stripe must appear on opposite sides of the rim.
+    def stripe(applied):
+        image = render(applied=applied, cmd_steer=0, brake=0, throttle=0)
+        xs = [x for y in range(height-150, height) for x in range(width//2, min(brake))
+              if image.pixelColor(x, y).name() == '#49e2ed']
+        return sum(xs)/len(xs)
+    assert stripe(.2) < stripe(0.) < stripe(-.2)
+
+
+def test_dashboard_legacy_and_cli():
+    """누락된 페달과 무입력을 구분하고 계기판을 끄면 새 명령과 구형 기록의 차이가 사라진다."""
+    from PySide6.QtGui import QImage, QPainter
+    from apps.sim.viewer.canvas import draw
+    app = QApplication.instance() or QApplication([])
+
+    def render(frame, enabled):
+        image = QImage(800, 450, QImage.Format_RGB32)
+        with QPainter(image) as painter:
+            draw(painter, image.rect(), frame, ['계기판'] if enabled else [])
+        return image
+
+    old = dict(name='test', t=0, distance=0, v=10, applied=.1, a=-.5)
+    for enabled in (True, False):
+        assert (render(old, enabled) != render(dict(old, brake=0, throttle=0), enabled)) == enabled
+        packet = (b'city\nV3', 0, 10, .07, -1, 0, 0, [[], [], []], [])
+        cli = decode(encode(*packet))
+        live = decode(encode(*packet, dict(cmd_steer=.3, cmd_accel=1., a=-.5)))
+        assert (render(cli, enabled) != render(live, enabled)) == enabled

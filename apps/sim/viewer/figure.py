@@ -1,4 +1,5 @@
 """Publish live frames or feed the shared Qt renderer losslessly for capture."""
+import json
 import os
 from pathlib import Path
 import secrets
@@ -18,7 +19,11 @@ def ffmpeg_path():
     return str(Path(exe).resolve())
 
 
-def encode(label, t, v, steer, lever, light, distance, lines, boxes):
+def encode(label, t, v, steer, lever, light, distance, lines, boxes, gauges=None):
+    # Keep the binary header and geometry intact. Older readers treat the
+    # optional third label line as part of the policy caption.
+    if gauges:
+        label += b'\n' + json.dumps(gauges, separators=(',', ':')).encode()
     parts = [HEADER.pack(t, v, steer, lever, light, len(label), distance, len(lines), len(boxes)), label]
     # Little-endian QDataStream polygons (point count followed by double pairs).
     for points in lines:

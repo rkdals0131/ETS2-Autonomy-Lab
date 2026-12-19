@@ -35,5 +35,10 @@ class City:
         boxes.extend((0,x,y,a,l,w) for x,y,a,_,l,w,*_ in scene["objects"])
         distance, light = min(((d, state) for d, state, *_ in scene.get("lights", ())
                                if d >= 0 and state is not None), default=(0., -1))
+        controls = answer.get("controls") or {}
+        gauges = dict(a=ego.get("a"))
+        for key in ("steer", "accel"):
+            if controls.get(key):
+                gauges["cmd_"+key] = float(controls[key][0])
         self.figure.show(scene["t"], ego["v"], ego["steer"], ego.get("lever", 0),
-                                light, distance, lines, boxes)
+                                light, distance, lines, boxes, gauges)

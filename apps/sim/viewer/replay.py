@@ -114,7 +114,7 @@ class Recording:
                 distance=distance,
                 emergencies=emergencies,
                 red=sum(r <= t for r in reds),
-                applied=row.get('lat', [None])[0],
+                applied=(row.get('lat') or [None])[0],
                 lever=row.get('lever', 0),
                 history=[local(*r['ego'][:2]) for r in episodes[max(0, i - 75) : i + 1]],
                 lights=[[*local(px, py), state] for px, py, state in row.get('lights', [])],
@@ -125,7 +125,7 @@ class Recording:
             if previous_sample and t > previous_sample[0]:
                 f['jerk'] = (a - previous_sample[1]) / (t - previous_sample[0])
             previous_sample = (t, a)
-            if power:
+            if power and len(power) >= 4:
                 f.update(gear=power[0], brake=power[3], throttle=power[2])
             if i == len(times) - 1:
                 f.update(

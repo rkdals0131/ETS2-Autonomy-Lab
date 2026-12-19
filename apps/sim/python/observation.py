@@ -64,6 +64,9 @@ def frame(pool, driver, actions, i, k=None):
     return dict(
         **state,
         **pool.dashboard(slot),
+        cmd_steer=float(actions.controls[i, 0, 0]),
+        cmd_accel=float(actions.controls[i, 0, 1]),
+        wheel_rad=float(pool.rows[i].steer),
         boxes=[[float(x) if isinstance(x, np.floating) else x for x in b] for b in boxes],
         lines=list(map(points, lines)),
         lights=lights,

@@ -1,6 +1,7 @@
 """Shared Qt drawing for the workbench, CLI viewer and video encoder."""
 
 from math import degrees
+import json
 from pathlib import Path
 from base64 import b64decode
 import sys
@@ -15,10 +16,18 @@ else:
     from frames import BOX, HEADER, SIZE, Stream
 
 
+WHEEL_RAD_PER_UNIT = .707  # TruckPlant.wheel_per_unit for archived city drives
+
+
+class Scene(tuple):
+    """Preserve six-value CLI unpacking and timestamp indexing."""
+
+
 def decode(packet):
     t, speed, steer, lever, light, length, distance, count, vehicles = HEADER.unpack_from(packet)
     pos = HEADER.size + length
     name, policy = packet[HEADER.size : pos].decode().split('\n', 1)
+    policy, _, extra = policy.partition('\n')
     end = len(packet) - vehicles * BOX.size
     if count < 3 or pos > end:
         raise ValueError('Incomplete scene')
@@ -41,7 +50,10 @@ def decode(packet):
         status += '    ◀ 좌측' if lever < 0 else '    우측 ▶'
     if signal:
         status += f'    {signal} {distance:.0f} m'
-    return name, policy, status, t, lines, list(BOX.iter_unpack(packet[end:]))
+    scene = Scene((name, policy, status, t, lines, list(BOX.iter_unpack(packet[end:]))))
+    scene.gauges = json.loads(extra) if extra else {}
+    scene.gauges.update(wheel_rad=steer, applied=steer / WHEEL_RAD_PER_UNIT, lever=lever)
+    return scene
 
 
 def pen(color, width, style=Qt.SolidLine):
@@ -106,6 +118,118 @@ def prepare(f):
     return f
 
 
+def dashboard(p, f, width, height, compact):
+    """Screen coordinates. Positive applied steering increases truck yaw (left)."""
+    mini = compact or width < 560 or height < 370
+    w, h = (166, 92) if mini else (324, 136)
+    bottom = 8 if mini or not f.get('paths') or width <= 700 else 38
+    scale = min(1., width * (.55 if mini else .52) / w, (height - bottom - 82) / (2*h))
+    if scale <= 0:
+        return
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.translate(width - w*scale - 10, height - bottom - h*scale)
+    p.scale(scale, scale)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(16, 34, 49, 232))
+    p.drawRoundedRect(QRectF(0, 0, w, h), 12, 12)
+    white, muted, track = '#f1f7fb', '#a8bfcd', '#405668'
+    cyan, amber = '#49e2ed', '#ffc459'
+
+    def label(x, y, span, text, color=white, size=12):
+        font = p.font()
+        font.setPixelSize(size)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(color))
+        p.drawText(QRectF(x, y, span, 18), Qt.AlignCenter, text)
+
+    applied = f.get('applied')
+    wheel = f.get('wheel_rad')
+    if wheel is None and applied is not None:
+        wheel = applied * WHEEL_RAD_PER_UNIT
+    cmd = f.get('cmd_steer')
+    p.save()
+    p.translate(43 if mini else 63, 45 if mini else 61)
+    if mini:
+        p.scale(.66, .66)
+    p.setBrush(Qt.NoBrush)
+    ring = QRectF(-46, -46, 92, 92)
+    p.setPen(QPen(QColor(track), 4))
+    p.drawArc(ring, -45*16, 270*16)
+    if applied is not None:
+        # The outer arc stays unambiguous over more than one rim revolution.
+        p.setPen(QPen(QColor(cyan), 4))
+        p.drawArc(ring, 90*16, round(135*16*applied))
+        p.save()
+        p.rotate(-450*applied)
+        p.setPen(QPen(QColor(white), 6))
+        p.drawEllipse(QPointF(), 36, 36)
+        for x, y in ((-35, -6), (35, -6), (0, 35)):
+            p.drawLine(0, 0, x, y)
+        p.fillRect(-4, -41, 8, 11, QColor(cyan))
+        p.setBrush(QColor(track))
+        p.setPen(QPen(QColor(white), 3))
+        p.drawEllipse(QPointF(), 11, 11)
+        p.restore()
+    else:
+        label(-20, -9, 40, '—')
+    if cmd is not None:
+        p.save()
+        p.rotate(-135*cmd)
+        p.fillRect(-2, -54, 4, 13, QColor(amber))
+        p.restore()
+    lever = f.get('lever') or 0
+    for sign in (-1, 1):
+        p.save()
+        p.scale(sign, 1)
+        p.setBrush(QColor('#74f495' if sign*lever > 0 else track))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x,y in
+                                 [(39,-46),(49,-46),(49,-51),(59,-43),(49,-35),(49,-40),(39,-40)]]))
+        p.restore()
+    p.restore()
+    if not mini:
+        value = '—' if applied is None else f'{applied:+.3f}'
+        angle = '—' if wheel is None else f'{degrees(wheel):+.1f}°'
+        label(0, 109, 126, value+'   '+angle)
+    for j, (key, title, color) in enumerate((('brake','제동','#ff7866'), ('throttle','가속','#54db97'))):
+        x = (88+23*j) if mini else (131+38*j)
+        bh, bw = (48, 14) if mini else (76, 22)
+        y = 11 if mini else 27
+        v = f.get(key)
+        p.fillRect(x, y, bw, bh, QColor(track))
+        if v is not None:
+            fill = round(bh*min(1., max(0., v)))
+            p.fillRect(x, y+bh-fill, bw, fill, QColor(color))
+        else:
+            label(x-3, y+bh/2-9, bw+6, '—', muted)
+        if mini:
+            p.fillRect(x, y+bh+1, bw, 2, QColor(color))
+        else:
+            label(x-8, 5, 38, title, color)
+            label(x-8, 108, 38, '—' if v is None else f'{v:.0%}')
+    gear = f.get('gear')
+    x = 133 if mini else 214
+    p.fillRect(x, 10, 26, 23, QColor(track))
+    label(x, 12, 26, '—' if gear is None else f'{gear:g}')
+    if not mini:
+        label(244, 12, 72, '가속 m/s²', muted)
+    for j, (key, title, color) in enumerate((('cmd_accel','요청',amber), ('a','실제',cyan))):
+        v = f.get(key)
+        y = (67+11*j) if mini else (64+40*j)
+        if not mini:
+            label(210, y-22, 35, title, color)
+            label(254, y-22, 56, '—' if v is None else f'{v:+.2f}')
+        x, r = (123, 35) if mini else (262, 48)
+        p.fillRect(x-r, y, 2*r, 6, QColor(track))
+        if v is not None:
+            dx = round(r*max(-1., min(1., v/4)))
+            p.fillRect(x+min(dx, 0), y, abs(dx), 6, QColor(color))
+            p.fillRect(x, y-2, 1, 10, QColor(white))
+    p.restore()
+
+
 def draw(p, rect, frame, layers=LAYERS, compact=False, highlight=-1):
     p.fillRect(0, 0, rect.width(), rect.height(), QColor('#eff3f7'))
     if not frame:
@@ -113,6 +237,7 @@ def draw(p, rect, frame, layers=LAYERS, compact=False, highlight=-1):
     if isinstance(frame, tuple):
         name, policy, status, t, lines, boxes = frame
         f = dict(
+            **getattr(frame, "gauges", {}),
             name=name,
             policy=policy,
             t=t,
@@ -217,7 +342,10 @@ def draw(p, rect, frame, layers=LAYERS, compact=False, highlight=-1):
     font.setPixelSize(12 if compact else 14)
     font.setBold(True)
     p.setFont(font)
+    if '계기판' in layers:
+        dashboard(p, f, width, height, compact)
     if old:
+        p.setPen(BODY)
         p.drawText(14, 24, f['name'] + '   ' + f['status'])
         p.drawText(14, 52, f['policy'] + '     목표 경로  /  실제 주행  /  계획 궤적')
         return
@@ -262,14 +390,7 @@ def draw(p, rect, frame, layers=LAYERS, compact=False, highlight=-1):
         def value(key):
             return f"{f[key]:.2f}" if f.get(key) is not None else '—'
 
-        pedals = (
-            f"    기어 {f['gear']:g}    제동 {value('brake')}    가속 페달 {value('throttle')}"
-            if 'gear' in f
-            else ''
-        )
-        p.drawText(
-            10, 56, f"가속 {value('a')} m/s²    저크 {value('jerk')} m/s³    조향 {value('applied')}" + pedals
-        )
+        p.drawText(10, 56, f"저크 {value('jerk')} m/s³")
         p.setPen(QColor('#b62343') if warning else BODY)
         p.drawText(
             10,
