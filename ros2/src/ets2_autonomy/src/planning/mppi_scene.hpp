@@ -427,7 +427,10 @@ inline std::vector<Lane> lane_file_pieces(const LanePath& lane,const std::vector
         const double mid=.5*(at[i]+at[i+1]);
         const bool j=inside(mid),connected=on_route && lane.start_s+mid<route_end_s;
         const auto p=lane.at(at[i]);
-        if(i==0) start(j,connected);
+        if(i==0) {
+            start(j,connected);
+            if(!j) piece.pts=lane.rear_points;
+        }
         else if(j!=piece.junction || connected!=piece.on_route) {
             out.push_back(std::move(piece));
             start(j,connected);

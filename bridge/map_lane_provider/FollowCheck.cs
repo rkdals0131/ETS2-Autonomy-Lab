@@ -32,6 +32,19 @@ static class FollowCheck
         }
         Synthetic(Check);
         using var world = new World(game);
+        // Erfurt. A path reset in the middle of this road left the rear
+        // corner of the trailer 13 m behind the first point of the file.
+        var erfurt = new Pose(934.0, -396.01, 35.22, -2.687, "Erfurt");
+        world.Require([erfurt.Position], 1000);
+        var resetLane = RollingLane.Start(world, erfurt.Position, erfurt.Forward, 1);
+        resetLane.Fill(40);
+        JsonElement resetFile = default;
+        resetLane.Write("lane", 1, publish: (file, data) => {if (file == "lane") resetFile = JsonSerializer.SerializeToElement(data);});
+        var firstPoint = resetFile.GetProperty("points")[0];
+        Check(resetFile.TryGetProperty("rear_points", out var rear) && rear.GetArrayLength() > 0 &&
+              (rear[0][0].GetDouble()-erfurt.X)*Math.Cos(erfurt.Yaw)+(rear[0][1].GetDouble()-erfurt.Y)*Math.Sin(erfurt.Yaw) < -13 &&
+              Math.Abs(firstPoint[0].GetDouble()-erfurt.X) < .2 && Math.Abs(firstPoint[1].GetDouble()-erfurt.Y) < .2,
+              "Erfurt: road under the trailer survives a path reset without moving the path origin");
         // The surface selftest's development plaza. Follow each truck approach
         // and check the selected arm or the request to change entry lanes.
         const ulong plaza = 0x04df141890370001UL;

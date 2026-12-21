@@ -33,4 +33,6 @@ $map = 'bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll'
 
 경로는 `world` 좌표계다. `path_id`가 바뀌면 이전 진행 거리를 새 경로의 거리로 사용할 수 없다. `revision`은 파일 갱신, `start_s`는 경로상의 첫 점 위치다. `events`의 거리는 같은 누적 거리 기준이다. `lane_rank`·`lane_count`와 옆 차로의 유무를 구분한다. `end_reason`은 경로 끝, 접속 실패와 임시 제한을 구별하는 근거다.
 
+도로 중간에서 경로를 새로 시작하면 `rear_points`에 같은 도로의 같은 차로 중심선을 시작점 뒤 최대 30 m까지 담는다. `points`와 같은 좌표의 [x, y] 배열이며 주행 방향 순서다. 경로 시작점은 `points`에만 들어간다. 이 자료는 트레일러 아래의 경계를 관측할 때만 사용한다. 조향 기준선, 누적 거리와 이벤트 거리는 바뀌지 않는다. 프리팹이나 다른 도로로 거슬러 올라가지 않으며, 앞부분이 잘린 파일이나 이전 버전에서 이 배열은 비어 있거나 없을 수 있다.
+
 가까운 선분만 찾으면 고가도로와 아래쪽 도로에서 진행 위치가 튈 수 있다. 이전 진행과 방향, 경로의 연결 순서를 함께 본다. 신호는 [prefab UID와 semaphore 번호](../../docs/game/34_game_traffic_state.md)로 실제 상태에 연결한다. 교차로 충돌 정보는 `JunctionEvents.cs`, 제한속도는 `SpeedLimits.cs`, 야드는 `YardExport.cs`가 담당한다. 지도 변경을 검토할 때는 녹화 지도를 고정한 재생과 현재 제공기로 재계산한 재생을 구분한다.

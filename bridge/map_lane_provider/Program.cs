@@ -2768,6 +2768,9 @@ sealed class RollingLane
     public readonly List<(double S, char Kind, ulong Uid, ulong Exit, bool? OnRoute)> Pieces = new();
     public readonly LaneWalker Walker;
     public readonly StartPoint Origin;
+    // Policy geometry behind a fresh path, independent of its distance
+    // origin, speed rules and events. Never guess a predecessor at a fork.
+    readonly double[][] rearPoints;
     public readonly float Width;
     public readonly int PathId;
     public string EndReason = "distance_limit";
@@ -2775,10 +2778,32 @@ sealed class RollingLane
     public double StartS => Points[0].S;
     public double EndS => Points.Count == 0 ? 0 : Points[^1].S;
     public bool Extendable => EndReason == "distance_limit";
-    RollingLane(LaneWalker walker, StartPoint origin, int pathId, SpeedRules? rules) {Walker = walker;walker.PathId = pathId;Origin = origin;Width = origin.Width;PathId = pathId;speedRules = rules;}
+    RollingLane(LaneWalker walker, StartPoint origin, int pathId, SpeedRules? rules, double[][] behind)
+    {
+        Walker = walker;walker.PathId = pathId;Origin = origin;Width = origin.Width;
+        PathId = pathId;speedRules = rules;rearPoints = behind;
+    }
+    static double[][] Behind(World world, StartPoint origin)
+    {
+        if (origin.Road is not {Length: > 0} road) return [];
+        // Same road and lane centre as EmitRoad, up to the rear of the
+        // policy's 30 m observation grid. Stop at the beginning of the item.
+        var fraction = Math.Min(30.0 / road.Length, origin.Increasing ? origin.T : 1.0 - origin.T);
+        if (fraction <= 0) return [];
+        var center = world.Geometry(road).Centers[origin.Lane];
+        int count = (int)Math.Ceiling(fraction * road.Length / 1.5);
+        var points = new double[count][];
+        for (int i = 0; i < count; ++i)
+        {
+            double offset = fraction * (count - i) / count;
+            var p = Lane.Point(road, (float)(origin.T + (origin.Increasing ? -offset : offset)), center);
+            points[i] = [p.X, -p.Z];
+        }
+        return points;
+    }
     public RollingLane Fork(World view)
     {
-        var copy = new RollingLane(new LaneWalker(view, Walker), Origin, PathId, speedRules)
+        var copy = new RollingLane(new LaneWalker(view, Walker), Origin, PathId, speedRules, rearPoints)
         {
             SpeedStartKmh = SpeedStartKmh, SpeedHistoryNote = SpeedHistoryNote, speed = speed.Clone(), speedKmh = speedKmh,
             RoadStart = RoadStart, road = road, EndReason = EndReason, EndSite = EndSite
@@ -2809,7 +2834,8 @@ sealed class RollingLane
         if (choice.Distance > choice.Width / 2 + choice.Allowance) throw new NoLaneException("off_lane", $"Current vehicle is outside the nearest mapped lane (distance {choice.Distance:F3}m)", choice.Distance);
         SpeedRules? rules = null;
         try {rules = world.SpeedRules;} catch (Exception ex) {MapLog.Error.WriteLine($"speed rules: {ex.Message}");}
-        var lane = new RollingLane(new LaneWalker(world, choice, position, forward) {PreferredBooth = preferredBooth}, choice, pathId, rules);
+        var lane = new RollingLane(new LaneWalker(world, choice, position, forward) {PreferredBooth = preferredBooth},
+                                   choice, pathId, rules, Behind(world, choice));
         // The speed state at the start from the lane behind it (the posted limit, urban, traffic areas).
         if (rules is not null)
         {
@@ -3060,6 +3086,7 @@ sealed class RollingLane
             .Concat(SpeedEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json())))
             .Concat(RoadEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
         var data = new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
+            rear_points = StartS == 0 ? rearPoints : Array.Empty<double[]>(),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,
             speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null, road_class = RoadStart?.Class, urban = RoadStart?.Urban};
         if (publish is not null)

@@ -20,6 +20,9 @@ struct LanePath {
     // d: distance to the polyline; offset: the same distance signed, left of the path positive.
     struct Projection {double s,d;size_t segment;double offset;};
     std::vector<Point> points;
+    // Same-road samples under a trailer at a path reset. These do not
+    // participate in path progress, extension, tracking or event distances.
+    std::vector<std::array<double,2>> rear_points;
     std::vector<double> headings; // per segment, unwrapped
     double width=0,progress=0;
     bool tracked=false;
@@ -90,6 +93,14 @@ private:
         start_s=data.value("start_s",0.0);path_id=data.value("path_id",0LL);revision=data.value("revision",0LL);
         end_reason=end_reason_of(data);lanes_of(data);
         load(coordinates(data));
+        if(const auto it=data.find("rear_points");it!=data.end()) {
+            if(!it->is_array()) throw std::runtime_error("Invalid rear lane points");
+            for(const auto& p:*it) {
+                const auto x=p.at(0).get<double>(),y=p.at(1).get<double>();
+                if(!std::isfinite(x) || !std::isfinite(y)) throw std::runtime_error("Nonfinite rear lane point");
+                rear_points.push_back({x,y});
+            }
+        }
     }
 public:
     LanePath(const std::vector<std::array<double,2>>& xy,double lane_width):width(lane_width) {

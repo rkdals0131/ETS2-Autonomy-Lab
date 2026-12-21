@@ -285,6 +285,20 @@ TEST(MppiScene,ExitBeyondNeighbour) {
     EXPECT_EQ(data["exit_need"]["delta"],-3);
 }
 
+/// @brief 경로 시작점 뒤로도 같은 도로의 차로 폭을 관측한다. 주행 기준선과 정지선의 원점은 유지한다. [REQ-ETS-TRAJECTORY]
+TEST(MppiScene,RearLaneAfterPathReset) {
+    nlohmann::json file={{"frame_id","world"},{"lane_width_m",4.5},{"start_s",0.},
+                         {"points",{{0.,0.},{40.,0.}}},{"rear_points",{{-15.,.4},{-6.,.1}}}};
+    const auto lane=LanePath::of_data(file);
+    const auto road=S::lane_file_pieces(lane,{},"l",-1,true);
+    ASSERT_FALSE(road.empty());
+    EXPECT_DOUBLE_EQ(road.front().pts.front()[0],-15.);
+    EXPECT_DOUBLE_EQ(road.front().pts.front()[1],.4);
+    EXPECT_NEAR(lane.project(3.4,0.).s,3.4,1e-6);
+    file.erase("rear_points");
+    EXPECT_DOUBLE_EQ(S::lane_file_pieces(LanePath::of_data(file),{},"l",-1,true).front().pts.front()[0],0.);
+}
+
 /// @brief 교차로 경계에서 차로 선분 분할
 TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
     Fixture f;
