@@ -59,6 +59,30 @@ class InteractionTest(unittest.TestCase):
         path[:, 1] = 3.4
         self.assertEqual(lane_lever(path, corridor, -1), 0)
 
+    def test_braking_lane_request(self):
+        """합류 중 감속해도 목표 차로에 계속 진입하면 이미 켠 신호만 유지한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from traj.v3_driver import lane_signals
+        corridor = torch.zeros(6, 81, 16)
+        corridor[..., 0] = torch.arange(81)
+        corridor[..., 2] = 1.
+        corridor[..., 5] = 4.5
+        corridor[..., 8] = 4.5
+        corridor[..., 9] = -4.5
+        traj = torch.zeros(6, 80, 4)
+        traj[..., 0] = torch.arange(80)
+        # 3.14 m is beyond the 2.25 m divider but short of the 3.375 m
+        # threshold to signal a new change. The second row mirrors it.
+        traj[..., 1] = torch.linspace(0., 3.14, 50).take(torch.arange(80).clamp_max(49))
+        traj[1, :, 1] *= -1
+        corridor[3, :, 8] = 0.
+        traj[4, 42:, 1] = 0.
+        previous = torch.tensor([-1., 1., 0., -1., -1., -1.])
+        zero = torch.tensor([False]*5+[True])
+        lever, _ = lane_signals(traj, corridor, previous, torch.zeros_like(previous), zero)
+        self.assertEqual(lever.tolist(), [-1., 1., 0., 0., 0., 0.])
+
     def test_slow_contact(self):
         """앞차가 1 m/s로 움직이면 같은 속도로 따라갈 수 있고 더 빠르게 접근할 때만 겹친다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)

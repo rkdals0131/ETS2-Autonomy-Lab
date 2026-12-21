@@ -41,8 +41,8 @@ def audit_metrics(w, labels, traj, choice):
                 observed_m=float(w.end), goal_m=None if not np.isfinite(w.goal) else float(w.goal))
 
 
-def lane_lever(traj, corridor, previous):
-    """5초 예측에서 옆 차로 중심에 0.5초 이상 연속 진입할 때만 변경 방향을 요청한다."""
+def lane_lever(traj, corridor, previous, *, sustain=False):
+    """새 요청은 옆 차로 중심에 0.5초 이상 진입해야 한다. 점등 뒤에는 같은 차로 진입을 확인한다."""
     xy = traj[:, :50, :2]
     if xy.size(1) < 5:
         return torch.zeros_like(previous)
@@ -57,15 +57,22 @@ def lane_lever(traj, corridor, previous):
     hits = side.unfold(1, 5, 1).sum(-1).abs() == 5
     first = hits.int().argmax(1)
     requested = torch.where(hits.any(1), take(side, first), 0.)
+    if sustain:
+        # Braking shortens the predicted move. A previously signalled truck
+        # still entering the same adjacent lane need not reach its centre.
+        # Require the last half second across the divider, not a brief touch.
+        entering = ((target*previous[:, None] < 0) & (offset*previous[:, None] < 0)
+                    & ((offset-target).abs() < width/2) & (offset.abs() > width/2))
+        requested = torch.where((requested == 0) & entering[:, -5:].all(-1), previous, requested)
     now, w = offset[:, 0], width[:, 0]
     adjacent = torch.where(previous < 0, at[:, 0, 8], at[:, 0, 9])
     keep = (previous*now < 0) & (previous*adjacent < 0) & (now.abs() < adjacent.abs()-w/4)
     return torch.where(now.abs() >= w/2, torch.where(keep, previous, 0.), requested)
 
 
-def lane_signals(traj, corridor, previous, intent, zero):
+def lane_signals(traj, corridor, previous, intent, zero, *, sustain=True):
     """Use the same two-frame confirmation in deployment and fixed-candidate branches."""
-    request = lane_lever(traj, corridor, previous).masked_fill(zero, 0.)
+    request = lane_lever(traj, corridor, previous, sustain=sustain).masked_fill(zero, 0.)
     lever = torch.where(request == intent, request, previous).masked_fill(zero | (previous*request < 0), 0.)
     return lever, request
 
@@ -95,7 +102,7 @@ def _output(result, obs, state, commands=True):
     traj = torch.where(zero[:, None, None], stop, result["traj"][..., :4])
     controls = torch.where(zero[:, None, None], brake, result["selected_controls"])
     previous = prev.float()
-    lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero)
+    lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero, sustain="cruise" in obs)
     a, b, c, d = (heads[..., :4] == 0).unbind(-1)
     mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
     ids = result["ids"].masked_fill(~result["active"], -1)
@@ -323,7 +330,7 @@ class V3Driver:
         previous, intent = torch.from_numpy(self.state[rows, 2:4]).float().unbind(1)
         corridor = torch.from_numpy(views(self.rows[rows])["corridor"])
         zero = torch.zeros(len(paths), dtype=torch.bool)
-        lever, request = lane_signals(torch.from_numpy(paths), corridor, previous, intent, zero)
+        lever, request = lane_signals(torch.from_numpy(paths), corridor, previous, intent, zero, sustain=self.cruise)
         return lever.int().numpy(), request.int().numpy()
 
     def request(self, pool, slots=None):
