@@ -135,6 +135,9 @@ struct PlannerState {
     std::vector<std::string> stubbed;
     control::DriveCore drive;
     control::DriveOutput out;
+    std::optional<double> initial_limit;
+    double limit_origin=NAN;
+    long long limit_path=-1;
     int lever=0;                       // the turn signal lever the planner commands
     std::string last_decision;
     std::string ego_stamp,lane_stamp;            // sizes and times of the lane files last parsed
@@ -285,6 +288,8 @@ void CitySim::reset() {
     P.obs.pilot_rule=cfg_.direct_control;
     auto& settings=P.obs.speed_settings;
     settings.driving_style=cfg_.driving_style;settings.target_speed_mps=cfg_.set_speed_kmh/3.6;
+    if(cfg_.speed_offset_percent) settings.speed_offset_percent=*cfg_.speed_offset_percent;
+    if(cfg_.start_limit_kmh) P.initial_limit=*cfg_.start_limit_kmh/3.6;
     settings.max_speed_kmh=settings.no_limit_speed_kmh=cfg_.set_speed_kmh;
     c.yield_settings.c9=cfg_.junction_c9;
     {
@@ -371,6 +376,7 @@ void CitySim::reset() {
             plant_.applied=std::clamp(std::atan(control_wheelbase*P.drive.lane->curvature(p.s,6))/plant_.wheel_per_unit,-1.0,1.0);
             lane_s_=P.drive.lane->progress;
         }
+        if(cfg_.start_applied) plant_.applied=*cfg_.start_applied;
     } else {
         if(!P.drive.lane) throw std::runtime_error("No lane file at the start ("+P.drive.lane_problem+")");
         lane_s_=P.drive.lane->project(x_,y_).s;
@@ -495,16 +501,25 @@ void CitySim::start_pose() {
     }
     if(best.lane<0) throw std::runtime_error("No lane at the start position");
     const auto p=graph_.at(best.lane,best.s,best.entry);
-    x_=p.x;y_=p.y;z_=p.z;yaw_=graph_.heading(best.lane,best.s,best.entry);
-    x_-=cfg_.start_offset_m*std::sin(yaw_);
-    y_+=cfg_.start_offset_m*std::cos(yaw_);
+    z_=p.z;
+    if(cfg_.start_applied) {
+        // SDK placement is base_link. The plant integrates the rear no-slip point.
+        const double rear=front_axle-control_wheelbase;
+        yaw_=heading;x_=x+rear*std::cos(yaw_);y_=y+rear*std::sin(yaw_);
+    } else {
+        yaw_=graph_.heading(best.lane,best.s,best.entry);
+        x_=p.x-cfg_.start_offset_m*std::sin(yaw_);
+        y_=p.y+cfg_.start_offset_m*std::cos(yaw_);
+    }
     v_=cfg_.start_speed_kmh/3.6;a_=0;hitch_=0;
 }
 
 void CitySim::provider_update() {
     const auto t0=std::chrono::steady_clock::now();
-    if(live_) live_->update(x_,y_,z_,yaw_,t_);
-    else lanes_->update(x_,y_,z_,yaw_,t_);
+    const double rear=front_axle-control_wheelbase;
+    const double x=x_-rear*std::cos(yaw_),y=y_-rear*std::sin(yaw_);
+    if(live_) live_->update(x,y,z_,yaw_,t_);
+    else lanes_->update(x,y,z_,yaw_,t_);
     metrics_.provider_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.provider_calls;
     // 주행 모드에서는 DriveCore가 차로를 갱신한다.
@@ -1018,9 +1033,22 @@ void CitySim::plan_tick() {
     double limit=P.drive.start_limit;
     if(P.drive.lane) {
         const double front_s=drive_?P.drive.junction_turns.provider_s(*P.drive.lane,P.drive.lane->progress+ego_front):P.drive.lane->start_s+P.drive.lane->progress+ego_front;
-        for(const auto& e:P.drive.limits) if(e.s<=front_s) limit=e.limit_mps;
+        // A recording may start past the sign, on a strip with only the
+        // default road class. Keep the actual SDK limit until a new sign.
+        if(P.initial_limit && (P.limit_path!=P.drive.lane->path_id || !std::isfinite(P.limit_origin))) {
+            P.limit_path=P.drive.lane->path_id;P.limit_origin=front_s;
+        }
+        for(const auto& e:P.drive.limits) if(e.s<=front_s) {
+            limit=e.limit_mps;
+            if(P.initial_limit && e.s>P.limit_origin) P.initial_limit.reset();
+        }
     }
-    ego.speed_limit=std::isfinite(limit)?limit:NAN;
+    ego.speed_limit=P.initial_limit.value_or(std::isfinite(limit)?limit:NAN);
+    if(!frame_ && P.initial_limit && input.pilot_rule) {
+        const auto& p=input.speed_settings;
+        ego.set_speed=autopilot::target_speed(*P.initial_limit,NAN,
+            {p.speed_offset_percent,p.speed_offset_kmh,p.max_speed_kmh,p.no_limit_speed_kmh}).mps;
+    }
     input.semaphores=signals_.entries(t_,x_,y_,700);
     input.request_scene=cfg_.direct_control && scene_due();
     auto plan=plan_drive(P.core,input,P.drive,P.wanted);
@@ -2392,6 +2420,11 @@ void CitySim::finish() {
     m["execution"]={{"control",cfg_.control_mode()},{"ets2_parity",cfg_.ets2_parity},
                     {"policy_latency_ms",cfg_.policy_latency_ms},{"actuation_delay_ms",cfg_.actuation_delay_ms},
                     {"sample_every_s",cfg_.sample_every_s},{"driver_taps",false},{"rig",m["rig"]}};
+    if(cfg_.start_applied)
+        m["execution"]["start_base"]={{"x",cfg_.start_x},{"y",cfg_.start_y},{"yaw_deg",cfg_.start_heading_deg},
+            {"steering_applied",*cfg_.start_applied},{"speed_kmh",cfg_.start_speed_kmh}};
+    if(cfg_.speed_offset_percent) m["execution"]["speed_offset_percent"]=*cfg_.speed_offset_percent;
+    if(cfg_.start_limit_kmh) m["execution"]["start_limit_kmh"]=*cfg_.start_limit_kmh;
     if(const auto& route=planner_->obs.nav_route) {
         const auto& goal=route->goal;
         m["goal_xy"]=goal;

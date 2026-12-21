@@ -10,6 +10,8 @@ import city_strips as strips
 sys.path.insert(0, str(strips.ROOT / "tools"))
 from catalog.development import development
 
+BAG = strips.ROOT / "bridge/recordings/20261221-221341-faa6a099/bag/bag_0.mcap"
+
 # Entry ranks are left to right. Each value is the booth used for staging the
 # queue, never a planner input. The two German approaches share a manual booth.
 PLAZAS = {
@@ -38,9 +40,8 @@ def prepare(folder, game):
     from mcap_ros2.decoder import DecoderFactory
 
     folder.mkdir(parents=True, exist_ok=False)
-    bag = strips.ROOT / "bridge/recordings/20261221-221341-faa6a099/bag/bag_0.mcap"
     routes = {1: ("corner", 87, 96, "279696e4ae4d0051"), 15: ("germany", 46, 52, PLAZAS["germany"][0])}
-    with bag.open("rb") as stream:
+    with BAG.open("rb") as stream:
         messages = make_reader(stream, decoder_factories=[DecoderFactory()])
         for _, _, _, msg in messages.iter_decoded_messages(topics=["/ets2/map/route"]):
             route = json.loads(msg.data).get("content") or {}
@@ -73,10 +74,12 @@ def prepare(folder, game):
                     "--junctions", str(junctions), "--maps", str(root), "--name", name])
 
 
-def scenario(strip, name, rank, case, start, speed, injection=None):
+def scenario(strip, name, rank, case, start, speed, injection=None, *, applied=None):
     seconds = 120 if name in PLAZAS else 90 if name == "corner" else 45
     seed = 61221
-    args = ["--start", ",".join(map(str, start)), "--map-name", name, "--start-speed", str(speed),
+    pose = ["--start", ",".join(map(str, start))] if applied is None else [
+        "--start-base", ",".join(map(str, (*start, applied)))]
+    args = [*pose, "--map-name", name, "--start-speed", str(speed),
             "--set-speed", "90", "--seconds", str(seconds), "--seed", str(seed), "--no-traffic",
             "--no-samples", "--max-standing-s", "40", "--overtake", "auto", "--ets2-parity",
             "--junction-paths", "--turn-conflicts"]
@@ -93,9 +96,41 @@ def scenario(strip, name, rank, case, start, speed, injection=None):
                 policy="v3", model="apps/learn/runs/v3-stage5/v3/r0_s5/best.pt", mppi_args="--v3-hybrid")
 
 
-def cases(folder, *, delayed_merge=False):
+def recorded_starts():
+    """Read the solo truck at approach, split, departure and rematch. Never feed later poses to the policy."""
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+    from sil_replay import stamp, yaw
+
+    # The last aligned pose before the split separates control on approach
+    # from acquiring a lane after the truck has already crossed the divider.
+    frames = {142964: {}, 143265: {}, 143350: {}, 143405: {}, 143467: {}}
+    poses = {}
+    topics = ["vehicle/state", "drive/state", "vehicle/actuation", "vehicle/powertrain", "ground_truth/ego/pose"]
+    with BAG.open("rb") as stream:
+        reader = make_reader(stream, decoder_factories=[DecoderFactory()])
+        t0 = reader.get_summary().statistics.message_start_time
+        for _, ch, _, msg in reader.iter_decoded_messages(
+                topics=["/ets2/"+k for k in topics], starting_at=t0+1120*10**9, ending_before=t0+1134*10**9):
+            key = ch.topic.removeprefix("/ets2/")
+            if key == "ground_truth/ego/pose":
+                poses[stamp(msg)] = msg.pose
+            elif msg.sdk_frame in frames:
+                frames[msg.sdk_frame][key] = msg
+    for frame, data in frames.items():
+        state = data["vehicle/state"]
+        drive = data["drive/state"]
+        pose = poses[stamp(state)]
+        if state.paused or not drive.active:
+            raise ValueError(f"Missing active driving state for SDK frame {frame}")
+        start = [pose.position.x, pose.position.y, math.degrees(yaw(pose.orientation))]
+        limit = data["vehicle/powertrain"].speed_limit_mps*3.6
+        yield frame, start, state.speed_mps*3.6, drive.steering_applied, data["vehicle/actuation"].engine_gear, limit
+
+
+def cases(folder, *, delayed_merge=False, recorded_approach=False):
     for name, (uid, numbers) in PLAZAS.items():
-        if delayed_merge and name != "germany":
+        if (delayed_merge or recorded_approach) and name != "germany":
             continue
         strip = read(folder/name/(name+".strip.json"))
         graph = read(strip["graph"])
@@ -114,12 +149,20 @@ def cases(folder, *, delayed_merge=False):
             queue = (f"lane={lane['id']};back={back};near={b['x']},{b['y']},45;"
                      "initial=0;speed=32;name=queue")
             merge = f"lane={adjacent['id']};s=6;at=toll_pass;delay=0.5;initial=8;speed=27;name=merge"
-            if delayed_merge:
+            if delayed_merge or recorded_approach:
                 # Dec 21 measured 6.898 s before opening. The second car
                 # follows the first through the same downstream merge.
+                delayed = ["--manual-toll-delay-s", "7", "--inject",
+                           f"lane={adjacent['id']};s=6;at=toll_pass;delay=3.5;initial=8;speed=27;name=second"]
+                if recorded_approach:
+                    for frame, point, speed, applied, gear, limit in recorded_starts():
+                        row = scenario(strip, name, rank, f"sdk-{frame}", point, speed, merge, applied=applied)
+                        row["args"].extend([*delayed, "--rig", "solo-lowered", "--start-gear", str(gear),
+                                            "--start-limit-kmh", str(limit), "--speed-offset-percent", "9"])
+                        yield row
+                    return
                 row = scenario(strip, name, rank, "delayed-merge", start, 55, merge)
-                row["args"].extend(["--manual-toll-delay-s", "7", "--inject",
-                                    f"lane={adjacent['id']};s=6;at=toll_pass;delay=3.5;initial=8;speed=27;name=second"])
+                row["args"].extend(delayed)
                 yield row
                 continue
             for case, injection in (("empty", None), ("queue", queue), ("merge", merge)):
@@ -144,7 +187,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--maps", type=Path, required=True)
     parser.add_argument("--prepare", action="store_true", help="extract strips into a new directory")
-    parser.add_argument("--delayed-merge", action="store_true", help="only German 7 s payment and two merging cars")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--delayed-merge", action="store_true", help="only German 7 s payment and two merging cars")
+    group.add_argument("--recorded-approach", action="store_true", help="start from measured German booth approach poses")
     parser.add_argument("--game", default=strips.DEFAULT_GAME)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -154,6 +199,6 @@ if __name__ == "__main__":
         parser.error("Choose a new plan path")
     if args.prepare:
         prepare(args.maps.resolve(), args.game)
-    plan = list(cases(args.maps, delayed_merge=args.delayed_merge))
+    plan = list(cases(args.maps, delayed_merge=args.delayed_merge, recorded_approach=args.recorded_approach))
     with args.out.open("x", encoding="utf8") as output:
         json.dump({"runs": plan}, output, indent=1)

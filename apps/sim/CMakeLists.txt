@@ -186,9 +186,10 @@ foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress Cit
              CityAiKeepsOffNoVehicleRoads CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch
              CityDirectKeepsTheTargetLane CityDirectDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSignalHold CityDirectSearchStop
-             CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse)
+             CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse CityRecordedStart)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
+set_property(TEST CityRecordedStart APPEND PROPERTY LABELS "실측 시작 자세와 적용 조향 보존 및 다음 표지에서 SDK 제한속도 교체" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityRouteProgress APPEND PROPERTY LABELS "교차하는 GPS 경로에서 남은 거리 연속성과 새 경로 반영" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityRouteExit APPEND PROPERTY LABELS "출구와 연결되지 않는 차로의 경로 표시와 목적지 정지선 판정" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityGraphOffset APPEND PROPERTY LABELS "같은 요금소에 진입하는 두 차로의 이음과 실제 도로 이탈 구분" "통합 시험" REQ-ETS-TRAJECTORY)

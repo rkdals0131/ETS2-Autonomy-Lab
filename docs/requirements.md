@@ -212,6 +212,8 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 [주변 차량](../apps/sim/src/city/city_traffic.cpp)이 `next_offset_m`이 지정된 이음을 통과할 때 차체 앞뒤, 회전 속도 상한과 점유 예측은 지나온 진입 차로와 앞으로 지날 분기에 맞는 연결선을 따른다. 같은 교차로로 들어오는 다른 진입로는 각자의 중심선을 유지한다.
 
+[실측 자세로 시작하는 도시 주행](../apps/sim/src/city/city_options.cpp)은 [실행 파일](../apps/sim/src/city/city_main.cpp)과 DLL 모두 차로에 맞춰 위치와 방향을 바꾸지 않는다. `base_link`에서 태그축 접지에 따른 유효 뒤축으로 변환하고 적용 조향과 시작 기어를 보존한다. SDK 제한속도를 지정하면 첫 정책 관측부터 운전자 보정을 적용하고 다음 제한속도 표지를 지나면 지도 값을 따른다. [재현 계획](../apps/sim/python/reproduction_plan.py)은 시작 프레임의 값만 사용한다. [주행 요약](../apps/sim/python/closed_loop.py)에서 트레일러 연결과 태그축 접지를 각각 구분한다.
+
 [도시 SIL 실행기](../apps/sim/src/city/city_main.cpp)의 `--ets2-parity`는 직접 제어, 정책 주기 0.1초, 추론 지연 48 ms, 명령 전달 지연 18 ms를 선택하고 운전자 가속 입력을 끈다. [실행 설정](../apps/sim/src/city/city_sim.hpp)과 차량 구성을 결과와 함께 남긴다. 도시 SIL에서 [전진 플랜트](../apps/sim/src/longitudinal.hpp)는 제어기의 페달과 보조제동 출력을 사용한다. [가상 정책 시계](../apps/sim/src/city/policy_clock.hpp)는 진행 중인 응답을 완료 시각 이후에만 전달하고 대기 장면은 최신 하나만 유지한다. 10 Hz 장면, 50 Hz 제어, 처리 시간 48 ms가 일정하면 연속 구간에서 응답 나이는 60, 80, 100, 120, 140 ms 순으로 반복한다. 기본 허용 나이 300 ms를 넘긴 응답은 직접 제어에 사용하지 않는다.
 
 [주행 기록 재생](../apps/sim/python/sil_replay.py)에서 [차량 응답](../apps/sim/src/plant_replay.cpp)은 활성 구간을 3초마다 초기화해 비교한다. 2026-12-17의 023144·033429 각각에서 적용 조향 RMSE는 0.03, 요 각속도와 연결된 트레일러의 관절각 RMSE는 각각 0.05 rad/s와 0.05 rad, 속도 RMSE는 0.8 m/s 이하여야 한다. 0~15 km/h 스로틀과 미세 제동(0.001~0.05)의 가속도 MAE는 같은 두 기록의 보정 전보다 작아야 한다. [실측 표](vehicle/31_plant_parameters.md)의 단독 타력·리타더 1~5단·엔진 브레이크와 20.3 t 제동 기준점 4개의 감속도 오차는 각각 0.08 m/s² 이하다.

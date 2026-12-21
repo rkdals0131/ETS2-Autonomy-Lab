@@ -2118,6 +2118,45 @@ void CityRigResponse() {
     CHECK(up.yaw_rate>down.yaw_rate);
 }
 
+// 부스 분기 직전의 실측 횡오차와 차체 방향, 적용 조향을 차로 중심으로
+// 초기화하면 다시 제어를 시작할 때의 오진입을 놓친다.
+void CityRecordedStart() {
+    const auto dir=folder("rig_start");
+    auto files=ego_config(dir,crossing(),json::array({{{"type","speed_limit"},{"s",107.},{"limit_mps",12.}}}));
+    const auto out=dir.string();
+    const char* args[]={"--graph",files.graph_file.c_str(),"--lane-file",files.static_lane_file.c_str(),
+                        "--out",out.c_str(),"--no-traffic","--rig","solo-lowered",
+                        "--start-base","-200,1.25,8.27,0.0914","--start-speed","25.33","--start-gear","8",
+                        "--start-limit-kmh","30","--speed-offset-percent","9"};
+    city::CitySim sim(city::parse_options(int(std::size(args)),args,true));
+    sim.reset();
+    const auto e=sim.ego();
+    const double rear=1.295*kLiftAxleWeight/(1+kLiftAxleWeight);
+    CHECK_NEAR(e.yaw,8.27*std::numbers::pi/180,1e-9);
+    CHECK_NEAR(e.x+rear*std::cos(e.yaw),-200,1e-6);
+    CHECK_NEAR(e.y+rear*std::sin(e.yaw),1.25,1e-6);
+    CHECK_NEAR(sim.lateral_now().applied,.0914,1e-6);
+
+    // 첫 관측에는 녹화된 SDK 제한과 사용자 보정을 쓰고 다음 표지를
+    // 지나면 지도가 알려 준 값으로 교체한다.
+    bool initial=false,changed=false;
+    do {
+        if(const auto* request=sim.requested()) {
+            const auto& ego=request->data.at("ego");
+            const double limit=ego.at("speed_limit").get<double>();
+            if(!initial) {
+                initial=true;
+                CHECK_NEAR(limit*3.6,30,.02);
+                CHECK_NEAR(ego.at("set_speed").get<double>()*3.6,32.7,.02);
+            }
+            if(limit==12.) {changed=true;break;}
+            sim.submit({{"branch","v3-raw"},{"choice",0},{"lever",0},{"traj",{{0,0,0,0,7},{8,56,0,0,7}}},
+                        {"controls",{{"dt",.1},{"steer",{0.,0.}},{"accel",{0.}}}}});
+        }
+    } while(sim.step() && sim.time()<1);
+    CHECK(initial && changed);
+}
+
 // 단독 트랙터가 사용 차로를 유지하면서 실제 진행 방향의 정차 차량 앞에 정지한다.
 void CityDirectStoppedCar() {
 #ifdef ETS2_PYTHON
@@ -2402,7 +2441,7 @@ int main(int argc,char** argv) {
         {"CityGraphOffset",CityGraphOffset},{"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSignalHold",CityDirectSignalHold},{"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
-        {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},
+        {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},{"CityRecordedStart",CityRecordedStart},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityOpenRoadQuality",CityOpenRoadQuality},{"CityTollPassage",CityTollPassage},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},

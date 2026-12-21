@@ -63,16 +63,35 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     cfg.episode_s=std::stod(get("--seconds","900"));
     cfg.seed=std::stoull(get("--seed","1"));
     cfg.set_speed_kmh=std::stod(get("--set-speed","60"));
+    if(opt.count("--speed-offset-percent")) {
+        const double percent=std::stod(opt.at("--speed-offset-percent"));
+        if(!(percent>=0 && percent<=50)) throw std::invalid_argument("--speed-offset-percent must be in [0,50]");
+        cfg.speed_offset_percent=percent;
+    }
     const auto rig=get("--rig","single");
-    if(rig!="solo" && rig!="single" && rig!="single-lowered") throw std::runtime_error("--rig solo|single|single-lowered");
-    cfg.trailer=rig!="solo";cfg.tag_down=rig=="single-lowered";
+    if(rig!="solo" && rig!="solo-lowered" && rig!="single" && rig!="single-lowered")
+        throw std::runtime_error("--rig solo|solo-lowered|single|single-lowered");
+    cfg.trailer=rig.starts_with("single");cfg.tag_down=rig.ends_with("-lowered");
     cfg.start_gear=std::stoi(get("--start-gear","0"));
     cfg.rig_mass_kg=std::stod(get("--mass-kg","0"));
     cfg.actuation_delay_ms=std::stod(get("--actuation-delay-ms","0"));
     cfg.policy_latency_ms=std::stod(get("--policy-latency-ms","0"));
     cfg.start_speed_kmh=std::stod(get("--start-speed","30"));
+    if(opt.count("--start-limit-kmh")) {
+        const double kmh=std::stod(opt.at("--start-limit-kmh"));
+        if(!(kmh>0 && std::isfinite(kmh))) throw std::invalid_argument("--start-limit-kmh needs a positive limit");
+        cfg.start_limit_kmh=kmh;
+    }
     cfg.start_offset_m=std::stod(get("--start-offset-m","0"));
     if(opt.count("--start")) {const auto v=numbers(opt["--start"]);cfg.start_x=v.at(0);cfg.start_y=v.at(1);if(v.size()>2) cfg.start_heading_deg=v[2];}
+    if(opt.count("--start-base")) {
+        const auto v=numbers(opt.at("--start-base"));
+        if(opt.count("--start") || opt.count("--start-offset-m") || get("--lateral","drive")!="drive")
+            throw std::invalid_argument("--start-base needs lateral drive without --start or --start-offset-m");
+        if(v.size()!=4 || !std::all_of(v.begin(),v.end(),[](double n){return std::isfinite(n);}) || std::abs(v[3])>1)
+            throw std::invalid_argument("--start-base expects x,y,yaw_deg,steering_applied with steering in [-1,1]");
+        cfg.start_x=v[0];cfg.start_y=v[1];cfg.start_heading_deg=v[2];cfg.start_applied=v[3];
+    }
     if(opt.count("--goal")) {const auto v=numbers(opt["--goal"]);cfg.goal_x=v.at(0);cfg.goal_y=v.at(1);}
     cfg.goal_back_m=std::stod(get("--goal-back","60"));
     cfg.closed_tolls=opt.count("--closed-tolls");

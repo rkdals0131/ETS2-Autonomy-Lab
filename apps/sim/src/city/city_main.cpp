@@ -2,13 +2,14 @@
 //   sim_city --graph <C1 lane graph> [--junctions <provider --dump-junction JSON>] [--signals <plans>]
 //            --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
+//            [--start-base x,y,yaw_deg,steering_applied] [--start-limit-kmh km/h] [--speed-offset-percent 10]
 //            [--start-speed 30] [--start-offset-m 0] [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
 //            [--closed-tolls [--manual-toll-delay-s 4]]
 //            [--no-samples] [--no-goal] [--ai-speed 50|map] [--ai-style normal|yielding|assertive|mixed]
 //            [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
 //            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
-//            [--rig solo|single|single-lowered] [--mass-kg kg] [--start-gear SDK] [--actuation-delay-ms 0] [--policy-latency-ms 0]
+//            [--rig solo|solo-lowered|single|single-lowered] [--mass-kg kg] [--start-gear SDK] [--actuation-delay-ms 0] [--policy-latency-ms 0]
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
 //             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
@@ -42,7 +43,7 @@
 int main(int argc,char** argv) {
     try {
         const auto cfg=city::parse_options(argc-1,argv+1);
-        const auto rig=cfg.trailer?(cfg.tag_down?"single-lowered":"single"):"solo";
+        const auto rig=cfg.trailer?(cfg.tag_down?"single-lowered":"single"):(cfg.tag_down?"solo-lowered":"solo");
         city::CitySim sim(cfg);
         std::cout<<"제어 "<<cfg.control_mode()<<" / 주기 "<<cfg.sample_every_s<<" s / 정책 지연 "<<cfg.policy_latency_ms
                  <<" ms / 명령 지연 "<<cfg.actuation_delay_ms<<" ms / 차량 "<<rig<<" / 운전자 가속 입력 꺼짐"<<std::endl;

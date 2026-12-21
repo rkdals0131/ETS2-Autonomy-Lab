@@ -739,7 +739,7 @@ def summary(args):
             lines.append(f"| {row['name']} | 기록 없음 | | | | | |")
             continue
         rig = cfg["rig"]
-        vehicle = "solo" if not rig["trailer"] else "single-lowered" if rig["tag_down"] else "single"
+        vehicle = ("single" if rig["trailer"] else "solo") + ("-lowered" if rig["tag_down"] else "")
         lines.append(f"| {row['name']} | {cfg.get('branch', row['policy'])} | {cfg['control']} | {cfg['sample_every_s']} | "
                      f"{cfg['policy_latency_ms']} / {cfg['actuation_delay_ms']} | {vehicle} {rig['mass_kg']} kg | "
                      f"{'켜짐' if cfg['driver_taps'] else '꺼짐'} |")
