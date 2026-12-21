@@ -79,6 +79,9 @@ TEST(MppiDrive,GateOrder) {
     f.answer_age_s=-1;EXPECT_EQ(mppi::gate(f,s),W::Stale);
     f.answer_age_s=NAN;EXPECT_EQ(mppi::gate(f,s),W::Stale);
     f=driving();f.drive=false;EXPECT_EQ(mppi::gate(f,s),W::Off);
+    // A fresh plan must not steer away from the assigned booth.
+    f=driving();f.toll_plaza=true;EXPECT_EQ(mppi::gate(f,s),W::TollPlaza);
+    f.toll_plaza=false;EXPECT_EQ(mppi::gate(f,s),W::Drives);
     f=driving();f.child_alive=false;f.answer=false;EXPECT_EQ(mppi::gate(f,s),W::ChildExit);
     f=driving();f.invalid=true;EXPECT_EQ(mppi::gate(f,s),W::Invalid);
     f=driving();f.answer=false;EXPECT_EQ(mppi::gate(f,s),W::NoAnswer);
