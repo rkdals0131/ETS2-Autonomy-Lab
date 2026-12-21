@@ -1,5 +1,6 @@
 /// 검증 수준: 구성요소 시험
 /// @covers ../../../../bridge/windows/messages.hpp
+/// @covers ../../../../bridge/windows/state_messages.cpp
 // The relay's hand-written XCDRv1 against the generated message types (docs/23): each buffer
 // from the real serializers must deserialize with rclcpp::Serialization into the type its
 // topic names, carry the fixture's values field by field, and be exactly as long as the
@@ -390,6 +391,24 @@ TEST(Messages,CoreJunctionSlotsReachTheMessage) {
     EXPECT_EQ(traffic.slot_entry_pass_s[0],4.25f);EXPECT_TRUE(std::isnan(traffic.slot_entry_wait_s[1]));EXPECT_EQ(traffic.slot_entry_wait_s[0],1.5f);
     EXPECT_EQ(traffic.slot_entry_priority_class,(std::vector<uint8_t>{5,0}));EXPECT_EQ(traffic.slot_entry_priority_value,(std::vector<uint16_t>{2,0}));
     EXPECT_EQ(traffic.slot_entry_priority_base,(std::vector<uint32_t>{0x50002,0x80030000}));EXPECT_EQ(traffic.slot_entry_flags,(std::vector<uint32_t>{1,2}));
+}
+
+/// @brief 50 Hz 주행 명령의 수신·전송·승인 이력을 1 Hz 진단에 누락 없이 담는다.
+TEST(Messages,DriveTraceFitsDiagnostics) {
+    json trace=json::array();
+    for(int i=1;i<=50;++i) {
+        const auto sent=750000000000000ULL+i*20000000ULL;
+        for(const auto stage:{"received","ipc_send","accepted"})
+            trace.push_back(json::array({123456789012345ULL,i,sent,sent+1000000,stage}));
+    }
+    const json commands={{"trace_epoch_seq_sent_ns_at_ns_stage",trace}};
+    bridge::Packet packet{{{"session","session"}},{}};
+    bridge::add_diagnostics(packet,{{"drive_commands",commands}});
+    const auto msg=decode<diagnostic_msgs::msg::DiagnosticArray>(packet,"/diagnostics");
+    ASSERT_EQ(msg.status.size(),1u);
+    ASSERT_EQ(msg.status.front().values.size(),1u);
+    EXPECT_EQ(msg.status.front().values.front().key,"drive_commands");
+    EXPECT_EQ(json::parse(msg.status.front().values.front().value),commands);
 }
 
 /// @brief 운동 상태와 고정 좌표 및 진단 메시지 형식 일치

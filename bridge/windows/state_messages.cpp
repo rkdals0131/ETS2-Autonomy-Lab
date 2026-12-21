@@ -242,10 +242,20 @@ Packet static_messages(const json& rig,const json& patterns,const std::string& s
     });return packet;
 }
 void add_diagnostics(Packet& packet,const json& values) {
-    append_cdr(packet,"/diagnostics",8192,[&](Cdr& c){
+    // The 1 Hz command trace grows with the number of drive callbacks.
+    // Allow for the fixed header/status and, per CDR string, a uint32 length,
+    // terminating NUL and up to three alignment bytes. Encode each value once.
+    size_t capacity=128;
+    std::vector<std::pair<std::string,std::string>> fields;
+    fields.reserve(values.size());
+    for(const auto& item:values.items()) {
+        const auto& [key,value]=fields.emplace_back(item.key(),item.value().dump());
+        capacity+=key.size()+value.size()+2*8;
+    }
+    append_cdr(packet,"/diagnostics",capacity,[&](Cdr& c){
         header(c,values.value("stamp_us",uint64_t{0}),"base_link");c<<uint32_t{1}<<uint8_t{0}
             <<std::string("ets2_relay")<<std::string("Streaming")<<std::string("Windows relay")<<uint32_t(values.size());
-        for(const auto& item:values.items()) c<<item.key()<<item.value().dump();
+        for(const auto& [key,value]:fields) c<<key<<value;
     });
 }
 void GameEventPublisher::append(Packet& packet,const json& state) {
