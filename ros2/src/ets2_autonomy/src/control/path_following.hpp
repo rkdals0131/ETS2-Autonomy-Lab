@@ -40,6 +40,22 @@ struct LanePath {
     int lane_rank=-1,lane_count=-1;
     std::vector<LaneCount> lane_counts;
     std::vector<RouteNeed> route_needs;
+    // The provider has already chosen a truck arm on this path. Reserve
+    // the approach to the fan-out for settling onto its centreline. A
+    // required change upstream takes priority over this optional hold.
+    struct Booth {double entry,arm;};
+    std::vector<Booth> truck_booths;
+    bool approaching_booth(double front_s) const {
+        // 3 s indicating plus 4 s changing at 80 km/h, before the split.
+        constexpr double approach_m=(3.+4.)*80./3.6;
+        for(const auto& b:truck_booths) {
+            if(!(front_s>=b.entry-approach_m && front_s<=b.arm)) continue;
+            return std::none_of(route_needs.begin(),route_needs.end(),[&](const RouteNeed& r) {
+                return r.s>=front_s && r.s<=b.arm;
+            });
+        }
+        return false;
+    }
     // Where this lane ends ahead ("lane_end" events, provider path s as start_s: where its path has
     // joined the lane it merges into) and the side of that lane (-1 left, 1 right, 0 none: it ends
     // without one).
@@ -272,7 +288,7 @@ private:
     void lanes_of(const nlohmann::json& data) {
         const auto integer=[](const nlohmann::json& o,const char* key) {return o.contains(key) && o.at(key).is_number_integer()?o.at(key).get<int>():-1;};
         lane_rank=integer(data,"lane_rank");lane_count=integer(data,"lane_count");
-        lane_counts.clear();route_needs.clear();lane_ends.clear();roads.clear();
+        lane_counts.clear();route_needs.clear();lane_ends.clear();roads.clear();truck_booths.clear();
         const auto road_of=[](const nlohmann::json& o,double s) {
             Road r{s,o.contains("road_class") && o.at("road_class").is_string()?o.at("road_class").get<std::string>():"",-1};
             if(o.contains("urban") && o.at("urban").is_boolean()) r.urban=o.at("urban").get<bool>()?1:0;
@@ -297,6 +313,24 @@ private:
             } else if(type=="lane_end") {
                 const auto merge=e.contains("merge") && e.at("merge").is_string()?e.at("merge").get<std::string>():std::string();
                 lane_ends.push_back({s,merge=="left"?-1:merge=="right"?1:0});
+            } else if(type=="toll_gate" && e.contains("prefab") && e["prefab"].is_string() &&
+                      e.contains("booths") && e["booths"].is_array()) {
+                const int arm=integer(e,"semaphore");
+                if(arm<0) continue;
+                for(const auto& b:e["booths"]) {
+                    if(integer(b,"semaphore")!=arm || !b.contains("taken") || b["taken"]!=true ||
+                       !b.contains("usable") || b["usable"]!=true || !b.contains("trucks") || b["trucks"]!=true) continue;
+                    for(const auto& j:*events) {
+                        if(!j.contains("type") || j["type"]!="junction" || !j.contains("prefab") ||
+                           j["prefab"]!=e["prefab"] || !j.contains("s") || !j["s"].is_number() ||
+                           !j.contains("s_end") || !j["s_end"].is_number()) continue;
+                        if(j["s"]<=s && j["s_end"]>=s) {
+                            truck_booths.push_back({j.at("s").get<double>(),s});
+                            break;
+                        }
+                    }
+                    break;
+                }
             } else if(type=="road") roads.push_back(road_of(e,s));
         }
         std::stable_sort(roads.begin(),roads.end(),[](const Road& a,const Road& b){return a.s<b.s;});

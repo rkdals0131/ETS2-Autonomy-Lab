@@ -1252,6 +1252,15 @@ void CitySim::control() {
         if(q.pending && q.pending!=request) {
             const auto& why=change.withdrawn_waiting;
             ++q.withdrawn[request?"direction_changed":why.empty()?"cancelled":why];
+            // The wait reason describes why the change had not started.
+            // Separately record what replaced the request at the planner.
+            const char* cause=std::abs(P.wanted)==2?"junction":
+                P.wanted==-q.pending?"opposite":
+                barrier_plaza(w,P.c.zone_settings)?"plaza":
+                P.c.planner_lever==0?"policy_keep":
+                !P.c.planner_lever?"tree_or_unavailable":"lever";
+            const char* phase=!cfg_.closed_tolls?"road":metrics_.toll.passed_s<0?"approach":"departure";
+            ++P.events[std::string("withdraw_")+phase+"_"+cause];
         }
         if(request && q.pending!=request) ++q.requests;
         q.pending=change.start?0:request;

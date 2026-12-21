@@ -324,10 +324,11 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     // already moving over (Execute) carries on.
     f.registerSimpleCondition("NotInBarrierPlaza",[&c,ok](BT::TreeNode& n) {
         const auto plaza=barrier_plaza(c.w,c.zone_settings);
-        const bool blocked=plaza && c.fsm.state()!=LaneChangeFsm::Execute;
+        const bool approach=c.w.lane && c.w.lane->approaching_booth(c.w.path_s+c.w.gap_front_m);
+        const bool blocked=(plaza || approach) && c.fsm.state()!=LaneChangeFsm::Execute;
         if(blocked && c.decision.empty())
             c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: "+
-                       (plaza->prefab?"in a barrier's prefab":plaza->gate?"near a gate":"near a barrier");
+                       (!plaza?"approaching a truck booth":plaza->prefab?"in a barrier's prefab":plaza->gate?"near a gate":"near a barrier");
         return ok(!blocked);
     },{BT::InputPort<std::string>("for")});
     // The learned policy: PolicyCommands holds while it commands (the Overtake and Keep

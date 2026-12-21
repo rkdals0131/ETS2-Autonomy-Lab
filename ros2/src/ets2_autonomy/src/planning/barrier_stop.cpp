@@ -40,6 +40,15 @@ BarrierStopDecision barrier_stop(const World& w,const BarrierStopSettings& s,con
         return out;
     }
     if(fresh && barrier.state==open) {
+        // A toll arm can open for the vehicle immediately ahead, then
+        // close again. Keep the existing stop through that vehicle's rear
+        // clearance rather than releasing the ACC for a few seconds.
+        if(!barrier.booths.empty() && previous.stop && same_barrier(previous,barrier,s.match_m) &&
+           front<out.barrier_s && vehicle_on_lane_between(w,std::max(front,out.barrier_s-s.hold_within_m),
+                                                        out.barrier_s+s.line_before_m)) {
+            out.stop=true;out.reason="vehicle passing through toll booth";
+            return out;
+        }
         out.go_held=out.distance_m<=s.hold_within_m;
         out.reason="barrier open";
         return out;

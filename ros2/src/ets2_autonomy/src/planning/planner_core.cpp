@@ -108,7 +108,8 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
         out.newest_lever=lever_watch_.lever;out.branch=lever_watch_.branch;
     }
     out.lever_held=!e.armed?"the standby":e.lcc==Lcc::Yield?"the driver steers":e.lcc==Lcc::Off?"LCC off":
-                   barrier_plaza(w,c.zone_settings)?"a barrier's plaza":nullptr;
+                   barrier_plaza(w,c.zone_settings)?"a barrier's plaza":
+                   w.lane && w.lane->approaching_booth(w.path_s+w.gap_front_m)?"truck booth approach":nullptr;
     c.planner_lever=input.policy_drives && !out.lever_held?out.policy_lever:std::nullopt;
     c.begin();tree.tickOnce();c.end();
     out.tree_command=turn_signal_command(c);

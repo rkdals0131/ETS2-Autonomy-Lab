@@ -424,6 +424,24 @@ TEST(TollActivate,StopsOnThePaidEvent) {
     EXPECT_TRUE(b.run(w,5,100).empty());
 }
 
+/// @brief 트럭 부스에서 앞차가 받은 개방을 내 통과 허가로 쓰지 않는다. [REQ-ETS-TOLL]
+TEST(BarrierStop,WaitForQueueToClearBeforeReleasingTheLine) {
+    auto w=world(bs::closed);
+    auto& b=w.barriers[0];
+    b.booths={{10,"BarrierAutomatic",true}};
+    w.objects={{5,102,0,0,1,4.5,1.9}};
+    const auto before=decide(w,{});
+    b.state=bs::open;
+    const auto waiting=decide(w,before);
+    EXPECT_TRUE(waiting.stop);
+    EXPECT_EQ(waiting.s,before.s);
+    w.objects[0].y=4.5;
+    EXPECT_FALSE(decide(w,waiting).stop);
+    w.objects[0].y=0;
+    w.objects[0].x=111;
+    EXPECT_FALSE(decide(w,waiting).stop);
+}
+
 /// @brief 부스 앞에 다른 차량이 있으면 결제하지 않음
 TEST(TollActivate,NotFromBehindAVehicleAtTheBooth) {
     // Queued 9 m before the line behind a car at the booth (its box 99.75 to 104.25 m).
@@ -676,6 +694,26 @@ TEST(BehaviorTree,BarrierStopHoldsRouteLaneChangesNearIt) {
     EXPECT_EQ(p.tick(.1),"lane change right (route): signalling; barrier: go (barrier open)");
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);
+}
+
+/// @brief 선택된 트럭 부스 접근 중에만 임의 변경을 보류한다. 앞선 필수 출구는 계속 허용한다. [REQ-ETS-TOLL]
+TEST(BehaviorTree,TruckBoothApproachRequiresAReachableArm) {
+    auto file=nlohmann::json::parse(R"({
+        "frame_id":"world","lane_width_m":4.5,"points":[[0,0],[600,0]],
+        "events":[{"type":"junction","s":250,"s_end":510,"prefab":"abc"},
+                  {"type":"toll_gate","s":390,"prefab":"abc","semaphore":25,"semaphore_type":"BarrierAutomatic",
+                   "booths":[{"semaphore":25,"taken":true,"trucks":true,"usable":true}]}]})");
+    auto lane=LanePath::of_data(file);
+    EXPECT_FALSE(lane.approaching_booth(10));
+    EXPECT_TRUE(lane.approaching_booth(150));
+    EXPECT_FALSE(lane.approaching_booth(500));
+    lane.route_needs.push_back({210,{1},0});
+    EXPECT_FALSE(lane.approaching_booth(150));
+    for(const auto* flag:{"trucks","usable","taken"}) {
+        auto other=file;
+        other["events"][1]["booths"][0][flag]=false;
+        EXPECT_FALSE(LanePath::of_data(other).approaching_booth(150));
+    }
 }
 
 // A toll plaza's prefab: 145.5 m before its booths to 144 m past them (52d104ce0210001 on the lane file of recording

@@ -41,6 +41,8 @@
 #include "planning/world.hpp"
 #include <cmath>
 #include <cstdint>
+#include <optional>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -86,6 +88,22 @@ struct BarrierStopDecision {
 inline bool same_barrier(const BarrierStopDecision& d,const Barrier& b,double match_m) {
     if(d.prefab_uid!=b.prefab_uid || d.number!=b.number || d.gate!=b.gate) return false;
     return !b.gate || std::hypot(d.x-b.x,d.y-b.y)<=match_m;
+}
+
+// A vehicle on the followed lane (not parked, on the truck's level, within half the lane's and half its
+// own width of the lane) whose box along the lane overlaps from to to (provider arc length): its id,
+// none.
+inline std::optional<uint64_t> vehicle_on_lane_between(const World& w,double from,double to) {
+    if(!w.lane || w.lane->points.size()<2 || !(to>=from)) return std::nullopt;
+    const auto& lane=*w.lane;
+    for(const auto& o:w.objects) {
+        if(std::find(w.parked.begin(),w.parked.end(),o.id)!=w.parked.end()) continue;
+        const auto p=lane.project(o.x,o.y,std::max(0.0,from-lane.start_s-50),to-lane.start_s+50);
+        const double s=lane.start_s+p.s;
+        if(!(p.d<=(lane.width+o.width)/2) || other_level(o,w.z,w.grade,s-w.path_s)) continue;
+        if(s+o.length/2>=from && s-o.length/2<=to) return o.id;
+    }
+    return std::nullopt;
 }
 
 // A barrier's stop line (provider arc length).

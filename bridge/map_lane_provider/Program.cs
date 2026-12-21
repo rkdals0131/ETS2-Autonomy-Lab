@@ -277,7 +277,9 @@ sealed class FollowState(World world, string output, double distance, double sce
                 var seed = rolling is not null && projection.distance <= rolling.Width * 2 ? rolling.SpeedStateAt(projection.s) : null;
                 var previous = rolling;
                 rolling = null;
-                var next = RollingLane.Start(world, placement.position, placement.forward, pathId + 1, seed);
+                var booth = previous is not null && projection.distance <= previous.Width * 2
+                    ? previous.BoothAhead(projection.s) : null;
+                var next = RollingLane.Start(world, placement.position, placement.forward, pathId + 1, seed, booth);
                 next.Fill(distance);
                 if (next.Points.Count < 2) throw new NoLaneException("lane_ends_here", $"The lane at the truck ends at once ({next.EndReason})", next.Origin.Distance);
                 // The side lane the truck moved onto goes on as the main lane under its own path_id when the
@@ -1356,6 +1358,7 @@ sealed class LaneWalker
     public string? EndReason;
     public int PrefabCount, Choices, Blends, RouteTaken;
     public int PathId;
+    public (ulong Prefab, uint Arm)? PreferredBooth;
     string PathWords => PathId > 0 ? $", path {PathId}" : "";
     // Route events of the last Step by sink index (--route).
     public readonly List<(int index, RouteGuide.Note note)> RouteEvents = new();
@@ -1404,6 +1407,7 @@ sealed class LaneWalker
         (nodeUid, fromUid, frontier, heading, roadType, rank) = (src.nodeUid, src.fromUid, src.frontier, src.heading, src.roadType, src.rank);
         (EndReason, EndSite, pendingEnd, started) = (src.EndReason, src.EndSite, src.pendingEnd, src.started);
         (PathId, Piece, Record) = (src.PathId, src.Piece, src.Record);
+        PreferredBooth = src.PreferredBooth;
         (PrefabCount, Choices, Blends, RouteTaken) = (src.PrefabCount, src.Choices, src.Blends, src.RouteTaken);
         (MaxJoin, MaxJoinTurn, MaxBlend) = (src.MaxJoin, src.MaxJoinTurn, src.MaxBlend);
         visited = new(src.visited);visitOrder = new(src.visitOrder);controls = new(src.controls);Areas = new(src.Areas);
@@ -2024,6 +2028,20 @@ sealed class LaneWalker
             bool Booth(List<int> curves) => !Barred(curves) && curves.Any(boothCurves.Contains);
             var reachable = paths.Where(p => p.exit == best.exit.k && Closed(p.curves, p.exit) is null).ToList();
             var continuations = options.Where(o => o.exit.k == best.exit.k && Closed(o.path.curves, o.exit.k) is null).ToList();
+            // Rewalking the approach must not swap an already selected arm
+            // just because the new origin changes the shortest continuation.
+            // Revalidate truck access, direction, closures and the GPS exit.
+            if (PreferredBooth is {} target && target.Prefab == prefab.Uid)
+            {
+                PreferredBooth = null;
+                var arm = usableBooths.Find(b => b.Semaphore.SemaphoreId == target.Arm);
+                if (arm is not null)
+                {
+                    var same = continuations.Where(o => !Barred(o.path.curves) && o.path.curves.Any(arm.Curves.Contains))
+                        .OrderBy(o => o.shift).ThenBy(o => o.path.length).ToList();
+                    if (same.Count != 0) best = same[0];
+                }
+            }
             bool preferBooth = continuations.Any(o => Booth(o.path.curves)) || (node is not null && reachable.Any(p => Booth(p.curves)));
             bool Passable(List<int> curves) => preferBooth ? Booth(curves) : Free(curves);
             if (!Passable(best.path.curves))
@@ -2773,14 +2791,25 @@ sealed class RollingLane
         return copy;
     }
 
+    // Only the selected truck arm ahead is a hint for the next walk.
+    public (ulong Prefab, uint Arm)? BoothAhead(double truckS)
+    {
+        foreach (var e in Events)
+            if (e.Key is {Booths: {} row} key && e.S + (key.LocatorOffset ?? 0) >= truckS &&
+                row.List.Any(b => b.Taken && b.Semaphore == key.SemaphoreId && b.Usable && b.Trucks))
+                return (key.Prefab, key.SemaphoreId);
+        return null;
+    }
+
     // seed: the speed state of the lane the truck left at a lane change (follow mode), instead of the history.
-    public static RollingLane Start(World world, Vector3 position, Vector3 forward, int pathId, SpeedState? seed = null)
+    public static RollingLane Start(World world, Vector3 position, Vector3 forward, int pathId, SpeedState? seed = null,
+                                    (ulong Prefab, uint Arm)? preferredBooth = null)
     {
         var choice = world.Locate(position, forward, preferOpen: true);
         if (choice.Distance > choice.Width / 2 + choice.Allowance) throw new NoLaneException("off_lane", $"Current vehicle is outside the nearest mapped lane (distance {choice.Distance:F3}m)", choice.Distance);
         SpeedRules? rules = null;
         try {rules = world.SpeedRules;} catch (Exception ex) {MapLog.Error.WriteLine($"speed rules: {ex.Message}");}
-        var lane = new RollingLane(new LaneWalker(world, choice, position, forward), choice, pathId, rules);
+        var lane = new RollingLane(new LaneWalker(world, choice, position, forward) {PreferredBooth = preferredBooth}, choice, pathId, rules);
         // The speed state at the start from the lane behind it (the posted limit, urban, traffic areas).
         if (rules is not null)
         {
@@ -2981,7 +3010,7 @@ sealed class RollingLane
         if (truck.distance > rolling.Width / 2 && rolling.TurnAt(truck.s) is null)
         {
             RollingLane? own = null;
-            try {own = Start(world, position, forward, pathId, rolling.SpeedStateAt(truck.s));own.Fill(distance);}
+            try {own = Start(world, position, forward, pathId, rolling.SpeedStateAt(truck.s), rolling.BoothAhead(truck.s));own.Fill(distance);}
             catch (InvalidOperationException) {own = null;}
             if (own is {Points.Count: >= 2} && rolling.Compare(truck.s, own) is {Begins: false} other)
             {
@@ -2993,7 +3022,7 @@ sealed class RollingLane
         RollingLane candidate;
         try
         {
-            candidate = Start(world, new Vector3((float)cx, position.Y, -(float)cy), new Vector3((float)hx, 0, -(float)hy), pathId, rolling.SpeedStateAt(truck.s));
+            candidate = Start(world, new Vector3((float)cx, position.Y, -(float)cy), new Vector3((float)hx, 0, -(float)hy), pathId, rolling.SpeedStateAt(truck.s), rolling.BoothAhead(truck.s));
             candidate.Fill(distance);
         }
         catch (InvalidOperationException ex) {MapLog.Error.WriteLine($"route revision {revision}: no lane from the truck ({ex.Message}); the lane stays");return null;}

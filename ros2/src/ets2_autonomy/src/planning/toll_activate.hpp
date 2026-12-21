@@ -48,22 +48,6 @@ struct TollActivateSettings {
     double traffic_stale_s=.5;
 };
 
-// A vehicle on the followed lane (not parked, on the truck's level, within half the lane's and half its
-// own width of the lane) whose box along the lane overlaps from to to (provider arc length): its id,
-// none.
-inline std::optional<uint64_t> vehicle_on_lane_between(const World& w,double from,double to) {
-    if(!w.lane || w.lane->points.size()<2 || !(to>=from)) return std::nullopt;
-    const auto& lane=*w.lane;
-    for(const auto& o:w.objects) {
-        if(std::find(w.parked.begin(),w.parked.end(),o.id)!=w.parked.end()) continue;
-        const auto p=lane.project(o.x,o.y,std::max(0.0,from-lane.start_s-50),to-lane.start_s+50);
-        const double s=lane.start_s+p.s;
-        if(!(p.d<=(lane.width+o.width)/2) || other_level(o,w.z,w.grade,s-w.path_s)) continue;
-        if(s+o.length/2>=from && s-o.length/2<=to) return o.id;
-    }
-    return std::nullopt;
-}
-
 class TollActivate {
 public:
     uint32_t presses=0;                 // presses asked since the planner started (/ets2/planning/activate)

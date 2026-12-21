@@ -56,6 +56,44 @@ static class FollowCheck
             Check(manual && automatic, "truck approaches to both manual and automatic booths");
         }
         else Check(false, "development toll plaza");
+        // 12/21 de_2x00a. Only the right approach reaches 25 directly.
+        // Never carry an unreachable or small-car booth forward.
+        const ulong recorded = 0x4cd14de44866b317UL;
+        foreach (var (p, reachesAutomatic) in new[] {
+            (new Pose(6638.17, 19801.42, -.43, -176.95 * Math.PI / 180, "left"), false),
+            (new Pose(6637.92, 19805.91, -.43, -176.93 * Math.PI / 180, "right"), true)})
+        {
+            world.Require([p.Position], 1000);
+            foreach (uint target in new uint[] {1, 25, 11})
+            {
+                var lane = RollingLane.Start(world, p.Position, p.Forward, 1, preferredBooth:(recorded, target));
+                lane.Fill(500);
+                var key = lane.Events.FirstOrDefault(e => e.Key?.Prefab == recorded && e.Key.Booths != null).Key;
+                uint expected = target == 25 && reachesAutomatic ? 25u : 1u;
+                Check(key?.Booths is {} row && row.List.Any(b => b.Taken && b.Trucks && b.Usable && b.Semaphore == expected)
+                      && lane.BoothAhead(lane.StartS) == (recorded, expected) && lane.BoothAhead(lane.EndS) is null,
+                      $"de_2x00a {p.Clock} rewalk prefers {target}, selected {key?.SemaphoreId}");
+            }
+        }
+        // At the December split the truck was still on the approach, then
+        // crossed onto the next arm. A fresh path must retain a reachable
+        // selection but must not relabel the occupied small-car lane as paid.
+        var entry = new Pose(6521.82, 19794.90, -.43, -3.09, "entry");
+        var planned = RollingLane.Start(world, entry.Position, entry.Forward, 1);
+        planned.Fill(500);
+        foreach (var (p, arm) in new[] {
+            (new Pose(6476.745, 19796.31, -.433, 3.133, "split"), 1u),
+            (new Pose(6463.567, 19795.358, -.442, -3.029, "rematch"), 10u)})
+        {
+            var at = planned.Project(p.X, p.Y);
+            var selection = planned.BoothAhead(at.s);
+            var rewalk = RollingLane.Start(world, p.Position, p.Forward, 2, preferredBooth:selection);
+            rewalk.Fill(500);
+            var actual = rewalk.Events.FirstOrDefault(e => e.Key?.Prefab == recorded && e.Key.Booths != null).Key;
+            Check(selection == (recorded, 1u) && planned.Holds(at) == (arm == 1) && actual?.SemaphoreId == arm &&
+                  (rewalk.BoothAhead(rewalk.StartS) is not null) == (arm == 1),
+                  $"de_2x00a {p.Clock} offset {at.distance:F2} m, occupied arm {actual?.SemaphoreId}");
+        }
         foreach (var fixture in fixtures)
         {
             Console.WriteLine($"fixture {fixture}");

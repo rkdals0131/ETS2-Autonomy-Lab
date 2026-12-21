@@ -873,7 +873,10 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     else {
         mppi::Frame f;
         // LCC search alone is normal, including the policy's all-zero stop.
-        f.toll_plaza=toll_plaza;
+        // Settle on the provider's path before the lanes fan out. The
+        // obstacle/zone detour guard remains limited to the plaza itself.
+        f.toll_plaza=toll_plaza || (lane && !lane_change.changing &&
+            lane->approaching_booth(junction_turns.provider_s(*lane,lane->progress)+front_offset));
         f.no_lane=lost_policy_road;
         f.drive=true;f.make_room=room && room->controlling();
         f.zone_detour=zone_drive && zone_drive->controlling();
