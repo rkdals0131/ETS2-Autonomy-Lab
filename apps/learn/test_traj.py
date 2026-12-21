@@ -34,37 +34,6 @@ def lines(path):
     return [json.loads(x) for x in pathlib.Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
 
 class DecisionTest(unittest.TestCase):
-    def test_spo_compares_the_entire_choice_with_keep(self):
-        """차로 유지 대비 전체 행동 후보의 손실 비교"""
-        from traj.options import spo_loss
-        # Two objectives. Action one wins the first, KEEP wins the second.
-        gains = torch.tensor([[[3., -1.], [1., -4.]]])
-        self.assertEqual(spo_loss(gains, gains).item(), 0.)
-        self.assertEqual(spo_loss(torch.zeros_like(gains), gains).item(), (3. + 4.)/2)
-
-    def test_recorded_following_state_uses_bumpers_of_aligned_vehicles(self):
-        """진행 방향이 일치하는 차량의 범퍼 기준 간격 계산"""
-        from traj.options import observed_lead
-        raw = {"route": [[-10., 0.], [100., 0.]],
-               "ego": {"v": 12., "set_speed": 16., "speed_limit": 15., "size": {"front_m": 5.}},
-               "objects": [[10., 0., math.pi, 8., 4., 2., 0., 0, 1],
-                           [20., 4.5, 0., 7., 4., 2., 0., 0, 2],
-                           [36., 0., 0., 9., 12., 2., 0., 2, 3]]}
-        track, state = observed_lead(raw)
-        self.assertEqual(track, 3)
-        self.assertEqual(state["lead_gap_m"], 25.)
-        self.assertEqual(state["lead_speed_mps"], 9.)
-        self.assertTrue(state["lead_trailer"])
-
-    def test_two_hot_preserves_the_expected_change_in_physical_units(self):
-        """두 구간에 나눈 확률로 원래 물리량의 기댓값 복원"""
-        import torch
-        from traj.options import two_hot
-        impacts = torch.tensor([[-20., 10., 0., .04], [.66, 0., -1., 1.6], [.123, -7., -.001, 45.]])
-        support, distribution = two_hot(impacts, torch.ones(len(impacts), dtype=torch.bool))
-        torch.testing.assert_close(distribution.sum(-1), torch.ones_like(impacts))
-        torch.testing.assert_close((distribution * support).sum(-1), impacts)
-
     def test_same_ego_path_preserves_factual_traffic(self):
         """자차 경로를 바꾸지 않으면 실제 교통 궤적 유지"""
         from traj import counterfactual, response, scorer

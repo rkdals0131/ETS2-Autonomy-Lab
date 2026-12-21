@@ -1,4 +1,4 @@
-"""Where PyTorch runs (bc.py, ppo.py, traj, bev: --device auto|cuda|cpu).
+"""Where PyTorch runs (traj, bev: --device auto|cuda|cpu).
 
 - auto (the default): the GPU when torch.cuda.is_available() and a small product on it works;
   otherwise the CPU, and the log says why (a CPU-only torch build, no device, or the CUDA error).

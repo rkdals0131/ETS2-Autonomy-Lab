@@ -106,8 +106,16 @@ def read_json(path, default=None):
 
 
 def lower_priority():
-    from vecenv import lower_priority as lp
-    lp()
+    import ctypes
+    import os
+    try:
+        if os.name == "nt":
+            api = ctypes.windll.kernel32
+            api.SetPriorityClass(api.GetCurrentProcess(), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            os.nice(5)
+    except OSError:
+        pass
 
 
 # ---- Run, split and data ------------------------------------------------------------------------

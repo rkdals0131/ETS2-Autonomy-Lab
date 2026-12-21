@@ -49,9 +49,6 @@ target_link_libraries(ets2sim_core PUBLIC nlohmann_json::nlohmann_json behaviort
 target_compile_definitions(ets2sim_core PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}")
 set_target_properties(ets2sim_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# The C ABI for Python (python/ets2sim.py loads build/ets2sim.dll).
-add_library(ets2sim SHARED src/sim_capi.cpp)
-target_link_libraries(ets2sim PRIVATE ets2sim_core)
 
 # The road MPPI's scene preparation for Python (apps/learn/mppi/native.py loads build/mppi_world.dll).
 # 실게임·오프라인 장면과 도시 풀에 같은 관측 패커를 링크한다.
@@ -76,7 +73,7 @@ add_executable(sim_test tests/sim_test.cpp)
 target_link_libraries(sim_test PRIVATE ets2sim_core)
 
 if(MSVC)
-  foreach(target sim_autonomy_core sim_behavior ets2sim_core ets2sim sim_baseline sim_test)
+  foreach(target sim_autonomy_core sim_behavior ets2sim_core sim_baseline sim_test)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
   endforeach()
 endif()
@@ -107,18 +104,14 @@ set_property(TEST ObservationLayout APPEND PROPERTY LABELS "정책 입력 118개
 set_property(TEST SustainedLaneChange APPEND PROPERTY LABELS "지속한 변경 명령과 철회한 명령의 상태 전이")
 set_property(TEST MaskRule APPEND PROPERTY LABELS "변경 대기 및 실행 중 허용할 행동 구분")
 # BaselineTenMinutes (about a minute) runs only with ETS2_SLOW_TESTS=1 set; otherwise sim_test exits 77
-# and ctest reports it skipped. PythonWrapper runs its short form unless ETS2_SLOW_TESTS=1.
+# and ctest reports it skipped.
 set_tests_properties(BaselineTenMinutes PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
 if(Python3_FOUND)
-  add_test(NAME PythonWrapper COMMAND ${Python3_EXECUTABLE} -m unittest -v test_ets2sim
-           WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
-  set_tests_properties(PythonWrapper PROPERTIES ENVIRONMENT "ETS2SIM_DLL=$<TARGET_FILE:ets2sim>" TIMEOUT 600)
   # S42: the strip and batch tools (city_strips.py, city_batch.py) on a synthetic strip.
   add_test(NAME StripTools COMMAND ${Python3_EXECUTABLE} -m unittest -v test_city_strips
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
   add_test(NAME ProfileChain COMMAND ${Python3_EXECUTABLE} -m unittest -v test_profile_chain
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
-  set_property(TEST PythonWrapper APPEND PROPERTY LABELS "Python 바인딩의 관측과 종료 및 재현성")
   set_property(TEST StripTools APPEND PROPERTY LABELS "합성 도로 경로 절단과 차량 배치 도구")
   set_property(TEST ProfileChain APPEND PROPERTY LABELS "실행 구간별 소요 시간 집계")
 endif()

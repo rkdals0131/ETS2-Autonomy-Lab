@@ -3,7 +3,7 @@
 [지도 제공기](../../bridge/map_lane_provider/README.md)와 [정책 환경](../learn/README.md)을 준비하고 루트에서 `pixi run test-city`로 빌드·시험한다.
 
 - `sim_city.exe`는 게임 없이 지도·교통·차량을 모사한다. 외부 정책은 [직접 제어](../../docs/requirements.md#req-ets-trajectory)만 사용한다.
-- `ets2sim.dll`과 `python/ets2sim.py`는 합성 도로에서 같은 초기 교통의 행동 쌍을 빠르게 수집한다. 차량 상태와 반응을 바꿔 볼 수 있다. `ETS2SIM_DLL`로 다른 빌드를 선택할 수 있다.
+- 개발 주행과 학습 분기는 `sim_city`와 `city_vec`에서 실행한다. 합성 도로의 정적 코어는 도시 주행과 `sim_baseline`, `sim_test`가 공유한다.
 - `mppi_world.dll`은 [MPPI의 장면 준비](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
 
 ## 개발 경로 검사
