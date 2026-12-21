@@ -113,9 +113,12 @@ class Episode:
         self.first_ms = self.total_ms = self.max_ms = 0.
         self.off = False
         self.edges = self.all_zero = 0
+        self.speed_samples = self.above_cap = self.above_cruise = 0
+        self.posted_samples = self.above_posted = 0
+        self.cruise_excess = self.peak_cruise_excess = 0.
         self.dropped = np.zeros(4, np.int64)
 
-    def record(self, pool, actions, i, observe_ms, infer_ms, diagnostics):
+    def record(self, pool, actions, i, observe_ms, infer_ms, diagnostics, packed):
         info, row = pool.details[i], pool.rows[i]
         elapsed = observe_ms+infer_ms
         if not self.first_ms:
@@ -125,6 +128,20 @@ class Episode:
         stats = actions.metrics(info.ids, i, self.hybrid, observe_ms, infer_ms, self.architecture)
         mask = actions.zero_mask[i]
         edge = info.measured_edge
+        # The configured cruise target may differ from the posted speed.
+        # Compare observations before deceleration relief, also in summary-only runs.
+        if packed.size == v3_obs.DRIVING_WIDTH:
+            speed = row.v
+            posted = float(packed[v3_obs.WIDTH+2])
+            if posted > 0:
+                self.posted_samples += 1
+                self.above_posted += int(speed > posted)
+            self.speed_samples += 1
+            self.above_cap += int(speed > v3_obs.views(packed)["corridor"][30, 15])
+            excess = max(0., speed-float(packed[v3_obs.WIDTH]))
+            self.above_cruise += int(excess > 0.)
+            self.cruise_excess += excess
+            self.peak_cruise_excess = max(self.peak_cruise_excess, excess)
         if self.dump or self.decoder:
             s = scenes.finite_scene(pool.scene(row.slot))
             traj = actions.traj[i]
@@ -163,6 +180,12 @@ class Episode:
         m["phase_ms"]["policy_first"] = self.first_ms
         m["policy"].update(command=self.branch, ms=self.total_ms, max_ms=self.max_ms, timing="batch",
                            all_zero=self.all_zero, zero_mask=self.dropped.tolist(), edge_events_5cm=self.edges)
+        if self.speed_samples:
+            m["policy"]["speed_samples"] = dict(total=self.speed_samples, above_cap=self.above_cap,
+                                                posted_samples=self.posted_samples, above_posted=self.above_posted,
+                                                above_cruise=self.above_cruise,
+                                                mean_positive_mps=self.cruise_excess/self.speed_samples,
+                                                peak_mps=self.peak_cruise_excess)
         (self.folder/"metrics.json").write_text(json.dumps(m, ensure_ascii=False, indent=2)+"\n", encoding="utf8")
         return m
 
@@ -222,7 +245,7 @@ class Group:
                 diagnostics = (net.rows, *(net.result[k][:len(self.pending)].detach().cpu().numpy()
                                            for k in ("paths", "features")))
             for i, slot in enumerate(self.pending):
-                self.slots[slot].record(pool, actions, i, self.observe_ms, tx+gpu+rx, diagnostics)
+                self.slots[slot].record(pool, actions, i, self.observe_ms, tx+gpu+rx, diagnostics, net.rows[i])
             start = time.perf_counter()
             actions.submit(pool)
             self.timing["submit_s"] += time.perf_counter()-start

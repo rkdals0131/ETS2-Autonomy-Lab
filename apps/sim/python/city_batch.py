@@ -191,7 +191,7 @@ def record_run(history, args, run, started, code, failed=False):
         metrics["toll"] = driving_quality.toll_result(m["toll"])
     if "injections" in m:
         metrics["injections"] = m["injections"]
-    for key in ("all_zero", "edge_events_5cm"):
+    for key in ("all_zero", "edge_events_5cm", "speed_samples"):
         if key in m.get("policy", {}):
             metrics[key] = m["policy"][key]
     if getattr(args, "summary_only", False):

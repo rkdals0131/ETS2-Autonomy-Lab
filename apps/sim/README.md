@@ -21,6 +21,10 @@ foreach ($name in 'v3','v4raw','v4hybrid') {
 
 같은 지도로 새 계획을 만들 때는 기존 maps 경로와 새 출력 파일을 지정하고 `--prepare`를 생략한다. 개발 시드 61221, 자동 추월, ETS2 응답 지연을 사용한다. 배경 교통은 끄고 지정한 차량만 넣는다.
 
+실게임 기록이 있는 경우, V3 실행에 `--compare-inputs <같은 체크포인트의 정책 로그.jsonl.gz>`를 추가하면 패딩을 제외한 채널별 분포가 `inputs.json`에 남는다. `sil_replay.py events <세션 로그 폴더> <여러 episodes.jsonl 경로> --policy <bag 폴더> <정책 로그.jsonl.gz>`로 게임과 SIL 사건을 대조한다. `--policy`는 선택 사항이다. 답변을 수신할 때 직전 100 ms 이내 주행 상태별로 전 후보 탈락을 집계하며, 상태를 모를 때와 응답을 받지 못한 때를 분리한다.
+
+V3 Stage 5와 V4 도로 앵커의 `episodes.jsonl`에는 정책 관측 시점의 `speed_samples`도 남는다. `above_cap`은 기존 평가 속도(도로·곡선·정지선 제한, 감속 여유 적용 전), `above_cruise`는 운전자 설정과 접근 감속을 반영한 현재 목표의 초과 표본 수다. `mean_positive_mps`는 전체 관측 수로 나눈 양의 초과량, `peak_mps`는 최대 초과량이며 둘 다 설정 목표를 기준으로 한다. 관측한 도로 제한속도를 초과한 비율은 유효한 제한이 있는 표본만 사용해 `above_posted / posted_samples`로 계산한다.
+
 별도 계획은 `--delayed-merge`로 생성한다. 독일 양쪽 차로에 `--closed-tolls --manual-toll-delay-s 7`을 적용하고 인접 부스의 차단기 너머에 통과 0.5초, 3.5초 뒤 차량을 한 대씩 넣는다. 7초는 실제 개방 시작까지의 6.898초를 근사했다. 두 차량의 주입 시각과 결제 횟수는 `episodes.jsonl`에서 확인한다. [녹화와 SIL 차이](../../docs/sim_to_real_20261221.md)에 사건·입력 분포 비교 방법을 기록했다.
 
 - 독일 `4cd14de44866b317` 2차로, 프랑스 `53b3632b2d10001` 3차로와 `4df141890370001` 2차로에서 실제 진입 차로마다 빈 도로, 대기열, 통과 후 합류를 비교한다. 번호는 왼쪽 0부터 시작한다. 대기열은 부스 접근 45 m에서 정지한 차량을 넣는다. 합류 차량은 통과 0.5초 뒤 인접 부스에서 출발한다.
@@ -40,12 +44,12 @@ foreach ($name in 'v3','v4raw','v4hybrid') {
 
 `spawn_exit`는 시작 속도에서 필요한 차로마다 3초씩 점등할 거리보다 출발 차로의 남은 길이가 짧음을 뜻한다. 끊긴 지선, 폭·방향 변화, 교차로 여유 폭 소멸, 회전 반경과 13.6 m 트레일러의 안쪽 쏠림은 검토용 경고다. 검사 통과만으로 차체 통과나 GPS 완주가 보장되지는 않는다.
 
-## Windows V3 배치 주행
+## Windows V3·V4 배치 주행
 
 Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi run test-city`로 `city_vec.dll`을 빌드한다.
 루트에서 `apps/learn/.venv-cuda/Scripts/python.exe -E apps/sim/python/vec_eval.py --plan apps/sim/scenarios/stage5_demo.json --out apps/sim/out/vec-demo --ets2-parity --model apps/learn/runs/v3-stage5/v3/r0_s5/best.pt --mode hybrid --batch-size 16`을 실행한다.
-개발용 V3 직접 제어 계획만 지원한다. `--model`과 `--mode`를 생략하면 계획의 가중치와 RAW·Hybrid 설정을 유지한다. 배치 크기는 1, 4, 8, 16, 32 중 고른다.
-새 폴더에 주행별 `metrics.json`, 정책 기록과 기존 GPS 요약, 배치 비용 `profile.json`을 남긴다. 반복 시험은 `--summary-only`로 워크벤치 이력만 보관한다.
+개발용 직접 제어 계획의 `policy`는 양쪽 모두 `v3`이고 실제 구조는 체크포인트로 식별한다. `--model`과 `--mode`를 생략하면 계획의 가중치와 RAW·Hybrid 설정을 유지한다. 배치 크기는 1, 4, 8, 16, 32 중 고른다.
+새 폴더에 주행별 `metrics.json`, 정책 기록과 기존 GPS 요약, 배치 비용 `profile.json`을 남긴다. 반복 시험은 `--summary-only`로 에피소드 요약과 워크벤치 이력을 보관한다.
 장면 덤프와 `--v3-audit`는 추가 비용이 든다. `CityVec.snapshot_copy`는 현재 상태를 공유하고 첫 쓰기 전에 분리한다. 분기 직후 `step_until_policy(slots=[...])`로 지정한 슬롯만 전진시킬 수 있다. [Stage 5 분기 수집기](../learn/traj/v3_stage5_branches.py)는 원주행을 한 번만 진행하며 각 분기점에서 후보 두 개를 함께 실행한다.
 
 [분기 수집](../learn/traj/v3_stage5_branches.py)의 `drive`와 `complete`는 `--batch-size 16`이 기본이다. 원주행을 시각순으로 재생하고 후보를 복제한 뒤 첫 8초는 해당 후보, 이후 30초는 V3로 주행한다. 짧게 끝난 분기와 마지막 묶음은 실제 요청만 제출한다. 학습 자료를 만들 때는 후보 전체를 저장하는 `dump`를 켠다.
