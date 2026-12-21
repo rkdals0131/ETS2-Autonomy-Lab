@@ -4,6 +4,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from . import v3
+from .cruise import RoadDemand
 from .v3 import D, K, T, CFG, P, CrossAttnLayer, take
 
 MODES = 4
@@ -149,7 +150,7 @@ class IntentProposal(v3.Proposal):
         nn.init.normal_(self.knots.weight, std=.003)
         nn.init.zeros_(self.knots.bias)
 
-    def lateral_profile(self, ref, at, residual):
+    def lateral_profile(self, ref, at, residual, demand=None):
         start = v3.project(ref, ref.new_zeros(len(ref), 1, 2))[1][..., None]
         side = self.side[None, :, None]
         adjacent = torch.where(side > 0, at[..., 8], at[..., 9])
@@ -167,6 +168,18 @@ class IntentProposal(v3.Proposal):
             correction = torch.where((adjacent == 0) | (side == 0),
                                      (.35-spread)*residual.tanh(), correction)
         lateral = start + (target-start)*blend + correction
+        if demand is not None:
+            # Replanning a five-second move from scratch every 100 ms leaves
+            # a braking truck alongside the lead too long. Keep the two
+            # original durations for exits and ordinary changes.
+            moving = (side != 0) & (adjacent.abs() > 2)
+            brake = F.pad(self.cruise_limits()[0] < 0, (0, 1))
+            center = ~moving & (start.abs() > .25*at[..., 5])
+            settle = (center | (moving & brake[None, :, None])) & ~demand.required[..., None]
+            t = (seconds/3.5).clamp_max(1.)
+            aim = torch.where(moving, adjacent, 0.)
+            path = start+(aim-start)*(t.square()*(3-2*t))+.15*residual.tanh()
+            lateral = torch.where(settle, path, lateral)
         dense = F.interpolate(torch.cat((start.expand(-1, K, -1), lateral), -1),
                               size=81, mode="linear", align_corners=True)
         return lateral, dense
@@ -202,6 +215,9 @@ class RoadIntentProposal(IntentProposal):
         super().__init__()
         self.register_buffer("limits", torch.tensor([CFG.accel_max, .6, 0., -CFG.stop_decel, CFG.accel_max]))
         self.register_buffer("preview_s", preview_s)
+
+    def cruise_limits(self):
+        return self.limits.float().repeat_interleave(3)[None]
 
     def requests(self, o, residual):
         v = o["ego_hist"][:, -1, 3:4].float()
@@ -468,18 +484,24 @@ class V4(nn.Module):
 
     def forward(self, o, hybrid=False, value_weight=None, empty=False):
         enc = self.encoder(o)
-        knots, paths, u, angle = self.proposal(o, enc)
-        return self.evaluate(o, enc, paths, u, angle, hybrid, value_weight, knots, empty)
-
-    def evaluate(self, o, enc, paths, u, angle, hybrid=False, value_weight=None, knots=None, empty=False):
-        forecast = {}
-        if empty:
-            features = v3.physics(o, paths, u)
+        demand = RoadDemand(o) if "cruise" in o and isinstance(self.proposal, RoadIntentProposal) else None
+        if demand is None:
+            knots, paths, u, angle = self.proposal(o, enc)
         else:
+            knots, paths, u, angle = self.proposal(o, enc, demand=demand)
+        return self.evaluate(o, enc, paths, u, angle, hybrid, value_weight, knots, empty, demand)
+
+    def evaluate(self, o, enc, paths, u, angle, hybrid=False, value_weight=None, knots=None, empty=False, demand=None):
+        forecast = {}
+        ids = world = None
+        if not empty:
             ids = v3.relevant(o, paths)
             short = paths[:, :, 4::5]
             world = self.world(o, enc, ids, short)
-            features = v3.physics(o, paths, u, ids, world)
+        features = v3.physics(o, paths, u, ids, world, clearance=demand is not None)
+        if demand is not None:
+            features, cost = features
+        if not empty:
             risk, clearance = soft_risk(o, short, ids, world)
             features = torch.cat((risk[..., None], features[..., 1:2], clearance[..., None],
                                   features[..., 3:]), -1)
@@ -501,6 +523,8 @@ class V4(nn.Module):
             traffic = forecast["active"].any(-1, keepdim=True)
             scores = scores*torch.where(traffic, shift.exp(), 1.)
             forecast["branch_value"] = value
+        if demand is not None and not self.oracle:
+            scores = demand.prefer(o, scores, paths, u, features, cost)
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1)
         return dict(knots=knots, paths=paths, controls=u, features=features, heads=heads, scores=scores,

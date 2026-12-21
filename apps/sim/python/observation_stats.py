@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from traj.v3_obs import WIDTH, views
+from traj.v3_obs import DRIVING_WIDTH, WIDTH, views
 
 
 class ObservationStats:
@@ -74,7 +74,8 @@ def recorded(path):
         for line in stream:
             record = json.loads(line)
             data = np.frombuffer(base64.b64decode(record["packed"], validate=True), np.float32)
-            if data.size != WIDTH + 10 or not np.array_equal(views(data)["corridor_meta"], record["corridor_meta"]):
+            width = DRIVING_WIDTH if record.get("cruise") else WIDTH
+            if data.size != width + 10 or not np.array_equal(views(data)["corridor_meta"], record["corridor_meta"]):
                 raise ValueError("Incompatible packed observation")
             rows[count] = data[:WIDTH]
             count += 1

@@ -49,6 +49,68 @@ class DriverInput(unittest.TestCase):
         self.assertLess(current, 21.8)
         self.assertAlmostEqual(ahead, 12.7, places=5)
 
+    def test_road_demand(self):
+        """빈 직선에서 초반 가속과 관측 끝 제동 여유를 함께 확보하고 합류 중인 차량에는 미리 감속한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        [가속 후보와 순위](traj/cruise.py)
+        """
+        from traj import v3, v4
+        from traj.cruise import RoadDemand
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=18., speed_limit=22., set_speed=22.)
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(scene)[0].items()}
+        ref = o["corridor"]
+        ref[..., 15] = 22.
+        o["corridor_meta"][:, 0] = 260.
+        free = RoadDemand(o)
+        self.assertGreater(float(free.request), 0.)
+        for proposal in (v3.Proposal(), v4.RoadIntentProposal()):
+            requests = free.requests(o, proposal.cruise_limits(), torch.zeros(1, v3.K, 8, 2))
+            u = torch.nn.functional.interpolate(torch.cat((requests[..., :1], requests), -1),
+                                                size=81, mode="linear", align_corners=True)[..., 1:]
+            path, _ = v3.rollout(o, torch.stack((torch.zeros_like(u), u), -1))
+            room = 260.-path[..., 0]-v3.scorer.EGO_FRONT_M
+            reserve = room-path[..., 3].square()/(2*v3.CFG.stop_decel)
+            self.assertTrue(((requests[..., 0] > .5) & (reserve.amin(-1) >= 0)).any())
+            self.assertTrue((requests.amax(-1) <= 0).any())
+
+        # A slower vehicle outside the lane is closing laterally.
+        o["agents"][0, 0, -1, :7] = torch.tensor([40., -3., .98, .2, 7., 0., 1.])
+        o["agent_attr"][0, 0, 0] = 4.
+        self.assertLess(float(RoadDemand(o).request), 0.)
+        o["agents"][0, 0, -1, 3] = -.2
+        self.assertEqual(float(RoadDemand(o).request), float(free.request))
+
+    def test_fork_entry(self):
+        """나중에 열리는 출구는 이동 가능 구간에 맞춰 감속하고, 열린 뒤 첫 인접 차로를 선택한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-progress)
+        [출구 접근](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        scene = warm_scenes()[0]
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(scene)[0].items()}
+        ref = o["corridor"]
+        ref[..., 5], ref[..., 8:10], ref[..., 14], ref[..., 15] = 4.5, 0., 1., 22.
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([21., 0.])
+        o["corridor_meta"][:, 5:7] = torch.tensor([1., 120.])
+        paths = torch.zeros(1, 3, 80, 4)
+        paths[..., 0] = torch.arange(80)
+        paths[0, 1, :, 1], paths[0, 2, :, 1] = -4.5, 4.5
+        u = torch.zeros(1, 3, 80, 2)
+        f = torch.zeros(1, 3, 18)
+        scores = torch.ones(1, 3)
+        def pick():
+            demand = RoadDemand(o)
+            self.assertLess(float(demand.request), 0.)
+            return demand.prefer(o, scores, paths, u, f, torch.zeros_like(scores))
+
+        ref[:, 50:, 9] = -4.5
+        self.assertEqual(int(pick().argmax()), 0)
+        ref[:, 30:, 9] = -4.5
+        self.assertEqual(int(pick().argmax()), 1)
+        scores[0, 1] = 0.
+        self.assertEqual(float(pick()[0, 1]), 0.)
+
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA 필요")
     def test_coupled_cuda_trajectory(self):
         """곡선과 정지 장면에서 CUDA 추론이 학습용 추종기의 조향과 두 관절각을 유지한다."""

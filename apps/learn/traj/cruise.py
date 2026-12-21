@@ -1,0 +1,116 @@
+"""First-second speed and passing preferences shared by the coupled road planners."""
+import torch
+
+from .v3 import CFG, interpolate, project, scorer, station, take
+
+
+class RoadDemand:
+    """Compute once per scene, before proposing or selecting a trajectory."""
+
+    def __init__(self, o):
+        ref, meta = o["corridor"], o["corridor_meta"]
+        state = o["ego_hist"][:, -1]
+        v = state[:, 3:4].float().clamp_min(0.)
+        self.speed = v
+        self.line = meta[:, 1:2]
+        delta, due = meta[:, 5:6], meta[:, 6:7]
+        planned = (delta != 0) & (due >= 0)
+        self.required = planned & (due < 260)
+        if "cruise" in o:
+            here, ahead = o["cruise"].split(1, -1)
+        else:
+            # Offline observations prior to the two optional cruise fields.
+            here = ref[:, 30, 15:16]
+            ahead = interpolate(ref[..., 15], station(ref, v))
+        # Leave a full lateral move before entering the exit horizon.
+        # No operator speed offset when positioning for a required exit.
+        approach = planned & (due <= 260+4*v)
+        strict = interpolate(ref[..., 15], station(ref, v))
+        self.target = torch.minimum(ahead, here+.2)
+        self.target = torch.where(approach, self.target.minimum(strict), self.target)
+
+        # At a late-opening fork only the length shared with the new
+        # lane is available for moving across. Reserve four seconds per
+        # lane and two seconds to settle, with braking up to the opening.
+        offset = torch.where(delta < 0, ref[..., 8], ref[..., 9]).abs()
+        usable = ((offset >= ref[..., 5]*.5) & (offset <= ref[..., 5]*1.6)
+                  & (ref[..., 4] >= 0) & (ref[..., 14] > 0))
+        begins = ref[..., 4].masked_fill(~usable, torch.inf).amin(-1, keepdim=True)
+        pace = ((due-begins).relu()/(4*delta.abs()+2)).clamp_min(5.)
+        envelope = (pace.square()+2*CFG.stop_decel*(begins-v).relu()).sqrt()
+        self.target = torch.where(approach, self.target.minimum(envelope), self.target)
+
+        # A merge may start outside the lane. Test projected motion in the
+        # local tangent frame rather than a rectangle along the ego heading.
+        actors = o["agents"][:, :, -1]
+        s, offset = project(ref, actors[..., :2])
+        lane = take(ref, station(ref, s).round().long())
+        cosine = (actors[..., 2:4]*lane[..., 2:4]).sum(-1)
+        lateral = (actors[..., 3]*lane[..., 2]-actors[..., 2]*lane[..., 3])*actors[..., 4]
+        gap = s-o["agent_attr"][..., 0]*.5-scorer.EGO_FRONT_M
+        closing = (offset+2*lateral).abs() < lane[..., 5]*.5
+        lead = ((actors[..., 6] > 0) & (cosine > .7) & (gap > 0)
+                & ((offset.abs() < lane[..., 5]*.52) | closing))
+        distance, j = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
+        dv = (v-(actors[..., 4]*cosine).gather(1, j)).relu()
+        needed = dv.square()/(2*(distance-CFG.lead_gap_m-.7*dv).clamp_min(.5))
+        self.follow = -needed.clamp_max(3.)
+        self.distance = distance
+        self.passing = ((distance < (15+4*v).clamp_max(100.))
+                        & (actors[..., 4].gather(1, j)+2. < ref[:, 30, 15:16]))
+        request = (self.target-v-.3*state[:, 4:5]).clamp(CFG.accel_min, CFG.accel_max)
+        self.request = torch.where((needed > .25) & (distance < 70), request.minimum(self.follow), request)
+
+    def requests(self, o, limits, residual):
+        """Reserve braking room as the truck advances, also on accelerating anchors."""
+        ref = o["corridor"]
+        end = o["corridor_meta"][:, :1]-scorer.EGO_FRONT_M
+        base = torch.where(limits < 0, limits.minimum(self.follow), limits)
+        request = base[..., None]+.12*residual[:, :-1, :, 1].tanh()
+        v = self.speed
+        speed, s = v, torch.zeros_like(v)
+        commands = []
+        for i in range(8):
+            ahead = s+speed
+            cap = self.target if i == 0 else interpolate(ref[..., 15], station(ref, ahead))
+            # The first knot holds for a second. Subsequent commands ramp
+            # between knots and need the extra interval before a stop.
+            preview = (1. if i == 0 else 2.)+CFG.accel_lag_s
+            line = self.line-ahead-CFG.stop_margin_m-preview*speed
+            road = end-ahead-(1.3+CFG.accel_lag_s)*speed
+            stop = (2*CFG.stop_decel*line.minimum(road).relu()).sqrt()
+            acc = request[..., i].minimum(cap.minimum(stop)-speed).clamp(CFG.accel_min, CFG.accel_max)
+            commands.append(acc)
+            new = (speed+acc).relu()
+            s = s+(speed+new)/2
+            speed = new
+        gap = (self.line-CFG.accel_lag_s*v-CFG.stop_margin_m).clamp_min(.1)
+        brake = torch.minimum(-v.square()/(2*gap), -v/4).clamp_min(CFG.accel_min)
+        return torch.cat((torch.stack(commands, -1), brake[..., None].expand(-1, 1, 8)), 1)
+
+    def prefer(self, o, scores, paths, u, f, clearance_cost):
+        """A relative cost on the existing scores. No zeroed candidate can be revived."""
+        ref = o["corridor"]
+        width = ref[:, 30, 5:6].clamp_min(1.)
+        offset = project(ref, paths[..., 9:50:10, :2])[1]
+        excursion = (offset.abs().amax(-1)/width).clamp_max(1.)
+        # Compare with the last actual plan in the new frame. A fresh pass
+        # needs room to finish before the next stop. Never latch the lever.
+        prev = project(ref, o["prev_plan"][:, 5:9, :2])[1]
+        prev = (prev*o["prev_valid"][:, 5:9]).mean(-1, keepdim=True)
+        continuing = (prev*offset[..., -1] > .3*width.square()) & (o["prev_valid"][:, 7:8] > 0)
+        room = self.line > self.distance+6*self.speed
+        lane = torch.where(continuing & self.passing, -4., torch.where(self.passing & room, -1.5, 7.))
+        error = (u[..., 0, 1]-self.request).abs().clamp_max(3.)
+        travel = 3*f[..., 9]-5*error-lane*excursion
+        # Continuous risk costs, including uncertainty at the observed end.
+        traffic = 6*f[..., 0]+2*(1-f[..., 16])+f[..., 4].clamp_max(4)/4
+        hazard = 25*(f[..., 5]-.03).relu()+3*(f[..., 6]+f[..., 7]+f[..., 15])+traffic
+        # Multi-lane exits are reached one lane at a time. A branch visible
+        # farther ahead can be absent alongside the truck at a fork.
+        delta = o["corridor_meta"][:, 5:6]
+        adjacent = torch.where(delta < 0, ref[:, 30, 8:9], ref[:, 30, 9:10])
+        progress = (1-(offset[..., 2]-adjacent).abs()/width).clamp(0., 1.)
+        entry = torch.where(adjacent == 0, -5*excursion, 2*progress)
+        utility = torch.where(self.required, entry, travel)-hazard-.1*f[..., 14]-40*clearance_cost
+        return scores*(utility-utility.amax(1, keepdim=True)).clamp_min(-12).exp()

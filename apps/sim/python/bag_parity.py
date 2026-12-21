@@ -445,11 +445,13 @@ def replay_decisions(requests, log_dir, checkpoint=None):
                 weight = row["value_weight"]
                 if branch not in ("v3-raw", "v3-hybrid"):
                     raise ValueError("Expected V3 decision")
-                if driver is None or driver.checkpoint_id["sha256"] != ident["sha256"] or driver.value_weight != weight:
+                cruise = row.get("cruise", False)
+                if (driver is None or driver.checkpoint_id["sha256"] != ident["sha256"]
+                        or driver.value_weight != weight or driver.cruise != cruise):
                     path = Path(checkpoint or ident["path"]).resolve()
                     if not checkpoint and not path.is_relative_to((ROOT/"apps/learn/runs").resolve()):
                         raise ValueError("Specify --checkpoint for external models")
-                    driver = V3Driver(path, hybrid=branch=="v3-hybrid", value_weight=weight, commands=False)
+                    driver = V3Driver(path, hybrid=branch=="v3-hybrid", value_weight=weight, commands=False, cruise=cruise)
                     if driver.checkpoint_id["sha256"] != ident["sha256"]:
                         raise ValueError("Checkpoint mismatch")
                 driver.select_mode(branch=="v3-hybrid")

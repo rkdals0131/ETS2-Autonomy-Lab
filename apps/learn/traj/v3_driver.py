@@ -11,10 +11,11 @@ import torch
 
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3, v3_teacher as teacher
+from .cruise import RoadDemand
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
-from .v3_obs import History, WIDTH, observe, views
+from .v3_obs import DRIVING_WIDTH, History, WIDTH, observe, views
 
 
 def measured_edge(scene, w):
@@ -145,6 +146,7 @@ class Actions:
 
 class FrozenV3(V3):
     """Keep the V3 neural feature distribution, with continuous physical limits."""
+    cruise = False
 
     def forward(self, o, hybrid=False, value_weight=None, empty=False):
         c = o["corridor"]
@@ -154,38 +156,48 @@ class FrozenV3(V3):
         # discrete junction feature only. Never modify the shared observation.
         room = (c[..., 6]-left >= road.JUNCTION_ROOM_M/2)*road.JUNCTION_ROOM_M
         prior = torch.cat((c[..., :6], (left+room)[..., None], (right-room)[..., None], c[..., 8:]), -1)
-        result = super().forward(dict(o, corridor=prior), False, value_weight, empty)
+        demand = RoadDemand(o) if self.cruise else None
+        result = super().forward(dict(o, corridor=prior), False, value_weight, empty, demand)
         paths, features = result["paths"], result["features"]
-        edge = v3.road_features(o, paths, v3.boundary_corners(paths, o["rig_bodies"]))[0]
+        measured = v3.road_features(o, paths, v3.boundary_corners(paths, o["rig_bodies"]), clearance=self.cruise)
+        if self.cruise:
+            measured, cost = measured
+        edge = measured[0]
         features[..., 5] = edge
-        if not hybrid:
+        if not hybrid and demand is None:
             return result
 
-        # Reapply the four physical caps before selecting the command. The
-        # original decoder's steering rate is independent of longitudinal lag.
-        heads = result["heads"]
-        clear = (~v3.slow_contact(o, paths)).float()
-        drivable = torch.where(edge > .05, (-3*edge).exp(), 1.)*(features[..., 15] <= 0)
-        signal = ((features[..., 6] == 0) & (features[..., 7] == 0)).float()
-        caps = torch.stack((clear, drivable, signal, (-.2*features[..., 8]).exp()), -1)
-        safety = torch.minimum(heads[..., :4], caps)
-        weight = self.scorer.value_weight if value_weight is None else value_weight
-        quality = v3.total_score(torch.ones_like(safety), heads[..., 4:8], heads[..., 8], weight)
-        a, b, c, d = safety.unbind(-1)
-        scores = (a*b*c*d)*quality
+        scores = result["scores"]
+        if hybrid:
+            # Reapply the four physical caps before selecting the command.
+            heads = result["heads"]
+            clear = (~v3.slow_contact(o, paths)).float()
+            drivable = torch.where(edge > .05, (-3*edge).exp(), 1.)*(features[..., 15] <= 0)
+            signal = ((features[..., 6] == 0) & (features[..., 7] == 0)).float()
+            caps = torch.stack((clear, drivable, signal, (-.2*features[..., 8]).exp()), -1)
+            safety = torch.minimum(heads[..., :4], caps)
+            weight = self.scorer.value_weight if value_weight is None else value_weight
+            quality = v3.total_score(torch.ones_like(safety), heads[..., 4:8], heads[..., 8], weight)
+            a, b, c, d = safety.unbind(-1)
+            scores = (a*b*c*d)*quality
+            result["heads"] = torch.cat((safety, heads[..., 4:]), -1)
+        if demand is not None:
+            scores = demand.prefer(o, scores, paths, result["controls"], features, cost)
         choice = scores.argmax(1)
-        u = take(result["controls"], choice)
-        angle = v3.rollout(o, u[:, None], False)[1][:, 0]
-        result.update(heads=torch.cat((safety, heads[..., 4:]), -1), scores=scores,
-                      choice=choice, traj=take(paths, choice),
-                      selected_controls=torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1))
+        if demand is not None:
+            selected = take(result.pop("applied"), choice)
+        else:
+            u = take(result["controls"], choice)
+            angle = v3.rollout(o, u[:, None], False)[1][:, 0]
+            selected = torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1)
+        result.update(scores=scores, choice=choice, traj=take(paths, choice), selected_controls=selected)
         return result
 
 
 class V3Driver:
     """입력 행 순서와 독립적인 고정 배치. 요청 이력과 레버는 풀에서 읽고 제출한 뒤에만 갱신한다."""
 
-    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True, graph_rows=None):
+    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True, graph_rows=None, cruise=True):
         size = batch_size
         self.expert = expert
         self.decoder = teacher.CoupledDecoder() if audit or expert else None
@@ -210,16 +222,25 @@ class V3Driver:
                 self.net = V4.from_checkpoint(state)
             else:
                 self.net = FrozenV3()
+                # Pre-stage-5 files have no learned terminal head. Their
+                # reference scores use the unfused tracker's FP32 rounding.
+                self.net.proposal.legacy_tracker = "scorer.value_head.0.weight" not in state["model"]
+                cruise = cruise and not self.net.proposal.legacy_tracker
                 load_stage12_r0(self.net, state)
         self.architecture = getattr(self.net, "architecture", "v3")
         self.net.half().cuda().eval()
         self.graph = None
-        self.host = torch.empty((WIDTH+10)*size, dtype=torch.float32, pin_memory=True)
+        from .v4 import RoadIntentProposal
+        self.cruise = cruise and (isinstance(self.net, FrozenV3) or isinstance(self.net.proposal, RoadIntentProposal))
+        if isinstance(self.net, FrozenV3):
+            self.net.cruise = self.cruise
+        self.width = DRIVING_WIDTH if self.cruise else WIDTH
+        self.host = torch.empty((self.width+10)*size, dtype=torch.float32, pin_memory=True)
         self.input = torch.empty_like(self.host, device="cuda")
-        end = WIDTH*size
-        self.rows = self.host[:end].view(size, WIDTH).numpy()
+        end = self.width*size
+        self.rows = self.host[:end].view(size, self.width).numpy()
         self.state = self.host[end:].view(torch.float64).view(size, 5).numpy()
-        self.obs = views(self.input[:end].view(size, WIDTH))
+        self.obs = views(self.input[:end].view(size, self.width))
         self.context = self.input[end:].view(torch.float64).view(size, 5)
         # Keep one graph for the whole pool. Large V4 batches reuse its scratch
         # space over consecutive tiles, including the diagnostic tensors.
@@ -227,14 +248,17 @@ class V3Driver:
         if self.graph_rows <= 0 or size % self.graph_rows:
             raise ValueError("그래프 행 수는 배치 크기의 약수여야 합니다.")
         self.tile = None
-        self.graph_input = self.input if size == self.graph_rows else self.input.new_empty((WIDTH+10)*self.graph_rows)
+        self.graph_input = self.input if size == self.graph_rows else self.input.new_empty((self.width+10)*self.graph_rows)
         self.events = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
         self.capture_s = 0.
 
     def _forward(self):
         n = self.graph_rows
-        obs = views(self.graph_input[:n*WIDTH].view(n, WIDTH))
-        context = self.graph_input[n*WIDTH:].view(torch.float64).view(n, 5)
+        rows = self.graph_input[:n*self.width].view(n, self.width)
+        obs = views(rows)
+        if self.cruise:
+            obs["cruise"] = rows[:, WIDTH:]
+        context = self.graph_input[n*self.width:].view(torch.float64).view(n, 5)
         self.result = self.net(obs, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
         return _output(self.result, obs, context, self.include_commands)
 
@@ -274,9 +298,9 @@ class V3Driver:
 
     def _load_tile(self, start):
         n = self.graph_rows
-        obs = self.input[:self.size*WIDTH].view(self.size, WIDTH)
-        self.graph_input[:n*WIDTH].view(n, WIDTH).copy_(obs[start:start+n])
-        self.graph_input[n*WIDTH:].view(torch.float64).view(n, 5).copy_(self.context[start:start+n])
+        obs = self.input[:self.size*self.width].view(self.size, self.width)
+        self.graph_input[:n*self.width].view(n, self.width).copy_(obs[start:start+n])
+        self.graph_input[n*self.width:].view(torch.float64).view(n, 5).copy_(self.context[start:start+n])
 
     def _replay_tiles(self):
         result, packed = self.tile
@@ -415,6 +439,10 @@ class V3Driver:
             else:
                 np.copyto(dst, obs[key])
         ego = obs["ego_hist"][-1]
+        if self.cruise:
+            # Archived training observations have no operator setting.
+            ref = obs["corridor"]
+            self.rows[0, WIDTH:] = obs.get("cruise", np.interp([0., ego[3]], ref[:, 4], ref[:, 15]))
         self.state[0] = ego[3], ego[6], 0, 0, 1
         a = self.replay(1)
         return int(a.choice[0]), a.scores[0].copy(), a.traj[0].copy(), a.controls[0].copy(), a.commands[0].copy() if a.commands is not None else None
@@ -432,7 +460,7 @@ class V3Driver:
                     wall_infer_ms=self.last["infer_ms"],
                     vram_alloc_mb=torch.cuda.memory_allocated()/2**20,
                     vram_reserved_mb=torch.cuda.memory_reserved()/2**20,
-                    checkpoint_id=self.checkpoint_id, value_weight=self.value_weight,
+                    checkpoint_id=self.checkpoint_id, value_weight=self.value_weight, cruise=self.cruise,
                     corridor_meta=views(self.rows[0])["corridor_meta"].tolist(),
                     zero_mask=self.last["choice_terms"]["zero_mask"],
                     packed=base64.b64encode(self.host.numpy()).decode("ascii"))

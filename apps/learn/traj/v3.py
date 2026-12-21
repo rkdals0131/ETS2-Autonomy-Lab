@@ -266,6 +266,8 @@ def rollout(o, commands, articulated=True):
 
 class Proposal(nn.Module):
     """GPU coupled decoder: lateral offsets at reached stations and bounded acceleration requests."""
+    legacy_tracker = False
+
     def __init__(self):
         super().__init__()
         self.queries = nn.Parameter(torch.randn(K, D)*.1)
@@ -275,7 +277,7 @@ class Proposal(nn.Module):
         self.register_buffer("side", torch.tensor([0., 1., -1.]*5+[0.]))
         self.register_buffer("accel", torch.tensor([-3., -1., 0., .5, 1.2]).repeat_interleave(3))
 
-    def lateral_profile(self, ref, at, residual):
+    def lateral_profile(self, ref, at, residual, demand=None):
         b = len(ref)
         u = (torch.arange(1, 9, device=ref.device)/4).clamp_max(1.)
         left, right = at[..., 8], at[..., 9]
@@ -306,7 +308,10 @@ class Proposal(nn.Module):
     def simulate(self, o, controls, articulated):
         return rollout(o, controls, articulated)
 
-    def forward(self, o, enc, articulated=True):
+    def cruise_limits(self):
+        return self.accel.float()[None]
+
+    def forward(self, o, enc, articulated=True, demand=None):
         scene, mask = enc
         b = len(scene)
         ref = o["corridor"]
@@ -318,7 +323,8 @@ class Proposal(nn.Module):
         residual = self.knots(h).float().view(b, K, 8, 2)
         cfg = CFG
         state = o["ego_hist"][:, -1]
-        request = self.requests(o, residual)
+        request = (self.requests(o, residual) if demand is None else
+                   demand.requests(o, self.cruise_limits(), residual))
         req = F.interpolate(torch.cat((request[..., :1], request), -1), size=81,
                             mode="linear", align_corners=True)[..., 1:].flatten(0, 1)
         # Same lag and steering law as tracker_seed, with a batched current-lane reference.
@@ -326,9 +332,10 @@ class Proposal(nn.Module):
         speed = rollout(o, controls.view(b, K, 80, 2), False)[0][..., 3].flatten(0, 1)
         s = speed.cumsum(1)*cfg.dt
         at = take(ref, station(ref, s.view(b, K, 80)[..., 9::10]).round().long())
-        lateral, dense = self.lateral_profile(ref, at, residual[..., 0])
+        lateral, dense = self.lateral_profile(ref, at, residual[..., 0], demand)
         knots = torch.stack((lateral, request), -1)
-        if speed.is_cuda and torch.is_inference_mode_enabled() and P.TRACKER_STEPS == 2 and speed.dtype == torch.float32:
+        if (not self.legacy_tracker and speed.is_cuda and torch.is_inference_mode_enabled()
+                and P.TRACKER_STEPS == 2 and speed.dtype == torch.float32):
             from .tracker_kernel import track
             rate = track(ref, speed, s, dense, state[:, 6], cfg, RIG, P.PURSUIT_S, P.PURSUIT_MIN_M,
                          P.PURSUIT_TAU_S, P.STEER_RATE_MAX)
@@ -531,13 +538,14 @@ def boundary_corners(paths, rig):
     return torch.cat((tractor.unsqueeze(-3), corners[..., 1:, :, :]), -3)
 
 
-def road_features(o, paths, corners):
+def road_features(o, paths, corners, *, clearance=False):
     ref = o["corridor"]
     s, offset = project(ref, corners)
     idx = station(ref, s).round().long()
     left, right = take(ref[..., 6:8], idx).unbind(-1)
     present = o["rig_bodies"][:, None, None, :, None, 9].bool()
-    outside = torch.maximum(offset-left, right-offset).masked_fill(~present, 0.).amax((-2, -1)).relu()
+    signed = torch.maximum(offset-left, right-offset).masked_fill(~present, -torch.inf).amax((-2, -1))
+    outside = signed.relu()
     peak = outside[..., 1:].amax(-1)
     recovering = (outside[..., -1] < outside[..., 0]) & (peak <= outside[..., 0])
     edge = torch.where(recovering, outside[..., -1], peak)
@@ -551,7 +559,12 @@ def road_features(o, paths, corners):
     excess = (paths[..., 3]-allowed).relu().sum(-1)*CFG.dt
     over, stop = signal_features(o, progress.amax(-1), paths[..., -1, 3], progress[..., -1])
     route = route_efficiency(o, progress, d, idx)
-    return edge, over, stop, excess, route, tail
+    result = edge, over, stop, excess, route, tail
+    if clearance:
+        # Retain a soft 20 cm margin over the first four seconds. Reuse the
+        # projection of every body, without changing the 5 cm edge test.
+        return result, (signed[..., 1:41]+.2).relu().mean(-1)
+    return result
 
 
 def route_efficiency(o, progress, d, idx):
@@ -582,7 +595,7 @@ def route_efficiency(o, progress, d, idx):
     return (earned/target.clamp_min(10.)).clamp(0., 1.)
 
 
-def physics(o, paths, controls, ids=None, world=None):
+def physics(o, paths, controls, ids=None, world=None, *, clearance=False):
     """Batch of arbitrary candidates. Four-channel archives lack articulation only."""
     if paths.shape[-1] == 4:
         replay, _ = rollout(o, controls)
@@ -596,7 +609,10 @@ def physics(o, paths, controls, ids=None, world=None):
     else:
         traffic = interactions(o, ids, centers, yaw, world, short)
     corners = boundary_corners(paths, rig)
-    edge, over, stop, excess, progress, tail = road_features(o, paths, corners)
+    road = road_features(o, paths, corners, clearance=clearance)
+    if clearance:
+        road, cost = road
+    edge, over, stop, excess, progress, tail = road
     state = o["ego_hist"][:, None, -1]
     def derivative(x, start):
         return torch.diff(x, dim=-1, prepend=start.expand_as(x[..., :1]))/CFG.dt
@@ -611,9 +627,10 @@ def physics(o, paths, controls, ids=None, world=None):
     valid = o["prev_valid"][:, None, :4]
     err = (short[:, :, :4, :2]-o["prev_plan"][:, None, :4, :2]).norm(dim=-1)
     continuity = (valid*err).sum(-1)/valid.sum(-1).clamp_min(1)
-    return torch.stack((*traffic[:5], edge, over, stop, excess, progress,
-                        acc.square().mean(-1), lat.abs().amax(-1), jerk.square().mean(-1),
-                        steer.abs().amax(-1), continuity, tail, *traffic[5:]), -1)
+    features = torch.stack((*traffic[:5], edge, over, stop, excess, progress,
+                            acc.square().mean(-1), lat.abs().amax(-1), jerk.square().mean(-1),
+                            steer.abs().amax(-1), continuity, tail, *traffic[5:]), -1)
+    return (features, cost) if clearance else features
 
 
 def terminal_features(o, paths):
@@ -741,9 +758,9 @@ class V3(Forecast):
         self.encoder.load_state_dict({k[8:]: v for k, v in checkpoint["model"].items() if k.startswith("encoder.")})
         self.world.load_state_dict({k[6:]: v for k, v in checkpoint["model"].items() if k.startswith("world.")})
 
-    def forward(self, o, hybrid=False, value_weight=None, empty=False):
+    def forward(self, o, hybrid=False, value_weight=None, empty=False, demand=None):
         enc = self.encoder(o)
-        knots, paths, controls, angle = self.proposal(o, enc)
+        knots, paths, controls, angle = self.proposal(o, enc, demand=demand)
         ids = world = None
         if not empty:
             ids = relevant(o, paths)
@@ -759,6 +776,8 @@ class V3(Forecast):
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, controls[..., 1]), -1)
         result = dict(knots=knots, paths=paths, controls=controls, features=features, heads=heads,
                       scores=scores, choice=choice, traj=take(paths, choice), selected_controls=take(applied, choice))
+        if demand is not None:
+            result["applied"] = applied
         if world is not None:
             result.update(ids=ids, active=world[2], future=world[0][:, :K], logits=world[1][:, :K])
         return result
