@@ -565,9 +565,10 @@ def load(out, runs, route_root=None, timelines=None):
             timelines[r["name"]] = d, trace, alignment, data
         policy = m.get("policy") or {}
         plans = replanning(d, driving=data)
-        rows.append({"traffic": "empty" if "--no-traffic" in args else "traffic",
+        rows.append({"traffic": "empty" if "--no-traffic" in args and "--inject" not in args else "traffic",
                      "model": r.get("model"), "case": r.get("case"),
-                     "quality": quality.measure(trace, data, m.get("sim_s", 0.), alignment),
+                     "quality": quality.measure(trace, data, m.get("sim_s", 0.), alignment) | quality.episode(m),
+                     "toll": quality.toll_result(m.get("toll")),
                      "edge_events_5cm": policy.get("edge_events_5cm"), "all_zero": policy.get("all_zero"),
                      "name": r["name"], "base": r["base"], "strip": r["strip"], "route_kind": r["route_kind"], "seed": r["seed"],
                      "policy": r["policy"], "end": end, "sim_end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),

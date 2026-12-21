@@ -1,7 +1,7 @@
 """Development diagnostics for closed_loop. Missing observations stay unscored."""
 import gzip
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -87,6 +87,25 @@ def exits(d, progress, change, centered):
     return out
 
 
+def toll_result(toll):
+    if not toll:
+        return None
+    failed = [k for k in ("wrong_booth", "booth_contact", "unpaid_pass", "toll_deadlock", "press_mismatch",
+                          "post_unconstrained") if toll[k]]
+    if toll["passed_s"] < 0:
+        failed.append("no_passage")
+    return dict(toll, failures=failed, passed=not failed)
+
+
+def episode(metrics):
+    """50 Hz summaries share the same denominators for the teacher and both policy modes."""
+    q = metrics.get("driving_quality")
+    if not q:
+        return {}
+    return dict(q, free_road_efficiency=fraction(q["open_m"], q["target_m"]),
+                slow_open_ratio=fraction(q["slow_s"], q["open_s"]))
+
+
 def measure(trace, data, end, alignment=None):
     out = {}
     if trace is not None and len(trace) > 1:
@@ -139,7 +158,9 @@ def measure(trace, data, end, alignment=None):
     return out
 
 
-TOTALS = ("collisions", "reds", "stopped_s", "emergencies", "ai_brakes", "ai_brakes_over_3", "all_zero", "edge_events_5cm",
+TOLL_COUNTS = ("wrong_booth", "booth_contact", "unpaid_pass", "toll_deadlock", "activate_presses",
+               "post_toll_emergency", "post_unconstrained", "press_mismatch")
+TOTALS = TOLL_COUNTS + ("open_s", "slow_s", "open_m", "target_m", "corner_open_s", "corner_hesitation", "collisions", "reds", "stopped_s", "emergencies", "ai_brakes", "ai_brakes_over_3", "all_zero", "edge_events_5cm",
           "zero_segments", "zero_returns", "zero_s", "edge_segments", "edge_returns", "edge_s",
           "exits", "entered", "passed_exit", "observed_exit", "directed", "available", "selected",
           "required_frames", "available_frames", "selected_frames")
@@ -156,14 +177,25 @@ def aggregate(rows):
     result = {}
     for key, runs in groups.items():
         values = defaultdict(list)
+        changes, withdrawals = Counter(), Counter()
         for r in runs:
+            if r.get("toll"):
+                for field in TOLL_COUNTS:
+                    values[field].append(int(r["toll"][field]))
             for section in ({k: r.get(k) for k in TOTALS+PEAK}, r.get("comfort"), r.get("replanning"), r["quality"]):
                 for k, v in (section or {}).items():
-                    if v is not None:
+                    if k == "lane_change_stats":
+                        changes.update({name: int(count) for name, count in v.items() if name != "withdrawn"})
+                        withdrawals.update(v["withdrawn"])
+                    elif k not in ("launch_times_s", "launch_s", "launch_throttle") and v is not None:
                         values[k].append(v)
         row = dict(runs=len(runs), arrived=sum(r["end"] == "arrived" for r in runs))
         for k, vs in values.items():
             row[k] = sum(vs) if k in TOTALS else max(vs) if k in PEAK else float(np.mean(vs))
+        if "open_s" in row:
+            row.update(free_road_efficiency=fraction(row["open_m"], row["target_m"]),
+                       slow_open_ratio=fraction(row["slow_s"], row["open_s"]),
+                       lane_change_stats=dict(changes, withdrawn=dict(withdrawals)))
         if row.get("exits"):
             for k, den in (("directed","exits"), ("available","exits"), ("selected","available"),
                            ("entered","exits"), ("passed_exit","observed_exit"),
@@ -176,6 +208,8 @@ def aggregate(rows):
 def table(groups):
     lines = ["", "## Driving quality", "", "Episode means, event totals and worst peaks. Missing data shown as –.", ""]
     for keys in (("runs", "arrived", "collisions", "reds", "edge_events_5cm", "edge_s", "edge_longest_s", "edge_returns"),
+                 ("open_s", "free_road_efficiency", "slow_open_ratio", "corner_hesitation"),
+                 TOLL_COUNTS,
                  ("all_zero", "zero_s", "zero_longest_s", "zero_segments", "zero_returns", "stopped_s",
                   "emergencies", "ai_brakes", "ai_brakes_over_3", "ai_max_decel"),
                  ("exits", "directed_pct", "available_pct", "selected_pct", "entered_pct", "margin_m", "passed_exit_pct"),

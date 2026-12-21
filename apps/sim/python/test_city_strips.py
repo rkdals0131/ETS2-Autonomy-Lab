@@ -55,6 +55,30 @@ class StripTools(unittest.TestCase):
         self.assertTrue(closed_loop.finished(dict(route_kind="own", end="arrived")))
         self.assertTrue(closed_loop.finished(dict(route_kind="turn", end="lane_end")))
 
+    def test_toll_verdict(self):
+        """실제 통과가 없거나 트럭 불가 부스로 진입한 주행은 실패한다. [집계](driving_quality.py)"""
+        import driving_quality as quality
+        gate = dict.fromkeys(quality.TOLL_COUNTS, 0)
+        self.assertFalse(quality.toll_result(dict(gate, passed_s=-1))["passed"])
+        self.assertFalse(quality.toll_result(dict(gate, passed_s=10, wrong_booth=True))["passed"])
+        self.assertTrue(quality.toll_result(dict(gate, passed_s=10))["passed"])
+
+    def test_open_road_summary(self):
+        """관측 시간이 다른 주행의 거리와 시간을 합치고 철회 원인을 보존한다. [집계](driving_quality.py)"""
+        import driving_quality as quality
+        rows = []
+        for seconds, speed in [(1, 0), (3, 10)]:
+            measured = dict(open_s=seconds, slow_s=seconds if not speed else 0, open_m=speed*seconds,
+                            target_m=10*seconds, corner_hesitation=int(not speed), launch_times_s=[-1]*4,
+                            lane_change_stats=dict(requested=1, withdrawn={"turn signal on for 3 s": 1}))
+            rows.append(dict(traffic="empty", policy="teacher", end="arrived",
+                             quality=quality.episode({"driving_quality": measured})))
+        summary, = quality.aggregate(rows).values()
+        self.assertEqual(summary["free_road_efficiency"], 75)
+        self.assertEqual(summary["slow_open_ratio"], 25)
+        self.assertEqual(summary["corner_hesitation"], 1)
+        self.assertEqual(summary["lane_change_stats"]["withdrawn"], {"turn signal on for 3 s": 2})
+
     def test_fallback_intervals(self):
         """A run ending under fallback has no final recovery. [Diagnostics](driving_quality.py)"""
         import driving_quality

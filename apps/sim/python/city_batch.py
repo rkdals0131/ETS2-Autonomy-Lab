@@ -137,10 +137,17 @@ def batch_output(run):
         args = copy(args)
         root = Path(args.out).resolve()
         root.mkdir(parents=True, exist_ok=True)
+        if any((root / filename).exists() for filename in ("episodes.jsonl", "summary.json", "summary.md")):
+            raise FileExistsError("기존 요약이 있습니다. 새 출력 경로를 지정하세요.")
         with tempfile.TemporaryDirectory(dir=root, prefix='batch-') as scratch:
             args.out = scratch
             args.summary_root = Path(scratch).resolve()
-            return run(args)
+            result = run(args)
+            for name in ("summary.json", "summary.md"):
+                source = args.summary_root / name
+                if source.exists():
+                    source.rename(root / name)
+            return result
     return execute
 
 
@@ -178,6 +185,17 @@ def record_run(history, args, run, started, code, failed=False):
         m = {}
     metrics = {k:m[k] for k in ('end_reason','sim_s','distance_m','collisions','red_violations',
                                   'acc_emergencies','seed','execution') if k in m}
+    import driving_quality
+    metrics["quality"] = driving_quality.episode(m)
+    if "toll" in m:
+        metrics["toll"] = driving_quality.toll_result(m["toll"])
+    if "injections" in m:
+        metrics["injections"] = m["injections"]
+    if "all_zero" in m.get("policy", {}):
+        metrics["all_zero"] = m["policy"]["all_zero"]
+    if getattr(args, "summary_only", False):
+        with (args.summary_root.parent / "episodes.jsonl").open("a", encoding="utf8") as summary:
+            summary.write(json.dumps(dict(name=run["name"], **metrics), ensure_ascii=False)+"\n")
     if 'gate_frames' in m.get('policy', {}):
         metrics['gate_frames'] = m['policy']['gate_frames']
         metrics['age_ms'] = m['policy'].get('age_ms', {})
