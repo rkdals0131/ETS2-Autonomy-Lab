@@ -116,6 +116,7 @@ struct Mover {
 struct Vehicle {
     uint64_t id=0;int kind=0;            // 0 car, 1 van, 2 bus or rigid truck
     std::vector<int> plan;double s=0,v=0,a=0;std::vector<int> back;   // back: lanes passed, latest first
+    int lane_at(int index) const {return index<0?back[-index-1]:plan[index];}
     double length=4.5,width=1.9,v0=13.9;
     double road_factor=0;               // fixed driver preference across lanes, zero for fixed-speed traffic
     sim::IdmParams idm;
@@ -175,8 +176,6 @@ public:
     void objects(double x,double y,double radius,std::vector<TrafficObject>& out) const;
     // Box of one vehicle: centre (its in-lane shift included), yaw, z of its front.
     Pose box(const Vehicle& v) const;
-    // The point r along a plan from plan[0]'s start (negative: back over the lanes passed).
-    Pose rear_pose(int lane,double r,const std::vector<int>& back) const;
     std::vector<Vehicle> vehicles;
     // Counts. S51: injected vehicles put on and gone (not in spawned, despawned).
     long long spawned=0,despawned=0,forced_goes=0,red_passes=0,injected=0,injected_gone=0;
@@ -192,7 +191,7 @@ public:
     // or NaN when the plan does not reach it.
     double along(const std::vector<int>& plan,double s,int lane,double s_lane) const;
     // A lane's curve speed (m/s) at s, from the precomputed profile.
-    double curve_speed(int lane,double s) const;
+    double curve_speed(int lane,double s,int entry=-1) const;
     // S51: put the injection's vehicle on the lanes now with this id (its own random draws: the other traffic
     // is not changed); false when there is no room at its place yet (the caller tries again) or no such lane
     // (error says which).
@@ -212,7 +211,11 @@ private:
     std::vector<std::vector<Occ>> occ_;            // per lane, sorted by front
     std::vector<int> occ_lanes_;                   // the lanes whose occ_ is not empty
     mutable std::vector<Pose> corridor_path_;      // corridor()'s path samples
-    std::vector<std::vector<float>> vcurve_;       // per lane, every 2.5 m
+    // Negative plan indices address the lanes already traversed, latest first.
+    int entry_of(const Vehicle& v,int index) const;
+    Pose on_plan(const Vehicle& v,int index,double s) const;
+    size_t entry_history_=0;
+    std::vector<std::vector<std::vector<float>>> vcurve_;  // lane, entry+1 (0 original), every 2.5 m
     std::vector<double> spawn_rate_;               // per entry, vehicles per second
     std::vector<char> ai_lane_;                    // per lane: the AI may drive it (S47: not a no_vehicles road)
     std::vector<std::pair<uint64_t,uint64_t>> contacts_;

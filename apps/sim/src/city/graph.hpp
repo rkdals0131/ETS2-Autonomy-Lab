@@ -41,7 +41,13 @@ struct Lane {
     double length=0;            // 2D
     std::vector<int> next,prev;
     // 어긋난 진입로에서 시작하는 중심선. 같은 s에서 원래 차로의 신호와 교통 정보를 사용한다.
-    struct Entry {int from;double start,span;std::vector<LanePoint> points;};
+    struct Entry {
+        int from;double start,span;
+        std::vector<LanePoint> points;
+        // 같은 곡선을 거쳐도 다음 분기에 따라 연결 길이가 달라질 수 있다.
+        std::vector<int> path;
+        int part;
+    };
     std::vector<Entry> entries;
     int left=-1,right=-1;
     std::vector<Semaphore> semaphores;

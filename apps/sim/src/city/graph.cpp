@@ -252,10 +252,10 @@ void Graph::add_entry(int from,int to) {
                 auto& target=lanes[path[i]];
                 auto& entries=target.entries;
                 const bool present=std::any_of(entries.begin(),entries.end(),[&](const auto& e) {
-                    return e.from==from && e.start==at && e.span==span;
+                    return e.from==from && e.path==path;
                 });
                 if(!present && span>0) {
-                    auto& link=entries.emplace_back(Lane::Entry{from,at,span,target.points});
+                    auto& link=entries.emplace_back(Lane::Entry{from,at,span,target.points,path,int(i)});
                     for(size_t k=0;k<arc.size() && arc[k]<span;++k) {
                         auto& p=link.points[k];
                         const double u=arc[k]/span,w=1-u*u*(3-2*u);

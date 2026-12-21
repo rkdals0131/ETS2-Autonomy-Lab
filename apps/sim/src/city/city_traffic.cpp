@@ -55,15 +55,19 @@ void CityTraffic::reset(const Graph* graph,const Signals* signals,const TrafficP
     ego_releases=short_stops=0;
     const auto& lanes=g_->lanes;
     occ_.assign(lanes.size(),{});occ_lanes_.clear();
-    vcurve_.assign(lanes.size(),{});
+    vcurve_.assign(lanes.size(),{});entry_history_=0;
     for(size_t i=0;i<lanes.size();++i) {
         const auto& lane=lanes[i];
-        for(double s=0;s<=lane.length+2.5;s+=2.5) {
-            const double w=3;
-            const double h1=g_->heading(int(i),std::max(0.0,s-w)),h2=g_->heading(int(i),std::min(lane.length,s+w));
-            const double span=std::min(lane.length,s+w)-std::max(0.0,s-w);
-            const double kappa=span>1?std::abs(std::remainder(h2-h1,2*std::numbers::pi))/span:0;
-            vcurve_[i].push_back(float(kappa>1e-4?std::min(40.0,std::sqrt(p_.lateral_accel_mps2/kappa)):40.0));
+        for(int entry=-1;entry<int(lane.entries.size());++entry) {
+            auto& curve=vcurve_[i].emplace_back();
+            if(entry>=0) entry_history_=std::max(entry_history_,lane.entries[entry].path.size());
+            for(double s=0;s<=lane.length+2.5;s+=2.5) {
+                const double low=std::max(0.0,s-3),high=std::min(lane.length,s+3);
+                const double h1=g_->heading(int(i),low,entry),h2=g_->heading(int(i),high,entry);
+                const double span=high-low;
+                const double kappa=span>1?std::abs(std::remainder(h2-h1,2*std::numbers::pi))/span:0;
+                curve.push_back(float(kappa>1e-4?std::min(40.0,std::sqrt(p_.lateral_accel_mps2/kappa)):40.0));
+            }
         }
     }
     // S47: the game's AI keeps off roads whose traffic lane type is no_vehicles (C1 class); a prefab curve is
@@ -84,8 +88,8 @@ void CityTraffic::reset(const Graph* graph,const Signals* signals,const TrafficP
         spawn_rate_.push_back(ai_lane_[size_t(e)]?(lanes[size_t(e)].route_item?p_.spawn_per_hour_route:p_.spawn_per_hour_branch)/3600:0.0);
 }
 
-double CityTraffic::curve_speed(int lane,double s) const {
-    const auto& v=vcurve_[size_t(lane)];
+double CityTraffic::curve_speed(int lane,double s,int entry) const {
+    const auto& v=vcurve_[size_t(lane)][entry+1];
     if(v.empty()) return 40;
     const size_t i=size_t(std::clamp(s/2.5,0.0,double(v.size()-1)));
     return v[i];
@@ -288,7 +292,7 @@ void CityTraffic::leader(const Vehicle& v,int self,double& gap,double& speed,int
 // predicted ones too while the vehicle gives way at a merge ahead (Vehicle::merge_ahead).
 void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,int* source) const {
     constexpr double corridor_m=30,step=2;
-    const auto front=g_->at(v.plan[0],v.s);
+    const auto front=on_plan(v,0,v.s);
     {
         const double look=std::max(p_.ego_look_m,v.v*v.v/(2*2.0)+10);
         double sp;bool predicted=false;
@@ -307,7 +311,7 @@ void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,i
         for(double d=0;d<=corridor_m;d+=step) {
             while(idx<v.plan.size() && base+g_->lanes[size_t(v.plan[idx])].length<d) {base+=g_->lanes[size_t(v.plan[idx])].length;++idx;}
             if(idx>=v.plan.size()) break;
-            auto p=g_->at(v.plan[idx],d-base);
+            auto p=on_plan(v,int(idx),d-base);
             p.x-=v.shift*std::sin(p.yaw);p.y+=v.shift*std::cos(p.yaw);
             path.push_back(p);
         }
@@ -346,7 +350,7 @@ double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swep
     if(predicted) *predicted=false;
     if(!ego_ || ego_reach_.empty() || v.plan.empty()) return INFINITY;
     constexpr double step=2;
-    const auto front=g_->at(v.plan[0],v.s);
+    const auto front=on_plan(v,0,v.s);
     bool near=false;
     for(const auto& r:ego_reach_) near|=r.r>0 && std::hypot(r.x-front.x,r.y-front.y)<r.r+to+5;
     if(!near) return INFINITY;
@@ -365,7 +369,7 @@ double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swep
         const double d=a+step/2;
         while(idx<v.plan.size() && base+g_->lanes[size_t(v.plan[idx])].length<d) {base+=g_->lanes[size_t(v.plan[idx])].length;++idx;}
         if(idx>=v.plan.size()) break;
-        auto p=g_->at(v.plan[idx],d-base);
+        auto p=on_plan(v,int(idx),d-base);
         p.x-=v.shift*std::sin(p.yaw);p.y+=v.shift*std::cos(p.yaw);
         const Box P{p.x,p.y,p.yaw,step+.1,v.width+pad};
         const double t_in=travel_time(a,v.v,launch,vmax),t_out=travel_time(a+step+v.length,v.v,launch,vmax);
@@ -392,7 +396,7 @@ double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swep
 double CityTraffic::ego_path_in_way(const Vehicle& v,double to) const {
     if(!ego_ || path_reach_.empty() || v.plan.empty() || !(to>0)) return INFINITY;
     constexpr double step=2;
-    const auto front=g_->at(v.plan[0],v.s);
+    const auto front=on_plan(v,0,v.s);
     bool near=false;
     for(const auto& r:path_reach_) near|=r.r>0 && std::hypot(r.x-front.x,r.y-front.y)<r.r+to+5;
     if(!near) return INFINITY;
@@ -410,7 +414,7 @@ double CityTraffic::ego_path_in_way(const Vehicle& v,double to) const {
         const double d=a+step/2;
         while(idx<v.plan.size() && base+g_->lanes[size_t(v.plan[idx])].length<d) {base+=g_->lanes[size_t(v.plan[idx])].length;++idx;}
         if(idx>=v.plan.size()) break;
-        auto p=g_->at(v.plan[idx],d-base);
+        auto p=on_plan(v,int(idx),d-base);
         p.x-=v.shift*std::sin(p.yaw);p.y+=v.shift*std::cos(p.yaw);
         const Box P{p.x,p.y,p.yaw,step+.1,v.width+2*p_.short_clear_m},Pp{p.x,p.y,p.yaw,step+.1,v.width+2*p_.short_pass_m};
         for(size_t k=0;k<ego_->size();++k) {
@@ -461,7 +465,7 @@ double CityTraffic::shift_for_ego(const Vehicle& v) const {
     const auto& L=g_->lanes[size_t(v.plan[0])];
     const double room=std::min(1.0,(L.width-v.width)/2-.05);
     if(room<.05) return 0;
-    const auto front=g_->at(v.plan[0],v.s);
+    const auto front=on_plan(v,0,v.s);
     bool near=false;
     for(const auto& r:ego_reach_) near|=r.r>0 && std::hypot(r.x-front.x,r.y-front.y)<r.r+45;
     if(!near) return 0;
@@ -470,10 +474,10 @@ double CityTraffic::shift_for_ego(const Vehicle& v) const {
     {
         double base=-v.s;size_t idx=0;
         for(double d=-v.length;d<=40;d+=2) {
-            if(d<0) {path.push_back(rear_pose(v.plan[0],v.s+d,v.back));continue;}
+            if(d<0) {path.push_back(on_plan(v,0,v.s+d));continue;}
             while(idx<v.plan.size() && base+g_->lanes[size_t(v.plan[idx])].length<d) {base+=g_->lanes[size_t(v.plan[idx])].length;++idx;}
             if(idx>=v.plan.size()) break;
-            path.push_back(g_->at(v.plan[idx],d-base));
+            path.push_back(on_plan(v,int(idx),d-base));
         }
     }
     const double band=v.width/2+p_.shift_clear_m;
@@ -525,7 +529,7 @@ double CityTraffic::free_speed(const Vehicle& v) const {
         while(idx<v.plan.size() && base+g_->lanes[size_t(v.plan[idx])].length<d) {base+=g_->lanes[size_t(v.plan[idx])].length;++idx;}
         if(idx>=v.plan.size()) break;
         // Reuse the curve braking preview for a slower road ahead.
-        double vc=curve_speed(v.plan[idx],d-base);
+        double vc=curve_speed(v.plan[idx],d-base,entry_of(v,int(idx)));
         if(idx && v.road_factor>0) vc=std::min(vc,desired_speed(v,v.plan[idx]));
         v0=std::min(v0,std::sqrt(vc*vc+2*1.5*d));
     }
@@ -644,7 +648,7 @@ double CityTraffic::decide_stop(Vehicle& v,int self,const std::vector<Mover>& eg
             for(int m=0;m<int(vehicles.size());++m) {
                 if(m==self) continue;
                 const auto& w=vehicles[size_t(m)];
-                const auto p=g_->at(w.plan[0],w.s);
+                const auto p=on_plan(w,0,w.s);
                 if(std::hypot(p.x-zone.x,p.y-zone.y)>140) continue;
                 // S47: queued behind this vehicle on its lanes: it cannot reach the zone first (drive2 and
                 // drive4-road2 stood: a queue's head gave way to the vehicle behind it).
@@ -797,7 +801,8 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
         v.shift+=std::clamp(v.shift_target-v.shift,-p_.shift_rate_mps*dt,p_.shift_rate_mps*dt);
         while(!v.plan.empty() && v.s>g_->lanes[size_t(v.plan[0])].length) {
             v.s-=g_->lanes[size_t(v.plan[0])].length;v.back.insert(v.back.begin(),v.plan[0]);v.plan.erase(v.plan.begin());
-            if(v.back.size()>6) v.back.pop_back();
+            // Keep the approach to a multi-part entry under the rear as well.
+            if(v.back.size()>6+entry_history_) v.back.pop_back();
         }
         if(v.plan.empty()) continue;
         const auto& l=g_->lanes[size_t(v.plan[0])];
@@ -814,7 +819,7 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
     vehicles.erase(std::remove_if(vehicles.begin(),vehicles.end(),[&](const Vehicle& v){
         if(v.plan.empty()) return true;
         if(!centre || !decide || v.injected) return false;
-        const auto a=g_->at(v.plan[0],v.s);
+        const auto a=on_plan(v,0,v.s);
         return std::hypot(a.x-(*centre)[0],a.y-(*centre)[1])>p_.exit_radius_m;
     }),vehicles.end());
     despawned+=(long long)(before-vehicles.size())-gone_injected;injected_gone+=gone_injected;
@@ -893,6 +898,7 @@ Injection parse_injection(const std::string& text) {
 
 bool CityTraffic::inject(const Injection& spec,uint64_t id,const std::vector<Mover>& ego,std::string* error) {
     const auto fail=[&](const std::string& e) {if(error) *error=e;return false;};
+    Vehicle v;
     std::vector<int> chain;double s=0;
     if(!spec.lane.empty()) {
         const int target=g_->find(spec.lane);
@@ -918,15 +924,20 @@ bool CityTraffic::inject(const Injection& spec,uint64_t id,const std::vector<Mov
         }
         if(best.lane<0) return fail("no lane near the injection's place");
         chain={best.lane};s=best.s;
+        if(best.entry>=0) {
+            const auto& e=g_->lanes[best.lane].entries[best.entry];
+            for(int i=e.part-1;i>=0;--i) v.back.push_back(e.path[i]);
+            v.back.push_back(e.from);
+            chain.assign(e.path.begin()+e.part,e.path.end());
+        }
     }
-    Vehicle v;
     v.id=id;v.kind=spec.kind;v.injected=true;v.standing=spec.standing;
     v.length=std::isfinite(spec.length_m)?spec.length_m:spec.kind==2?11.0:spec.kind==1?6.0:4.4;
     v.width=spec.kind==2?2.5:spec.kind==1?2.1:1.85;
     v.v0=std::max(.5,spec.speed_kmh/3.6);
     v.idm={v.v0,spec.kind==2?1.8:1.3,2.0,spec.kind==2?1.0:1.5,2.0};
     v.plan=chain;v.s=std::max(s,std::min(v.length,g_->lanes[size_t(chain.front())].length));
-    v.v=spec.standing?0.0:std::min(v.v0,double(curve_speed(chain.front(),v.s)));
+    v.v=spec.standing?0.0:std::min(v.v0,curve_speed(chain.front(),v.s,entry_of(v,0)));
     extend_plan(v);
     // Room: no vehicle (or the ego) within its length and 8 m ahead, nor its box on the ego's.
     build_occupancy(ego);
@@ -948,17 +959,32 @@ bool CityTraffic::inject(const Injection& spec,uint64_t id,const std::vector<Mov
     return true;
 }
 
-Pose CityTraffic::rear_pose(int lane,double r,const std::vector<int>& back) const {
-    for(const int b:back) {
-        if(r>=0) break;
-        lane=b;r+=g_->lanes[size_t(b)].length;
+// Pick the connection by the actual incoming lane and planned branch. Nearest
+// geometry would exchange the paths of two vehicles entering the same prefab.
+int CityTraffic::entry_of(const Vehicle& v,int index) const {
+    const auto& entries=g_->lanes[v.lane_at(index)].entries;
+    for(int k=0;k<int(entries.size());++k) {
+        const auto& e=entries[k];
+        const int first=index-e.part;
+        if(first-1 < -int(v.back.size()) || v.lane_at(first-1)!=e.from) continue;
+        int j=0;
+        while(j<int(e.path.size()) && first+j<int(v.plan.size()) && v.lane_at(first+j)==e.path[j]) ++j;
+        if(j==int(e.path.size()) || first+j==int(v.plan.size())) return k;
     }
-    return g_->at(lane,r);
+    return -1;
+}
+
+Pose CityTraffic::on_plan(const Vehicle& v,int index,double s) const {
+    while(s<0 && index>-int(v.back.size())) {
+        --index;
+        s+=g_->lanes[v.lane_at(index)].length;
+    }
+    return g_->at(v.lane_at(index),s,entry_of(v,index));
 }
 
 Pose CityTraffic::box(const Vehicle& v) const {
-    const auto front=g_->at(v.plan[0],v.s);
-    const Pose rear=rear_pose(v.plan[0],v.s-v.length,v.back);
+    const auto front=on_plan(v,0,v.s);
+    const Pose rear=on_plan(v,0,v.s-v.length);
     Pose out;
     out.x=(front.x+rear.x)/2;out.y=(front.y+rear.y)/2;out.z=front.z;
     out.yaw=std::hypot(front.x-rear.x,front.y-rear.y)>.5?std::atan2(front.y-rear.y,front.x-rear.x):front.yaw;

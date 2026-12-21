@@ -630,6 +630,35 @@ void CityGraphOffset() {
     sim.step();
     CHECK(sim.ego_lane()<0);
     CHECK_NEAR(g.nearest_edge(121,4.5,8),2.25,.01);
+
+    // 에르푸르트에서 앞범퍼만 새 중심선으로 튀어 평행한 차가 옆을 덮쳤다.
+    // 이음을 걸친 앞뒤와 다음 곡선에도 실제로 들어온 차로의 선을 적용한다.
+    city::TrafficParams p;p.spawn=false;
+    city::CityTraffic traffic;traffic.reset(&g,&sim.signals(),p,1);
+    auto v=car(1,g.find("j0"),.1,10);
+    v.plan.push_back(g.find("j1"));v.back={g.find("a")};
+    const auto across=traffic.box(v);
+    CHECK_NEAR(across.y,4.5,.01);
+    CHECK(std::abs(across.yaw)<.01);
+    v.plan={g.find("j1")};v.back={g.find("j0"),g.find("a")};
+    CHECK(traffic.box(v).y>4.3);
+    v.back.back()=g.find("b");
+    CHECK_NEAR(traffic.box(v).y,0,.01);
+    // 좌표로 주입해도 앞범퍼를 매칭한 진입로에서 시작한다.
+    city::Injection at;at.x=28.125;at.y=3.797;at.standing=true;
+    CHECK(traffic.inject(at,1,{}));
+    if(!traffic.vehicles.empty()) CHECK(traffic.box(traffic.vehicles.front()).y>3.7);
+
+    // 다음 곡선을 미리 보는 간격 검사도 실제 진입 경로에 선 차만 피한다.
+    for(double y:{0.,4.5}) {
+        traffic.reset(&g,&sim.signals(),p,1);
+        auto approaching=car(2,g.find("a"),295,10);
+        approaching.plan={g.find("a"),g.find("j0"),g.find("j1")};
+        traffic.vehicles.push_back(approaching);
+        city::Mover stopped;stopped.ego=true;stopped.boxes={{12,y,0,4.5,1.9}};
+        traffic.step(.02,0,{stopped});
+        CHECK(y==0?traffic.vehicles.front().a>0:traffic.vehicles.front().a<0);
+    }
 }
 
 // A continuous run used to stop updating its road after 1,418.5 s. Hold at
