@@ -1137,10 +1137,14 @@ void CitySim::update_tolls(bool pressed,bool emergency) {
         double car=-INFINITY,rear=INFINITY;
         uint64_t first=0;
         for(const auto& v:traffic_.vehicles) {
-            const auto p=graph_.at(v.plan.front(),v.s);
-            if(v.id==gate.owner) rear=along(p.x,p.y)-v.length;
-            if(std::abs(side(p.x,p.y))>b.half_width || std::cos(p.yaw-b.yaw)<.7) continue;
-            const double d=along(p.x,p.y);
+            // Two approaches can share a curve id. Use the same body as
+            // collision detection, including its entry path and lateral shift.
+            const auto p=traffic_.box(v);
+            const double heading=p.yaw-b.yaw,forward=std::cos(heading);
+            const double centre=along(p.x,p.y),half=v.length*.5;
+            if(v.id==gate.owner) rear=centre-half*forward;
+            if(forward<.7 || std::abs(side(p.x,p.y)+half*std::sin(heading))>b.half_width) continue;
+            const double d=centre+half*forward;
             if(d>=-10 && d<=0 && d>car && v.v<.3 && !v.standing) {first=v.id;car=d;}
         }
         if(open) {

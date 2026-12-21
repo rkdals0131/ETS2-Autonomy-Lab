@@ -12,6 +12,8 @@
 
 지도에서 확인한 트럭용 수동 시간제 부스에서는 결제 응답이 없어도 7초 동안 개방을 기다린다. 그 뒤 정차 확인 시간까지 지나고 여전히 닫혀 있을 때만 재시도한다. 실제 정지·결제·재개방은 [부스 시험](../ros2/src/ets2_autonomy/test/barrier_destination_test.cpp)과 [지연 합류 계획](../apps/sim/python/reproduction_plan.py)으로 확인한다.
 
+닫힌 부스의 [대기열 판정](../apps/sim/src/city/city_sim.cpp)은 진입 차로가 같은 곡선 번호로 이어질 때도 [주변 차량](../apps/sim/src/city/city_traffic.cpp)의 실제 차체를 기준으로 한다. 정지한 차량의 앞범퍼가 있는 부스만 개방하고 그 차량의 후미가 지나면 다시 닫는다.
+
 [부스 선택](../bridge/map_lane_provider/Program.cs) · [지도 추종 시험](../bridge/map_lane_provider/FollowCheck.cs) · [차단기 상태](../apps/sim/src/city/signals.hpp) · [정지 판단](../ros2/src/ets2_autonomy/src/planning/barrier_stop.cpp) · [결제 조건](../ros2/src/ets2_autonomy/src/planning/toll_activate.hpp) · [도시 모의시험](../apps/sim/tests/city_test.cpp)
 
 ## 자동주차

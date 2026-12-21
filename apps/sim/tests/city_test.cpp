@@ -659,6 +659,27 @@ void CityGraphOffset() {
         traffic.step(.02,0,{stopped});
         CHECK(y==0?traffic.vehicles.front().a>0:traffic.vehicles.front().a<0);
     }
+
+    // 같은 곡선 번호를 공유해도 옆 부스 앞의 정차로 내 부스가 열리면 안 된다.
+    // 차로 파일이 없는 부스까지 포함한 월드 좌표로 양쪽 차단기를 확인한다.
+    for(int i=0;i<2;++i)
+        data["toll_booths"].push_back({{"prefab",prefab},{"semaphore",i},{"semaphore_type","BarrierAutomatic"},
+                                       {"usable",true},{"x",10.},{"y",4.5*i},{"yaw",0.}});
+    auto toll=ego_config(folder("offset-booths"),data.dump(),json::array());
+    toll.closed_tolls=true;toll.direct_control=true;
+    for(int side=0;side<2;++side) {
+        city::CitySim plaza(toll);plaza.reset();
+        auto first=car(1,plaza.graph().find("j0"),7,0);
+        first.plan.push_back(plaza.graph().find("j1"));
+        first.back={plaza.graph().find(side?"a":"b")};
+        plaza.traffic().vehicles.push_back(first);
+        while(plaza.time()<1.1 && plaza.step()) {}
+        for(int arm=0;arm<2;++arm) {
+            int k=plaza.graph().signal_index(city::parse_uid(prefab),arm);
+            CHECK(plaza.signals().at(k,plaza.time()).state==
+                  (arm==side?city::Signals::BarrierOpen:city::Signals::BarrierClosed));
+        }
+    }
 }
 
 // A continuous run used to stop updating its road after 1,418.5 s. Hold at
