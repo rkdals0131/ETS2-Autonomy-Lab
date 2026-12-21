@@ -1,6 +1,7 @@
 """V3의 패딩과 과거 관측에 대한 회귀 시험.
 
 검증 수준: 통합 시험
+[조향 추종](traj/tracker_kernel.py) [관절각](mppi/hitch_kernel.py) [후보](traj/v3.py) [전개](mppi/planner.py)
 [추론](traj/v3_driver.py) [관측](traj/v3_obs.py) [배열](../sim/src/v3_observation.hpp)
 [패커](../sim/src/v3_observation.cpp) [단건 입력](../sim/src/mppi_world_capi.cpp)
 """
@@ -19,6 +20,34 @@ CHECKPOINT = Path(__file__).parent/"runs/v3-stage5/v3/r0_s5/best.pt"
 
 
 class DriverInput(unittest.TestCase):
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA 필요")
+    def test_coupled_cuda_trajectory(self):
+        """곡선과 정지 장면에서 CUDA 추론이 학습용 추종기의 조향과 두 관절각을 유지한다."""
+        from traj import v3, v4
+        obs, _ = observe(warm_scenes()[0])
+        o = {k: torch.as_tensor(v, device="cuda").unsqueeze(0).repeat_interleave(3, 0)
+             for k, v in obs.items()}
+        o["ego_hist"][:, -1, 3] = torch.tensor([0., 7., 22.], device="cuda")
+        rig = o["rig_bodies"]
+        rig[:, 1::2, 9] = 1.
+        rig[:, 1::2, 6:9] = torch.tensor([[.5, 7., .15], [1., 8., -.1]], device="cuda")
+        c = o["corridor"]
+        theta = c[..., 4] / 200
+        c[..., 0] = 200 * theta.sin()
+        c[..., 1] = 200 * (1 - theta.cos())
+        c[..., 2], c[..., 3] = theta.cos(), theta.sin()
+        with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+            torch.manual_seed(221337)
+            for cls in (v3.Proposal, v4.IntentProposal):
+                model = cls().cuda().eval()
+                enc = torch.randn(3, 8, v3.D, device="cuda"), torch.ones(3, 8, device="cuda", dtype=torch.bool)
+                with torch.no_grad():
+                    reference = model(o, enc)
+                with torch.inference_mode():
+                    actual = model(o, enc)
+                for a, b in zip(actual, reference):
+                    torch.testing.assert_close(a, b, rtol=1e-5, atol=1e-5)
+
     def test_recorded_history(self):
         """녹화 시각으로 이력을 선택하고 이전 궤적은 현재 좌표로 옮기며 미래 정답을 읽지 않는다."""
         old = dict(warm_scenes()[0], pose=[1., 0., 0.], stamp_s=10.02,

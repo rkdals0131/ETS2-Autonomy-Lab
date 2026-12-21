@@ -249,6 +249,10 @@ def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u:
     y = s0[1] + torch.cumsum(torch.sin(mid) * ds, 1)
     if trailer and m.second_wheelbase_m:
         h, h2 = s0[3].expand(k_n), s0[4].expand(k_n)
+        if dimensions is not None and w.is_cuda and torch.is_inference_mode_enabled() and w.dtype == torch.float32:
+            from .hitch_kernel import integrate
+            angles = integrate(w, ds, h, h2, c1, l1, c2, l2)
+            return torch.cat((torch.stack((x, y, yaw), -1), angles), -1), speed, acc, delta
         angles = []
         for t in range(t_n):
             wt, dst = w[:, t], ds[:, t]

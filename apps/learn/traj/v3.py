@@ -328,6 +328,19 @@ class Proposal(nn.Module):
         at = take(ref, station(ref, s.view(b, K, 80)[..., 9::10]).round().long())
         lateral, dense = self.lateral_profile(ref, at, residual[..., 0])
         knots = torch.stack((lateral, request), -1)
+        if speed.is_cuda and torch.is_inference_mode_enabled() and P.TRACKER_STEPS == 2 and speed.dtype == torch.float32:
+            from .tracker_kernel import track
+            rate = track(ref, speed, s, dense, state[:, 6], cfg, RIG, P.PURSUIT_S, P.PURSUIT_MIN_M,
+                         P.PURSUIT_TAU_S, P.STEER_RATE_MAX)
+        else:
+            rate = self.track(ref, speed, s, dense, state, request)
+        controls = torch.stack((rate, req), -1).view(b, K, 80, 2)
+        paths, angle = self.simulate(o, controls, articulated)
+        return knots, paths, controls, angle
+
+    @staticmethod
+    def track(ref, speed, s, dense, state, request):
+        b, cfg = len(ref), CFG
         ref_xy = ref[..., :2]
         x = y = yaw = torch.zeros_like(request[..., 0])
         delta = state[:, 6:7].expand(-1, K)
@@ -354,10 +367,7 @@ class Proposal(nn.Module):
             dyaw = P.R.curvature(delta, RIG)*ds
             x, y = x+ds*(yaw+dyaw/2).cos(), y+ds*(yaw+dyaw/2).sin()
             yaw = yaw+dyaw
-        rate = torch.stack(rates, -1).flatten(0, 1).repeat_interleave(P.TRACKER_STEPS, -1)
-        controls = torch.stack((rate, req), -1).view(b, K, 80, 2)
-        paths, angle = self.simulate(o, controls, articulated)
-        return knots, paths, controls, angle
+        return torch.stack(rates, -1).flatten(0, 1).repeat_interleave(P.TRACKER_STEPS, -1)
 
 
 def footprints(paths, rig):
