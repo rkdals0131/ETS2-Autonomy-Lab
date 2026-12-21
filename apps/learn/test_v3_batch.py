@@ -177,6 +177,40 @@ class DriverInput(unittest.TestCase):
         self.assertFalse(passing(-19., 23.))
         self.assertTrue(passing(-28., 10.))
 
+    def test_overtaking_on_curve(self):
+        """카셀의 왼쪽 추월차를 곡선에서 놓치지 않고 평행 주행과 실제 침범을 구별한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        [측면 추월](traj/cruise.py)
+        """
+        from traj import v3
+        from traj.cruise import RoadDemand
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=11.4, trailer=dict(c_m=.51, l2_m=7.94, length_m=13.6), hitch=.08)
+        paths = torch.zeros(1, 2, 80, 6)
+        s = torch.arange(1, 81)*1.14
+        paths[..., 0] = 60*(s/60).sin()
+        paths[..., 1] = 60*(1-(s/60).cos())
+        paths[..., 2], paths[..., 4] = s/60, .12
+        paths[0, 1, :, 1] += .02*s.square()
+
+        def hit(yaw, *, lane=True, signal=0):
+            scene["objects"] = [[-8.43, 4.95, yaw, 11.79, 5.28, 2.1, -.51, 0, 77]]
+            scene["blinker_state"] = {"77": signal}
+            o = {k: torch.from_numpy(v)[None] for k, v in observe(scene)[0].items()}
+            ref = o["corridor"][0]
+            angle = ref[:, 4]/60
+            ref[:, 0], ref[:, 1] = 60*angle.sin(), 60*(1-angle.cos())-.42
+            ref[:, 2], ref[:, 3] = angle.cos(), angle.sin()
+            ref[:, 5], ref[:, 8] = 4.5, 4.5 if lane else 0.
+            ref[:, 14] = 1.
+            return v3.slow_contact(o, paths, RoadDemand(o))[0].tolist()
+
+        self.assertEqual(hit(-.15), [False, True])
+        self.assertEqual(hit(-.25), [True, True])
+        for signal in (2, 128):
+            self.assertTrue(hit(-.15, signal=signal)[0])
+        self.assertTrue(hit(-.15, lane=False)[0])
+
     def test_fork_entry(self):
         """나중에 열리는 출구는 이동 가능 구간에 맞춰 감속하고, 열린 뒤 첫 인접 차로를 선택한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)

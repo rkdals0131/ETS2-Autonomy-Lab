@@ -59,6 +59,7 @@ class RoadDemand:
         lane = take(ref, station(ref, s).round().long())
         cosine = (actors[..., 2:4]*lane[..., 2:4]).sum(-1)
         lateral = (actors[..., 3]*lane[..., 2]-actors[..., 2]*lane[..., 3])*actors[..., 4]
+        self.agent_motion = s, offset, lane, cosine, lateral
         gap = s-o["agent_attr"][..., 0]*.5-scorer.EGO_FRONT_M
         # Anticipate the front and rear distances in lane_gap.hpp before
         # steering across. Use the measured rig, including the trailer.
@@ -101,6 +102,37 @@ class RoadDemand:
                         & (actors[..., 4].gather(1, j)+2. < ref[:, 30, 15:16]))
         request = (self.target-v-.3*state[:, 4:5]).clamp(CFG.accel_min, CFG.accel_max)
         self.request = torch.where((needed > .25) & (distance < 70), request.minimum(self.follow), request)
+
+    def passing_poses(self, o, passing, time, xy, angle):
+        """Follow a confirmed adjacent lane for the one-second side contact test."""
+        ref, attrs = o["corridor"], o["agent_attr"]
+        s, offset, lane, cosine, lateral = self.agent_motion
+        t = time[:10]
+        progress = s[..., None]+t*(cosine*o["agents"][:, :, -1, 4])[..., None]
+        at = take(ref, station(ref, progress).round().long())
+        side = offset > 0
+        adjacent = torch.where(side, lane[..., 8], lane[..., 9])
+        target = torch.where(side[..., None], at[..., 8], at[..., 9])
+        # Keep the measured drift and the orientation of the other box.
+        # If either edge would leave the lane, retain the crossing check.
+        d = offset[..., None]+t*lateral[..., None]
+        sin = (1-cosine.square()).relu().sqrt()
+        half = .5*(sin*attrs[..., 0]+cosine.abs()*attrs[..., 1])
+        inside = (offset-adjacent).abs()+half <= lane[..., 5]*.5
+        covered = ((at[..., 14] > 0) & (target != 0)
+                   & ((d-target).abs()+half[..., None] <= at[..., 5]*.5))
+        parallel = (passing & (attrs[..., 9] > 0) & (cosine > 0) & (adjacent != 0) & inside
+                    & (s >= ref[:, :1, 4]) & (lane[..., 14] > 0) & covered.all(-1))
+        c, h = at[..., 2:4].unbind(-1)
+        c0, h0 = lane[..., 2:4].unbind(-1)
+        turn = torch.atan2(h*c0[..., None]-c*h0[..., None], c*c0[..., None]+h*h0[..., None])
+        # The inside lane travels a shorter arc than the reference.
+        along = progress-at[..., 4]+offset[..., None]*turn
+        curved = at[..., :2]+torch.stack((along*c-d*h, along*h+d*c), -1)
+        near = torch.where(parallel[..., None, None], curved, xy[..., :10, :])
+        yaw = angle[..., None]+turn.masked_fill(~parallel[..., None], 0.)
+        far = angle[..., None].expand(-1, -1, time[10:].numel())
+        return torch.cat((near, xy[..., 10:, :]), -2), torch.cat((yaw, far), -1)
 
     def requests(self, o, limits, residual):
         """Reserve braking room as the truck advances, also on accelerating anchors."""

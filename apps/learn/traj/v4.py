@@ -507,7 +507,7 @@ class V4(nn.Module):
                                   features[..., 3:]), -1)
             forecast = dict(ids=ids, active=world[2], future=world[0][:, :K],
                             logits=world[1][:, :K], prior=world[1][:, -1])
-        contact = v3.slow_contact(o, paths) if hybrid else None
+        contact = v3.slow_contact(o, paths, demand) if hybrid else None
         calibrated = isinstance(self.scorer, AnchorScorer)
         if calibrated:
             heads, scores = self.scorer(self.scorer.inputs(o, paths, features), hybrid, contact)

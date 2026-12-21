@@ -178,7 +178,7 @@ class FrozenV3(V3):
         if hybrid:
             # Reapply the four physical caps before selecting the command.
             heads = result["heads"]
-            clear = (~v3.slow_contact(o, paths)).float()
+            clear = (~v3.slow_contact(o, paths, demand)).float()
             drivable = torch.where(edge > .05, (-3*edge).exp(), 1.)*(features[..., 15] <= 0)
             signal = ((features[..., 6] == 0) & (features[..., 7] == 0)).float()
             caps = torch.stack((clear, drivable, signal, (-.2*features[..., 8]).exp()), -1)

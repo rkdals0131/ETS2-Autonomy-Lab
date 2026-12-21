@@ -421,7 +421,7 @@ def box_separation(delta, a, b, half, rig):
 
 
 @torch.no_grad()
-def slow_contact(o, paths):
+def slow_contact(o, paths, demand=None):
     """Use all observed boxes, independent of learned relevance and predicted lane changes."""
     rig = o["rig_bodies"]
     centers, yaw = footprints(paths, rig)
@@ -461,8 +461,13 @@ def slow_contact(o, paths):
     passing = (now[..., 6].bool() & (now[..., 4] > 2.) & (now[..., 0] < 0)
                & (now[..., 1].abs() > half_width) & (closing > 0) & (now[..., 2] > 0))
 
+    angle = o["poses"][:, 5:37, 2]
+    if demand is not None:
+        xy, angle = demand.passing_poses(o, passing, t, xy, angle)
+    else:
+        angle = angle[..., None]
     delta = xy[:, None, :, None, :, None] - centers[:, :, None, None]
-    angle = o["poses"][:, None, 5:37, None, None, None, 2]
+    angle = angle[:, None, :, None, :, None]
     half = o["agent_attr"][:, None, :, None, None, None, :2]/2
     sep = box_separation(delta, yaw[:, :, None, None], angle, half, rig)
     # box_separation already reduced the body axis. Drop the singleton mode axis.
@@ -782,7 +787,7 @@ class V3(Forecast):
             world = self.world(o, enc, ids, queries, present)
         features = physics(o, paths, controls, ids, world)
         heads, scores = self.scorer(paths, controls[..., 1], enc, features, hybrid, value_weight,
-                                    terminal_features(o, paths), slow_contact(o, paths) if hybrid else None)
+                                    terminal_features(o, paths), slow_contact(o, paths, demand) if hybrid else None)
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, controls[..., 1]), -1)
         result = dict(knots=knots, paths=paths, controls=controls, features=features, heads=heads,
