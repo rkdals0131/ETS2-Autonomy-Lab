@@ -55,14 +55,39 @@ TEST(LaneChangeRequest,V3Crossing) {
     a.frame(f,t0,true,true,true,40);
     f.signal=-1;a.frame(f,t0+100ms,true,true,true,40);
     EXPECT_EQ(a.change.changing,0);
-    f.target.offset=-1.5;f.target.entered=entered_adjacent(from,left,10,2.,10,-1);
+    f.target.offset=-1.5;
+    ASSERT_TRUE(entered_adjacent(from,left,10,2.,10,-1));
+    f.target.policy=LaneChangeRequest::Policy::Entered;
     a.frame(f,t0+2s,true,true,true,40);
     EXPECT_EQ(a.change.changing,-1);
-    EXPECT_TRUE(a.change.confirmed_entry);
-    a.finish(false,true);f.signal=0;
-    EXPECT_FALSE(a.change.confirmed_entry);
+    EXPECT_EQ(a.change.finish(true,true,false).side,0);
+    EXPECT_EQ(a.change.finish(true,true,true).side,-1);
+    f.signal=0;
     a.frame(f,t0+3s,true,true,true,40);
     EXPECT_EQ(a.change.changing,0);EXPECT_EQ(a.change.request,0);
+}
+
+/// 카셀 다차로 출구에서 3초 대기 직후 진입한 경우에도 실제 안착으로 완료한다.
+/// 규칙 조향은 예정된 병합 거리를 유지하고, 소등 전에는 다음 차로로 옮기지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(LaneChangeRequest,SettlesAfterNotice) {
+    using Policy=LaneChangeRequest::Policy;
+    for(const auto policy:{Policy::Approaching,Policy::None}) {
+        After a;Frame f;f.own=true;f.signal=1;f.target={true,4.5,4.5};f.target.policy=policy;
+        a.frame(f,t0,true,true,true,130);
+        a.frame(f,t0+2990ms,true,true,true,130);
+        EXPECT_EQ(a.change.changing,0);
+        a.frame(f,t0+3s,true,true,true,130);
+        ASSERT_EQ(a.change.changing,1);
+        const auto settle=[&](double offset) {
+            return a.change.finish(true,true,lane_fit(offset,-.03,offset,4.5,20.).settled).side;
+        };
+        EXPECT_EQ(settle(2.1),0);
+        EXPECT_EQ(settle(1.4),policy==Policy::Approaching?1:0);
+        a.frame(f,t0+4s,true,true,true,130);
+        EXPECT_EQ(a.change.request,0);
+        EXPECT_EQ(a.change.changing,policy==Policy::Approaching?0:1);
+    }
 }
 
 /// @brief 활성화 전 운전자가 켠 신호를 준비 완료 후 한 번만 처리

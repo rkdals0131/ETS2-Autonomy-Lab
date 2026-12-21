@@ -19,10 +19,11 @@ inline double age(const State& state,int64_t now_ns) {
     return state.answer?double(now_ns-state.answer->stamp_ns)/1e9:INFINITY;
 }
 
-inline bool entered_request(const State& state,double age_s,const Settings& settings,int side,
-                            std::optional<int> wanted,bool driving,bool driver_steering) {
+// The lever can turn off after the reference switches to the new lane.
+// Require a live policy at both acceptance and completion of a change.
+inline bool lane_control(const State& state,double age_s,const Settings& settings,bool driving,bool driver_steering) {
     const auto& a=state.answer;
-    return driving && !driver_steering && a && a->mode=="drive" && a->lever==side && wanted==side &&
+    return driving && !driver_steering && a && a->mode=="drive" &&
            !state.invalid && state.child_alive && (a->branch=="v3-hybrid" || a->branch=="v3-raw") &&
            age_s>=0 && age_s<=settings.max_age_s;
 }

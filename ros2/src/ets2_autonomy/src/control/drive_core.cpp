@@ -173,7 +173,9 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
             const auto [x,y]=rear;
             if(!target) return LaneChangeRequest::Target{};
             to=LateralController::update(*target,x,y,frame.ego_yaw,frame.speed,axles.wheelbase(),lateral_settings(*settings));
-            const bool requested=mppi::entered_request(mppi_state,mppi::age(mppi_state,stamp_ns(frame.now)),frame.policy_settings,side,wanted_signal,mppi_driving,driver_steering);
+            const bool requested=mppi::lane_control(mppi_state,mppi::age(mppi_state,stamp_ns(frame.now)),
+                                                    frame.policy_settings,mppi_driving,driver_steering) &&
+                                 mppi_state.answer->lever==side && wanted_signal==side;
             const bool entered=turn_signals.by==2 && requested &&
                 entered_adjacent(*lane,*target,x,y,to.s,side);
             // 이미 진입한 경우 현재 진입각으로 두 번째 병합을 시작하지 않는다.
@@ -181,7 +183,9 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
                                              settings->lane_change_lateral_acceleration_mps2,settings->lane_change_min_s,side);
             planned=plan.merge;planned_along=plan.along;planned_short=plan.shortened;
             const double room_s=lane_room(*lane,*target,to.s,side,600)/std::max(1.0,frame.speed);
-            return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s,to.heading_error,lane_change_max_heading,entered};
+            using Policy=LaneChangeRequest::Policy;
+            const auto policy=entered?Policy::Entered:requested?Policy::Approaching:Policy::None;
+            return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s,to.heading_error,lane_change_max_heading,policy};
         },
         [&] {
             return lane_gap(frame.actors,*target,to.s,frame.axles.front_x+settings->front_overhang_m-axles.rear_x,(frame.trailer?lane_gap_rear_trailer_m+frame.trailer_extension_m:lane_gap_rear_cab_m),
@@ -520,8 +524,11 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const auto previous_lcc=lcc_step.previous;
     if(lcc_step.merge_reset) merge.reset();
     else if(lcc_step.merge_start) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.speed);
-    if(merge && (merge->done(goal.s) || (lane_change.confirmed_entry && mppi_ref_on && fit.settled))) merge.reset();
-    const auto change_ended=lane_change.finish(merge.has_value(),lcc_state==Lcc::Active);
+    if(merge && merge->done(goal.s)) merge.reset();
+    const bool policy_settled=lane_change.changing && mppi_ref_on && fit.settled &&
+        mppi::lane_control(mppi_state,mppi::age(mppi_state,stamp_ns(frame.now)),frame.policy_settings,mppi_driving,driver_steering);
+    const auto change_ended=lane_change.finish(merge.has_value(),lcc_state==Lcc::Active,policy_settled);
+    if(change_ended.side && !change_ended.interrupted) merge.reset();
     result.previous_lcc=previous_lcc;result.change_ended=change_ended;
     if(change_ended.side) log<<"Lane change to the "<<(change_ended.side<0?"left":"right")<<(change_ended.interrupted?" interrupted":" done")<<'\n';
     was_on_lane=lane && fit.on_lane;was_kept=lane && lcc_state==Lcc::Active;

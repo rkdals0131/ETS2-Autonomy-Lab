@@ -260,7 +260,6 @@ struct LaneChangeRequest {
     using Clock=std::chrono::steady_clock;
     int request=0;          // the side requested and waiting this frame, 0 none
     int changing=0;         // the side of the change under way, 0 none
-    bool confirmed_entry=false; // V3 was already inside the target when the change started
     std::string waiting;    // why the request waits ("" not waiting or not checked yet)
     uint64_t blocker=0;     // the vehicle in the gap while it waits for one
     int interrupted=0;      // the side of the last change if it was interrupted, 0 none; kept until the next change starts
@@ -277,7 +276,8 @@ struct LaneChangeRequest {
     // the speed), s; infinite: no limit known (no gap making).
     // heading_error: the truck's heading against the target lane (rad); max_heading: the most a change starts with
     // (lane_change_max_heading; infinite: not checked).
-    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;double heading_error=0,max_heading=INFINITY;bool entered=false;};
+    enum class Policy {None,Approaching,Entered};
+    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;double heading_error=0,max_heading=INFINITY;Policy policy=Policy::None;};
     struct Events {
         bool withdrawn=false;     // the lever went off while a request waited
         std::string withdrawn_waiting;   // withdrawn: what it waited for (empty: nothing yet)
@@ -309,7 +309,7 @@ struct LaneChangeRequest {
             const Target target=read_target(request);
             // The target lane gone while the request made a gap: say so.
             const auto lane_wait=[&](const std::string& problem) {wait(made_gap_?problem+"; no gap came in time":problem);};
-            const bool crossed=own_signal && target.entered && std::abs(target.offset)<target.width/2;
+            const bool crossed=own_signal && target.policy==Policy::Entered && std::abs(target.offset)<target.width/2;
             if(!target.exists) lane_wait("no lane on that side");
             else if(!crossed && !(target.offset*request>lane_change_band_near*target.width && target.offset*request<lane_change_band_far*target.width)) lane_wait("that lane is not beside the truck");
             else if(std::abs(target.heading_error)>target.max_heading) lane_wait("that lane points away from the truck's way");
@@ -319,7 +319,7 @@ struct LaneChangeRequest {
                 blocking=g;making_gap=own_signal && target.room_s<gap_room_s && g.kind!=LaneGap::Behind;made_gap_=made_gap_ || making_gap;
                 wait(lane_gap_text(g)+(making_gap?"; slowing to go behind it":""),g.id);
             } else {
-                confirmed_entry=crossed;
+                policy_change_=own_signal && target.policy!=Policy::None;
                 changing=request;used_=request;request=0;waiting.clear();blocker=0;interrupted=0;made_gap_=false;
                 e.start=true;
             }
@@ -337,13 +337,16 @@ struct LaneChangeRequest {
     // After LCC's state for the frame (merging: a merge is left after the caller's reset and done
     // checks; steering: LCC is Active). The change ends when its merge is done (merging false)
     // while LCC steers, or is interrupted when LCC stopped steering, whatever is left of the merge.
-    Ended finish(bool merging,bool steering) {
-        if(!changing || (merging && steering)) return {};
+    // When the policy steers, its actual crossing can precede or follow
+    // acceptance. The nominal LCC merge length does not predict that time.
+    Ended finish(bool merging,bool steering,bool policy_settled=false) {
+        if(!changing || (merging && steering && !(policy_change_ && policy_settled))) return {};
         const Ended ended{changing,!steering};
-        confirmed_entry=false;changing=0;interrupted=ended.interrupted?ended.side:0;
+        policy_change_=false;changing=0;interrupted=ended.interrupted?ended.side:0;
         return ended;
     }
 private:
+    bool policy_change_=false;
     int previous_signal_=0,used_=0;
     Clock::time_point since_{};
     bool made_gap_=false;   // this request made a gap (until it starts or the lever changes)
