@@ -69,6 +69,7 @@ struct CityConfig {
     // End the episode ("standing") after standing still this long; 0 off.
     double max_standing_s=0;
     // The planner's switches (all of the launcher's traffic rules switch).
+    bool closed_tolls=false; // One-shot development gates, initially closed.
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
     // The lane end's and the stop point's virtual leads also only this close; 0: drive_speed's rules alone
@@ -313,6 +314,7 @@ public:
     // Place the ego (tests): at (x, y) heading yaw, the trailer in line.
     void place(double x,double y,double yaw);
     // The planner's stop in force (reason 0 none) and its decision words.
+    uint32_t activate_presses() const;
     int stop_reason() const;
     std::string decision() const;
     bool done() const {return done_;}

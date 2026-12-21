@@ -76,6 +76,7 @@ struct BarrierStopDecision {
     // booth's payment (toll_activate.hpp).
     double barrier_s=NAN;
     std::string semaphore_type;
+    bool usable=true;
     uint32_t state=barrier_state::unknown;
     // A gate (Barrier::gate) and its place (ROS world): gates share the key 0:0.
     bool gate=false;double x=NAN,y=NAN;

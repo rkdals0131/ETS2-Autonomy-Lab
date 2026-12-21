@@ -84,7 +84,7 @@ public:
         const bool same=current && d.barrier && d.prefab_uid==prefab_uid && d.number==number;
         // Open after a press of ours: paid (the arm may close again before the truck is through).
         if(same && !d.stop && tries>0) paid=true;
-        const bool manual=d.barrier && d.stop && std::find(s.types.begin(),s.types.end(),d.semaphore_type)!=s.types.end();
+        const bool manual=d.barrier && d.usable && d.stop && std::find(s.types.begin(),s.types.end(),d.semaphore_type)!=s.types.end();
         if(!manual) return false;
         if(!same) {current=true;prefab_uid=d.prefab_uid;number=d.number;tries=0;pressed=-INFINITY;paid=false;}
         if(paid) {status="paid, waiting for the barrier";return false;}

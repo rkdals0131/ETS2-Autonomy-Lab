@@ -701,6 +701,40 @@ void CityEgoStopsAtRedLight() {
     CHECK(std::filesystem::exists(dir/"out"/"metrics.json"));
 }
 
+void CityTollPassage() {
+    for(const int mode:{0,1,2}) {
+        const bool manual=mode!=0,usable=mode!=2;
+        const auto type=manual?"BarrierManualTimed":"BarrierAutomatic";
+        json gate={{"type","toll_gate"},{"s",0.},{"prefab",prefab},{"semaphore",0},{"semaphore_type",type}};
+        auto graph=json::parse(crossing(true,true));
+        for(auto& lane:graph["lanes"]) if(lane["id"]=="j:abc:0") lane["semaphores"]=json::array({gate});
+        gate["s"]=290.;
+        gate["booths"]=json::array({{{"semaphore",0},{"semaphore_type",type},{"trucks",usable},{"usable",usable}}});
+        auto cfg=ego_config(folder(usable?type:"restricted"),graph.dump(),json::array({gate}));
+        cfg.closed_tolls=true;
+        city::CitySim sim(cfg);
+        sim.reset();
+        const int k=sim.graph().signal_index(city::parse_uid(prefab),0);
+        CHECK(k>=0);
+        CHECK(sim.signals().at(k,0).state==city::Signals::BarrierClosed);
+        bool stopped=false;
+        for(int i=0;i<60*50 && sim.step();++i) {
+            const auto e=sim.ego();
+            const double front=e.x+4.658;
+            stopped|=sim.stop_reason()==2 && e.v<.3 && front<-10 && front>-20;
+            if(sim.signals().at(k,0).state==city::Signals::BarrierClosed) {
+                CHECK(front<-10);
+                if(front>=-10) break;
+            } else if(!stopped || e.x>20) break;
+        }
+        CHECK(stopped);
+        CHECK(sim.activate_presses()==uint32_t(manual && usable));
+        CHECK(usable?sim.ego().x>20:sim.ego().v<.05 && sim.signals().at(k,0).state==city::Signals::BarrierClosed);
+        sim.finish();
+        CHECK(sim.metrics().collisions==0);
+    }
+}
+
 void CityEgoArrives() {
     const auto dir=folder("arrive");
     auto cfg=ego_config(dir,crossing(true,false),json::array());
@@ -2271,7 +2305,7 @@ int main(int argc,char** argv) {
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
-        {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
+        {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityTollPassage",CityTollPassage},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
         {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs},
         {"CityPlantTurns",CityPlantTurns},{"CityEgoTracksTheLane",CityEgoTracksTheLane},{"CityEgoTurnsAtTheJunction",CityEgoTurnsAtTheJunction},

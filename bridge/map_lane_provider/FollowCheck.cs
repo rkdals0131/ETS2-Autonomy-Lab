@@ -32,6 +32,30 @@ static class FollowCheck
         }
         Synthetic(Check);
         using var world = new World(game);
+        // The surface selftest's development plaza. Follow each truck approach
+        // and check the selected arm or the request to change entry lanes.
+        const ulong plaza = 0x04df141890370001UL;
+        world.Require([new YardExport.XY(-36924, -26337).Game], 1000);
+        if (world.Map.MapItems.GetValueOrDefault(plaza) is TruckLib.ScsMap.Prefab prefab && PrefabView.Of(world, prefab) is {} view)
+        {
+            bool manual = false, automatic = false;
+            foreach (var c in view.D.Nodes.SelectMany(n => n.InputLines).Where(view.Valid).Distinct())
+            {
+                var dir = view.Direction(c, 0);
+                var forward = new Vector3(dir.X, 0, -dir.Y);
+                var lane = RollingLane.Start(world, view.Point(c, 0) - 20 * forward, forward, 1);
+                lane.Fill(500);
+                var key = lane.Events.FirstOrDefault(e => e.Key?.Prefab == plaza && e.Key.Booths != null).Key;
+                if (key?.Booths is not {} row) continue;
+                bool usable = row.List.Any(b => b.Semaphore == key.SemaphoreId && b.Taken && b.Trucks && b.Usable);
+                manual |= usable && key.Type == "BarrierManualTimed";
+                automatic |= usable && key.Type == "BarrierAutomatic";
+                Check(usable || lane.RouteEvents.Any(e => e.Note.Prefab == plaza && e.Note.Reason == "toll_booth"),
+                      $"truck booth or lane change on approach {c}, arm {key.SemaphoreId}");
+            }
+            Check(manual && automatic, "truck approaches to both manual and automatic booths");
+        }
+        else Check(false, "development toll plaza");
         foreach (var fixture in fixtures)
         {
             Console.WriteLine($"fixture {fixture}");

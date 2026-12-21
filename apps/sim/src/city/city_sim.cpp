@@ -216,6 +216,7 @@ std::shared_ptr<CitySim> CitySim::fork(std::shared_ptr<CitySim> previous) const 
 
 CitySim::~CitySim()=default;
 
+uint32_t CitySim::activate_presses() const {return planner_?planner_->out.command.activate_presses:0;}
 int CitySim::stop_reason() const {return planner_?planner_->c.stop_in_force().reason:0;}
 const planning::YieldDecision& CitySim::yield_decision() const {return planner_->c.yield_stop;}
 const planning::YieldDecision& CitySim::yield_other() const {return planner_->c.yield_other;}
@@ -244,6 +245,11 @@ void CitySim::record_branch(std::string directory,double duration) {
 void CitySim::reset() {
     const auto reset_start=std::chrono::steady_clock::now();
     signals_.reset(graph_,cfg_.seed,cfg_.signal_plans);
+    if(cfg_.closed_tolls) for(int k=0;k<int(graph_.signals.size());++k) {
+        const auto& key=graph_.signals[k];
+        if(key.barrier && (key.type=="BarrierManualTimed" || key.type=="BarrierAutomatic"))
+            signals_.force(k,Signals::BarrierClosed);
+    }
     planner_=std::make_unique<Planner>();
     auto& P=*planner_;
     auto& c=P.c;
@@ -258,6 +264,7 @@ void CitySim::reset() {
     ego_rear_overhang=2.295-(control_wheelbase-front_axle);
     hitch_m_=plant_.hitch_m;trailer_axle_m_=plant_.trailer_axle_m;
     ego_length=ego_front+(cfg_.trailer?hitch_m_+ego_trailer_length-ego_trailer_front:ego_rear_overhang);
+    c.toll_activate=cfg_.closed_tolls;
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
@@ -1107,7 +1114,17 @@ void CitySim::control() {
     control::DriveTiming timing;
     input.timing=&timing;
     PlantCommand applied;
+    const auto presses=activate_presses();
+    if(cfg_.closed_tolls) input.activate_requests=P.c.toll.presses;
     P.out=drive_tick(P.drive,input,applied);
+    if(cfg_.closed_tolls) {
+        const auto& gate=P.c.barrier_stop;
+        if(gate.barrier && gate.stop && gate.usable && gate.state==Signals::BarrierClosed &&
+           v_<.3 && gate.distance_m<=P.c.toll_settings.within_m &&
+           (gate.semaphore_type=="BarrierAutomatic" ||
+            (gate.semaphore_type=="BarrierManualTimed" && activate_presses()>presses)))
+            signals_.force(graph_.signal_index(gate.prefab_uid,gate.number),Signals::BarrierOpen);
+    }
     metrics_.lateral.lateral_ms+=timing.lateral_ms;metrics_.lateral.mpc_ms+=timing.lcc_ms;
     metrics_.lateral.junction_ms+=timing.junction_ms;metrics_.acc_ms+=timing.acc_ms;
     if(!P.out.release.empty()) {
@@ -2319,7 +2336,7 @@ void CitySim::write_samples_meta() const {
     m["sample_every_s"]=cfg_.sample_every_s;m["future_step_s"]=cfg_.sample_step_s;m["future_s"]=cfg_.sample_future_s;
     m["past_step_s"]=cfg_.sample_past_step_s;m["past_s"]=cfg_.sample_past_s;
     m["teacher"]={{"behavior_xml_sha256",tree_sha},
-                  {"options",{{"signals",cfg_.signals},{"barriers",cfg_.barriers},{"destination",cfg_.destination},{"yields",cfg_.yields},{"stop_signs",cfg_.stop_signs},
+                  {"options",{{"signals",cfg_.signals},{"barriers",cfg_.barriers},{"closed_tolls",cfg_.closed_tolls},{"destination",cfg_.destination},{"yields",cfg_.yields},{"stop_signs",cfg_.stop_signs},
                               {"turn_blinkers",cfg_.turn_blinkers},{"junction_speed_cap",cfg_.junction_cap},{"limit_preview",cfg_.limit_preview},{"junction_paths",cfg_.junction_paths},
                               {"overtake_policy",c.overtake_policy},{"yield_intent",cfg_.yield_intent},{"intent_match",cfg_.intent_match},{"set_speed_kmh",cfg_.set_speed_kmh},
                               {"driver_taps",false},{"traffic",cfg_.traffic}}}};

@@ -2011,10 +2011,8 @@ sealed class LaneWalker
             }
             return null;
         }
-        // A toll plaza: this lane takes a path to the chosen exit through a booth the player's truck can use
-        // (Usable) or past no barrier at all (a truck lane beside the booths) when it has one; otherwise,
-        // entered from a node, the entry lanes whose paths do (route_lane_mismatch, reason toll_booth)
-        // unless the route already asks this lane to move here. Without such a path the choice stays.
+        // Prefer a reachable truck booth to a bypass. Once inside, keep the current
+        // entry and consider only continuations available from this curve.
         RouteGuide.Note? boothNote = null;
         if (TollPlaza(world, d))
         {
@@ -2023,22 +2021,24 @@ sealed class LaneWalker
             var usableBooths = plazaIn < 0 ? [] : PlazaBooths(world, view, plazaIn, best.exit.k, LaneOf).Where(b => Usable(world, b)).ToList();
             var boothCurves = usableBooths.SelectMany(b => b.Curves).ToHashSet();
             bool Free(List<int> curves) => !Barred(curves) && curves.All(c => world.CurveSemaphore(d, d.NavCurves[c].SemaphoreId) is not {} s || !World.IsBarrier(world.Resolve(s)));
-            bool Passable(List<int> curves) => curves.Any(boothCurves.Contains) || Free(curves);
-            var freeLanes = node is null ? [] : paths.Where(p => p.exit == best.exit.k && Free(p.curves)).Select(p => LaneOf(p.start)).ToList();
-            if ((boothCurves.Count > 0 || freeLanes.Count > 0 || options.Any(o => o.exit.k == best.exit.k && Free(o.path.curves))) && !Passable(best.path.curves))
+            bool Booth(List<int> curves) => !Barred(curves) && curves.Any(boothCurves.Contains);
+            var reachable = paths.Where(p => p.exit == best.exit.k && Closed(p.curves, p.exit) is null).ToList();
+            var continuations = options.Where(o => o.exit.k == best.exit.k && Closed(o.path.curves, o.exit.k) is null).ToList();
+            bool preferBooth = continuations.Any(o => Booth(o.path.curves)) || (node is not null && reachable.Any(p => Booth(p.curves)));
+            bool Passable(List<int> curves) => preferBooth ? Booth(curves) : Free(curves);
+            if (!Passable(best.path.curves))
             {
-                var via = options.Where(o => o.exit.k == best.exit.k && Passable(o.path.curves) && Closed(o.path.curves, o.exit.k) is null)
-                    .OrderBy(o => Barred(o.path.curves)).ThenBy(o => o.shift).ThenBy(o => o.path.length).ToList();
-                var lanes = usableBooths.SelectMany(b => b.Lanes).Concat(freeLanes).Distinct().Order().ToArray();
+                var via = continuations.Where(o => Passable(o.path.curves)).OrderBy(o => o.shift).ThenBy(o => o.path.length).ToList();
+                var lanes = reachable.Where(p => Passable(p.curves)).Select(p => LaneOf(p.start)).Distinct().Order().ToArray();
                 if (via.Count > 0)
                 {
                     MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: curves [{string.Join(',', best.path.curves)}] reach no booth the truck can use, curves [{string.Join(',', via[0].path.curves)}] do");
                     best = via[0];
                 }
-                else if (node is not null && note?.Type != "route_lane_mismatch" && early is null)
+                else if (lanes.Length > 0 && node is not null && note?.Type != "route_lane_mismatch" && early is null)
                 {
                     boothNote = new("route_lane_mismatch", prefab.Uid, prefab.Nodes[view.MapIndex(best.exit.k)].Uid, lanes, entryRank) {Reason = "toll_booth"};
-                    MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: lane rank {entryRank} reaches no booth the truck can use, lanes [{string.Join(',', lanes)}] reach booths [{string.Join(',', usableBooths.Select(b => b.Semaphore.SemaphoreId))}]{(freeLanes.Count > 0 ? " or pass no barrier" : "")}");
+                    MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: lane rank {entryRank} reaches no booth the truck can use, lanes [{string.Join(',', lanes)}] reach booths [{string.Join(',', usableBooths.Select(b => b.Semaphore.SemaphoreId))}]{(preferBooth ? "" : " (bypass)")}");
                 }
             }
         }

@@ -49,8 +49,8 @@ void Signals::reset(const Graph& graph,uint64_t seed,const std::string& plans_fi
 Signals::Now Signals::at(int k,double t) const {
     Now out;
     if(k<0 || k>=int(plans_.size())) return out;
-    if(graph_->signals[size_t(k)].barrier) {out.state=BarrierOpen;out.remaining=NAN;return out;}
     if(forced_[size_t(k)]>=0) {out.state=uint32_t(forced_[size_t(k)]);out.remaining=INFINITY;return out;}
+    if(graph_->signals[size_t(k)].barrier) {out.state=BarrierOpen;out.remaining=NAN;return out;}
     const auto& p=plans_[size_t(k)];
     double pos=std::fmod(t+origin_[size_t(k)]+p.offset,p.cycle);
     if(pos<0) pos+=p.cycle;

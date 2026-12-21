@@ -28,7 +28,7 @@ struct SignalPlan {
 
 class Signals {
 public:
-    enum State : uint32_t {AmberToRed=1,Red=2,RedAmber=4,Green=8,BarrierOpen=3};
+    enum State : uint32_t {AmberToRed=1,Red=2,RedAmber=4,Green=8,BarrierClosed=1,BarrierOpen=3};
     // plans_file: JSON {"plans": [{"prefab": hex, "semaphore": n, "green_s", "amber_s", "red_s",
     // "red_amber_s", "cycle_s", "offset_s"}]} or "" for the defaults.
     void reset(const Graph& graph,uint64_t seed,const std::string& plans_file="");

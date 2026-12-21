@@ -24,7 +24,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     for(int i=0;i<argc;++i) {
         std::string a=argv[i];
         if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
-        static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
+        static const std::vector<std::string> flags{"--closed-tolls","--no-traffic","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
                                                     "--turn-conflicts","--junction-c9","--make-room","--ets2-parity","--direct-control"};
         if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
         if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
@@ -75,6 +75,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     if(opt.count("--start")) {const auto v=numbers(opt["--start"]);cfg.start_x=v.at(0);cfg.start_y=v.at(1);if(v.size()>2) cfg.start_heading_deg=v[2];}
     if(opt.count("--goal")) {const auto v=numbers(opt["--goal"]);cfg.goal_x=v.at(0);cfg.goal_y=v.at(1);}
     cfg.goal_back_m=std::stod(get("--goal-back","60"));
+    cfg.closed_tolls=opt.count("--closed-tolls");
     cfg.traffic=!opt.count("--no-traffic");cfg.samples=!opt.count("--no-samples");cfg.route_goal=!opt.count("--no-goal");
     cfg.traffic_params.density_per_km=std::stod(get("--density","10"));
     cfg.traffic_params.spawn_per_hour_route=std::stod(get("--spawn-route","420"));

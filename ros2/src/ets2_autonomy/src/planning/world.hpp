@@ -59,7 +59,7 @@ struct SemaphoreEntry {
 // of kind barrier joins it (join_barriers), the game's state (0 closing, 1 closed, 2 opening,
 // 3 open, 4 unknown). booths: the event's booths of that row (each number with its semaphore type), for
 // the type when the join takes another booth's arm.
-struct BarrierBooth {uint32_t number=0;std::string semaphore_type;};
+struct BarrierBooth {uint32_t number=0;std::string semaphore_type;bool usable=true;};
 struct Barrier {
     double s=0,s_locator=NAN;
     uint64_t prefab_uid=0;uint32_t number=0;
@@ -324,7 +324,8 @@ inline std::optional<Barrier> barrier_event(const nlohmann::json& e) {
     if(e.contains("booths") && e.at("booths").is_array())
         for(const auto& b:e.at("booths")) {
             const long long n=json_integer(b,"semaphore",-1);
-            if(n>=0) barrier.booths.push_back({uint32_t(n),json_string(b,"semaphore_type")});
+            if(n>=0) barrier.booths.push_back({uint32_t(n),json_string(b,"semaphore_type"),
+                (!b.contains("trucks") || b.at("trucks")==true) && (!b.contains("usable") || b.at("usable")==true)});
         }
     return barrier;
 }

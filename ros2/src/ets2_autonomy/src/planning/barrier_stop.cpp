@@ -21,6 +21,7 @@ BarrierStopDecision barrier_stop(const World& w,const BarrierStopSettings& s,con
     out.barrier=true;out.s=next_line;out.prefab_uid=barrier.prefab_uid;out.number=barrier.number;
     out.distance_m=next_line-front;
     out.barrier_s=next_line+s.line_before_m;out.semaphore_type=barrier.semaphore_type;
+    for(const auto& booth:barrier.booths) if(booth.number==out.number) out.usable&=booth.usable;
     out.gate=barrier.gate;out.x=barrier.x;out.y=barrier.y;
     const bool topic=w.semaphores_age_s<=s.stale_s,fresh=barrier.known && topic;
     if(previous.go_held && same_barrier(previous,barrier,s.match_m) && w.speed>s.passing_mps) {
