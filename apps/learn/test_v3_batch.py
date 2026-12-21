@@ -146,6 +146,37 @@ class DriverInput(unittest.TestCase):
         self.assertLess(float(paths[0, left].amax())+1.275, 3.5/2)
         torch.testing.assert_close(paths[0, right, -1], at[0, right, -1, 9])
 
+    def test_passing_gap(self):
+        """카셀에서 추월할 차로의 앞차가 더 가깝거나 뒤차가 접근하면 진입보다 현 차로를 선호한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-gap)
+        [차로별 간격](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[..., 5], ref[..., 9], ref[..., 15] = 4.5, -4.5, 50/3.6
+        ref[..., 10:13] = torch.tensor([1., 0., 1.])
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([15.2, 0.])
+        o["corridor_meta"][:, 1], o["corridor_meta"][:, 5] = 1e4, 0.
+        o["agents"].zero_()
+        o["agents"][0, 0, -1, :7] = torch.tensor([74., 0., 1., 0., 11.8, 0., 1.])
+        o["agent_attr"][0, :2, :2] = torch.tensor([4.5, 2.])
+        paths = torch.zeros(1, 2, 80, 4)
+        paths[..., 0] = torch.arange(80)*1.52
+        paths[0, 1, :, 1] = -4.5*(torch.arange(80)/30).clamp_max(1.)
+
+        def passing(x, v):
+            o["agents"][0, 1, -1, :7] = torch.tensor([x, -4.5, 1., 0., v, 0., 1.])
+            demand = RoadDemand(o)
+            rank = demand.prefer(o, torch.ones(1, 2), paths, torch.zeros(1, 2, 80, 2),
+                                 torch.zeros(1, 2, 18), torch.zeros(1, 2))
+            return bool(rank[0, 1] > rank[0, 0])
+
+        self.assertTrue(passing(50., 12.7))
+        self.assertFalse(passing(20.5, 12.7))
+        self.assertFalse(passing(-19., 23.))
+        self.assertTrue(passing(-28., 10.))
+
     def test_fork_entry(self):
         """나중에 열리는 출구는 이동 가능 구간에 맞춰 감속하고, 열린 뒤 첫 인접 차로를 선택한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)

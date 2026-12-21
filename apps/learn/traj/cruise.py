@@ -60,6 +60,21 @@ class RoadDemand:
         cosine = (actors[..., 2:4]*lane[..., 2:4]).sum(-1)
         lateral = (actors[..., 3]*lane[..., 2]-actors[..., 2]*lane[..., 3])*actors[..., 4]
         gap = s-o["agent_attr"][..., 0]*.5-scorer.EGO_FRONT_M
+        # Anticipate the front and rear distances in lane_gap.hpp before
+        # steering across. Use the measured rig, including the trailer.
+        rig = o["rig_bodies"]
+        rear = rig[..., 0] - (rig[..., 2:4].abs()*rig[..., 4:6]).sum(-1)
+        rear = rear.masked_fill(rig[..., 9] == 0, torch.inf).amin(-1, keepdim=True)
+        behind = rear-s-o["agent_attr"][..., 0]*.5
+        speed_diff = v-actors[..., 4]*cosine
+        front_need = CFG.lead_gap_m+.5*v+3*speed_diff.relu()
+        rear_need = CFG.lead_gap_m+3*(-speed_diff).relu()
+        cost = (1-torch.maximum(gap/front_need, behind/rear_need)).clamp(0., 1.)
+        other_lane = lane[..., 8:10]
+        occupied = (offset[..., None]-other_lane).abs() <= (lane[..., 5:6]+o["agent_attr"][..., 1:2])*.5
+        occupied &= (other_lane.abs() >= lane[..., 5:6]*.5) & (cosine[..., None] > 0) & (actors[..., 6:7] > 0)
+        self.gap_cost = (cost[..., None]*occupied).amax(1)
+
         closing = (offset+2*lateral).abs() < lane[..., 5]*.5
         lead = ((actors[..., 6] > 0) & (cosine > .7) & (gap > 0)
                 & ((offset.abs() < lane[..., 5]*.52) | closing))
@@ -140,6 +155,11 @@ class RoadDemand:
         # Continuous risk costs, including uncertainty at the observed end.
         traffic = 6*f[..., 0]+2*(1-f[..., 16])+f[..., 4].clamp_max(4)/4
         hazard = 25*(f[..., 5]-.03).relu()+3*(f[..., 6]+f[..., 7]+f[..., 15])+traffic
+        # The same preference as for leaving the route, proportional to
+        # gap shortfall and how far the candidate crosses the divider.
+        outward = torch.stack((offset[..., 2:].amax(-1), -offset[..., 2:].amin(-1)), -1)
+        entering = (2*outward/width[..., None]-.5).clamp(0., 1.)
+        hazard = hazard+16*(entering*self.gap_cost[:, None]).amax(-1)
         # Multi-lane exits are reached one lane at a time. A branch visible
         # farther ahead can be absent alongside the truck at a fork.
         delta = o["corridor_meta"][:, 5:6]
