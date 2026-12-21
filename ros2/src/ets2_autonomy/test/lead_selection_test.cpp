@@ -44,11 +44,11 @@ TEST(LeadSelection,BrakeForStoppedCarAtIdle) {
     AccMpc acc;AccMpc::Input in;
     in.enable=true;in.set_speed_mps=15.14;in.ego_speed_mps=5.3/3.6;in.gear=5;in.engine_rpm=550;
     in.lead_valid=true;in.lead_gap_m=9.8-4.658-4.27/2;
-    in.accel_request_mps2=acc_leads::protect_stopped_vehicle(-.06,in.lead_gap_m,0,in.ego_speed_mps);
+    in.accel_request_mps2=acc_leads::protect_vehicle(-.06,in.lead_gap_m,0,in.ego_speed_mps);
     EXPECT_LE(in.accel_request_mps2,-1.25);
-    EXPECT_EQ(acc_leads::protect_stopped_vehicle(-4,3,0,1.48),-4);
-    EXPECT_EQ(acc_leads::protect_stopped_vehicle(.5,10,0,1.48),.5);
-    EXPECT_EQ(acc_leads::protect_stopped_vehicle(.5,3,3,1.48),.5);
+    EXPECT_EQ(acc_leads::protect_vehicle(-4,3,0,1.48),-4);
+    EXPECT_EQ(acc_leads::protect_vehicle(.5,10,0,1.48),.5);
+    EXPECT_EQ(acc_leads::protect_vehicle(.5,3,3,1.48),.5);
     for(int i=0;i<5;++i) acc.update(in,i*.05);
     EXPECT_GT(acc.output().brake,0);
     EXPECT_EQ(acc.output().throttle,0);

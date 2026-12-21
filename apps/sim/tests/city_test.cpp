@@ -1940,7 +1940,7 @@ void CityIdleCreep() {
     for(int i=0;i<450;++i) {
         AccMpc::Input in;in.enable=true;in.ego_speed_mps=v;in.ego_accel_mps2=a;in.set_speed_mps=15.14;
         p.feedback(in,0);
-        in.accel_request_mps2=acc_leads::protect_stopped_vehicle(-.064,i<200?INFINITY:3.,0,v);
+        in.accel_request_mps2=acc_leads::protect_vehicle(-.064,i<200?INFINITY:3.,0,v);
         const auto& out=acc.update(in,.02*i);
         p.advance(v,a,{out.throttle,out.brake,out.retarder_step,out.engine_brake},0,.02);
         x+=v*.02;

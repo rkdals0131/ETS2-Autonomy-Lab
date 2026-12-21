@@ -112,7 +112,7 @@ inline Adjustments request(AccMpc::Input& in,const DirectControl::Now& now,uint8
                            const curve_lead::Lead* curve,double early_s,double brake_limit,double turn_margin=NAN) {
     const double raw=direct_accel(now,direct_brake_max_mps2,in.accel_max_mps2);
     double& a=in.accel_request_mps2;
-    a=acc_leads::protect_stopped_vehicle(raw,vehicle_gap,vehicle_speed,in.ego_speed_mps);
+    a=acc_leads::protect_vehicle(raw,vehicle_gap,vehicle_speed,in.ego_speed_mps,brake_limit);
     const bool guarded=a<raw;
     const bool hold=arrival && mode==AccMpc::Hold && std::abs(in.ego_speed_mps)<AccMpc::standstill_mps && a>0;
     if(hold) a=0;

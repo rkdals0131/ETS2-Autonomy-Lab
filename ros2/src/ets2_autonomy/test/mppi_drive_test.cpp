@@ -513,6 +513,30 @@ TEST(MppiChildProcess,AnswersThenReportsItsExit) {
 }
 #endif
 
+/// 카셀에서 움직이는 앞차와 간격이 줄 때 외부 가속을 차단하고, 앞차가 멀어지면 가속 요청을 다시 허용한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
+TEST(MppiDrive,ClosingOnAMovingLeadInsideTheStandstillGap) {
+    AccMpc::Input in;
+    in.accel_max_mps2=1.2;in.ego_speed_mps=5.9;
+    in.lead_valid=true;in.lead_gap_m=.4;in.lead_speed_mps=5.2;
+    const auto apply=[&](double request) {
+        mppi::request(in,{0,0,request},AccMpc::Follow,in.lead_gap_m,in.lead_speed_mps,false,nullptr,0,3.);
+        return in.accel_request_mps2;
+    };
+    EXPECT_LE(apply(1.2),-acc_leads::approach_mps2);
+    EXPECT_DOUBLE_EQ(apply(-4.),-4.);
+    in.lead_gap_m=4.;in.lead_speed_mps=8.;
+    EXPECT_DOUBLE_EQ(apply(.6),.6);
+    in.lead_gap_m=35.;in.lead_speed_mps=5.2;
+    EXPECT_DOUBLE_EQ(apply(.6),.6);
+    // Passing a 5 m/s lead. At 3.4 s it is still at the edge of the old
+    // lane, but there is time to match speeds within the comfort limit.
+    in.ego_speed_mps=9.08;in.lead_speed_mps=5.;in.lead_gap_m=11.5;
+    EXPECT_DOUBLE_EQ(apply(1.17),1.17);
+    in.lead_gap_m=10.;
+    EXPECT_LT(apply(1.17),0.);
+}
+
 /// 회전 중 대기선이 갑자기 앞차보다 가까워지면 기존 가속을 제동으로 바꾸고, 대기 해제 뒤 출발을 허용한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
 TEST(MppiDrive,TurnWaitTakesPrecedenceOverAcceleration) {

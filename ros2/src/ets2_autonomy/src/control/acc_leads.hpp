@@ -85,16 +85,21 @@ inline double stopped_lead_range(double v,uint8_t mode,double th,bool followed=f
     const bool following=mode==AccMpc::Follow || mode==AccMpc::Stop || mode==AccMpc::Emergency;
     return follow_range(v,0,th)+(following?release_margin_m:0);
 }
-// A lead (gap, speed) goes to the ACC: moving, or stopped within stopped_lead_range.
-// The external request bypasses the MPC's desired deceleration. Inside the
-// stopping envelope a coasting request must not let the gearbox creep into a car.
-inline double protect_stopped_vehicle(double request,double gap,double lead_speed,double ego_speed) {
+// External acceleration bypasses the MPC's desired deceleration. A stopped
+// lead uses the creep brake. For a moving lead, intervene when even braking
+// at the comfort limit after the reaction time would consume the reserve.
+inline double protect_vehicle(double request,double gap,double lead_speed,double ego_speed,
+                              double brake_limit=AccMpc::comfort_decel_mps2) {
     const double closing=std::max(0.,ego_speed-std::max(0.,lead_speed));
     if(lead_speed<lead_stopped_mps && gap<=acc_standstill_gap_m+closing*closing/(2*approach_mps2))
         return std::min(request,-approach_mps2);
+    if(lead_speed>=lead_stopped_mps && ego_speed>=lead_speed && brake_limit>0 &&
+       gap<=acc_standstill_gap_m+closing*stop_reaction_s+closing*closing/(2*brake_limit))
+        return std::min(request,-std::min(brake_limit,std::max(approach_mps2,closing/stop_reaction_s)));
     return request;
 }
 
+// A lead goes to the ACC if moving, or stopped within stopped_lead_range.
 inline bool lead_given(double gap,double lead_speed,double v,uint8_t mode,double th,bool followed=false) {
     if(!std::isfinite(gap)) return false;
     return !(lead_speed<lead_stopped_mps) || gap<=stopped_lead_range(v,mode,th,followed);
