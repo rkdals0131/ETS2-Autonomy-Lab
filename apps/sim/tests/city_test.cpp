@@ -1496,7 +1496,7 @@ struct PlanScenario {
     planning::PlanningInput in;
     control::DriveCore drive;
     int side;
-    explicit PlanScenario(int direction):side(direction) {
+    explicit PlanScenario(int direction,bool answered=true):side(direction) {
         auto& c=planner.context;
         c.signals=true;c.commands_signal=true;
         planner.tree=planner.factory.createTreeFromFile(std::string(ETS2_REPO)+"/ros2/src/ets2_autonomy/config/behavior.xml");
@@ -1515,7 +1515,7 @@ struct PlanScenario {
         e.tag_down=e.trailer=side<0;
         e.axles=KinematicAxles{3.158,e.tag_down?-.5:0};
         e.speed=7;e.front_m=4.658;e.rear_m=2.295;e.grade=.01;e.set_speed=14;e.steering_applied=side*.03;
-        planner.receive_policy({{"kind","answer"},{"branch","v3-hybrid"},{"lever",side},{"stamp_ns",0}});
+        if(answered) planner.receive_policy({{"kind","answer"},{"branch","v3-hybrid"},{"lever",side},{"stamp_ns",0}});
     }
     PlanTrace step(int k,bool game) {
         in.t=k*.1;in.stamp_ns=int64_t(k)*100000000;
@@ -1593,6 +1593,25 @@ void CityRouteExit() {
     right.lane=LanePath::of_data(right.data);
     in.local_lanes.files=files;
     in.nav_route=planning::RouteGoal{{140,-144},{{-300,0},{50,0},{140,-144}}};
+    // 카셀 출발 직후 첫 관측에 대한 응답 전에 규칙의 출구 신호를 눌렀다가
+    // 취소하지 않는다. 다음 주기에도 미응답이면 규칙이 신호를 맡는다.
+    for(bool responds:{true,false}) {
+        PlanScenario start(1,false);
+        auto& first=start.in;
+        first.local_lanes.files=files;
+        first.ego.x=-250; // 분기가 300 m 앞이라 첫 관측 범위 밖이다.
+        const auto initial=start.planner.tick(first);
+        CHECK(initial.tree_command==1 && !initial.scene.is_null());
+        CHECK(initial.lever.command==0);
+        if(responds) start.planner.receive_policy({{"kind","answer"},{"lever",0},{"stamp_ns",0}});
+        first.t=.1;first.stamp_ns=100000000;
+        const auto next=start.planner.tick(first);
+        CHECK(next.tree_command==1 && next.lever.command==(responds?0:1));
+    }
+    // 에르푸르트처럼 이미 관측 범위에 들어온 필수 출구는 바로 점등한다.
+    PlanScenario near_exit(1,false);
+    near_exit.in.local_lanes.files=files;
+    CHECK(near_exit.planner.tick(near_exit.in).lever.command==1);
     for(double x:{0.,135.}) {
         in.ego.x=x;in.ego.speed=0;in.t+=.1;
         const auto result=s.planner.tick(in);

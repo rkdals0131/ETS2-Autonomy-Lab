@@ -83,6 +83,7 @@ struct PlanningState {
     Context context;
 protected:
     mppi::LeverWatch lever_watch_;
+    bool policy_requested_=false;
     double next_lanes_=0;
     std::pair<long long,int> read_for_{};
     std::shared_ptr<const LaneFiles> files_;

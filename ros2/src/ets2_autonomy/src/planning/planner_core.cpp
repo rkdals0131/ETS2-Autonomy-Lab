@@ -127,6 +127,15 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
         while(!past_.empty() && past_.front().first<w.t-input.scene_settings.past_s-.1) past_.pop_front();
     }
     if(input.request_scene) out.scene=make_scene(input,out.wait);
+    // 첫 관측을 보내는 주기에 관측 범위 밖 출구를 위해 규칙이 먼저
+    // 점등하지 않는다. 가까운 필수 출구나 다음 주기의 미응답은 규칙을 따른다.
+    if(!input.policy_drives || !e.armed) policy_requested_=false;
+    else if(!policy_requested_ && !out.scene.is_null()) {
+        policy_requested_=true;
+        if(!out.newest_lever && !out.lever_held && !w.signal && !w.change_request &&
+           out.lever.by==LeverBy::Tree && c.fsm.state()==LaneChangeFsm::Signal &&
+           c.active_reason=="route" && route_distance(w)>input.scene_settings.route_ahead_m) out.lever={};
+    }
     return out;
 }
 
