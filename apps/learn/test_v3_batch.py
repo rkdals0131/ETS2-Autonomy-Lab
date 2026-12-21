@@ -130,7 +130,7 @@ class DriverInput(unittest.TestCase):
         self.assertLess(float(passing.request), 0.)
 
     def test_diverging_lane(self):
-        """갈라져 두 차로 밖으로 나간 중심선은 좇지 않고, 실제 인접 차로로는 이동할 수 있다.
+        """갈라진 중심선과 단순히 열린 옆 차로는 좇지 않고 필수 출구 방향으로는 이동한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         """
         from traj import v3
@@ -144,6 +144,9 @@ class DriverInput(unittest.TestCase):
         _, paths = proposal.lateral_profile(ref, at, torch.zeros_like(at[..., 0]), RoadDemand(o))
         left, right = proposal.side > 0, proposal.side < 0
         self.assertLess(float(paths[0, left].amax())+1.275, 3.5/2)
+        self.assertLess(float(paths[0, right].abs().amax())+1.275, 3.5/2)
+        o["corridor_meta"][:, 5:7] = torch.tensor([1., 120.])
+        _, paths = proposal.lateral_profile(ref, at, torch.zeros_like(at[..., 0]), RoadDemand(o))
         torch.testing.assert_close(paths[0, right, -1], at[0, right, -1, 9])
 
     def test_passing_gap(self):

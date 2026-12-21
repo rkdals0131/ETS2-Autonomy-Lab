@@ -154,6 +154,8 @@ class IntentProposal(v3.Proposal):
         start = v3.project(ref, ref.new_zeros(len(ref), 1, 2))[1][..., None]
         side = self.side[None, :, None]
         adjacent = torch.where(side > 0, at[..., 8], at[..., 9])
+        if demand is not None:
+            adjacent = torch.where(demand.allows_lane(side), adjacent, 0.)
         target = torch.where(side == 0, 0., adjacent)
         seconds = torch.arange(1, 9, device=ref.device)
         duration = torch.cat((self.duration, self.duration.new_ones(1)*3))

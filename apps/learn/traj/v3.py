@@ -293,6 +293,7 @@ class Proposal(nn.Module):
             # lane. Keep short in-lane corrections available on narrow bends.
             width = at[..., 5]
             neighbor = (lane.abs() >= .5*width) & (lane.abs() <= 1.6*width)
+            neighbor = neighbor & demand.allows_lane(side)
             spread = (width/2-1.275).clamp(0., .25)
             target = torch.where(side == 0, 0., torch.where(neighbor, lane, side*spread))
             residual = .1*residual.tanh()

@@ -103,6 +103,14 @@ class RoadDemand:
         request = (self.target-v-.3*state[:, 4:5]).clamp(CFG.accel_min, CFG.accel_max)
         self.request = torch.where((needed > .25) & (distance < 70), request.minimum(self.follow), request)
 
+        self.change = torch.where(self.crossing, lever, torch.where(self.required, delta.sign(), 0.))
+
+    def allows_lane(self, side):
+        """Lateral offsets are positive left, while the lever is positive right."""
+        passing = self.passing & (self.line > self.distance+6*self.speed)
+        allowed = torch.where(self.change[..., None] != 0, side*self.change[..., None] < 0, passing[..., None])
+        return allowed & ~self.settling[..., None]
+
     def passing_poses(self, o, passing, time, xy, angle):
         """Follow a confirmed adjacent lane for the one-second side contact test."""
         ref, attrs = o["corridor"], o["agent_attr"]
