@@ -555,7 +555,7 @@ double CityTraffic::decide_stop(Vehicle& v,int self,const std::vector<Mover>& eg
     // ---- Traffic light.
     int signal=-1;
     for(const int l:chain) if(lanes[size_t(l)].signal>=0) {signal=lanes[size_t(l)].signal;break;}
-    if(signal>=0) {
+    if(signal>=0 && !g_->signals[signal].barrier) {
         const auto now=sig_->at(signal,t_);
         if(Signals::stop_state(now.state) || now.state==Signals::AmberToRed) {
             const bool amber=now.state==Signals::AmberToRed;
@@ -770,6 +770,19 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
             for(size_t k=0;k<std::min<size_t>(4,v.plan.size());++k) std::printf(" %s",g_->lanes[size_t(v.plan[k])].id.c_str());
             std::printf(" back %s s %.2f v %.2f lane_gap %.2f gap %.2f lead_v %.2f stop %.2f\n",v.back.empty()?"-":g_->lanes[size_t(v.back[0])].id.c_str(),v.s,v.v,lane_gap,gap,speed,v.stop_dist);
         }
+        // Unlike a red light the toll stop belongs to the arm inside
+        // the prefab, including after the AI has committed to the entry.
+        double gate_s=-v.s;
+        for(const int id:v.plan) {
+            const auto& lane=g_->lanes[id];
+            if(lane.signal_lane==id && lane.signal>=0 && g_->signals[lane.signal].barrier &&
+               sig_->at(lane.signal,t_).state==Signals::BarrierClosed) {
+                const double d=gate_s+lane.signal_s;
+                if(d>=0 && d-p_.stop_margin_m<gap) {gap=std::max(.1,d-p_.stop_margin_m);speed=0;v.for_ego=0;}
+            }
+            gate_s+=lane.length;
+            if(gate_s>150) break;
+        }
         if(std::isfinite(v.stop_dist)) {
             const double d=v.stop_dist-p_.stop_margin_m;
             if(d<gap) {gap=std::max(.1,d);speed=0;v.for_ego=v.why=="ego"?4:v.why=="yield 0"?5:0;}
@@ -856,6 +869,7 @@ Injection parse_injection(const std::string& text) {
             else if(k=="back") in.back_m=std::stod(v);
             else if(k=="s") in.s=std::stod(v);
             else if(k=="pos") {const auto n=numbers(v);if(n.size()<2) throw std::runtime_error("pos needs x,y[,heading]");in.x=n[0];in.y=n[1];if(n.size()>2) in.heading_deg=n[2];}
+            else if(k=="at" && v=="toll_pass") in.after_toll=true;
             else if(k=="at") in.at_s=std::stod(v);
             else if(k=="near") {const auto n=numbers(v);if(n.size()!=3) throw std::runtime_error("near needs x,y,m");in.near_x=n[0];in.near_y=n[1];in.near_m=n[2];}
             else if(k=="delay") in.delay_s=std::stod(v);
@@ -872,7 +886,7 @@ Injection parse_injection(const std::string& text) {
         catch(const std::exception&) {throw std::runtime_error("injection '"+text+"': bad value for "+k);}
     }
     if(in.lane.empty() && !(std::isfinite(in.x) && std::isfinite(in.y))) throw std::runtime_error("injection '"+text+"': needs lane= or pos=");
-    if(!std::isfinite(in.at_s) && !std::isfinite(in.near_m)) throw std::runtime_error("injection '"+text+"': needs at= or near=");
+    if(!in.after_toll && !std::isfinite(in.at_s) && !std::isfinite(in.near_m)) throw std::runtime_error("injection '"+text+"': needs at= or near=");
     if(in.name.empty()) in.name=text;
     return in;
 }

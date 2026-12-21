@@ -245,10 +245,13 @@ void CitySim::record_branch(std::string directory,double duration) {
 void CitySim::reset() {
     const auto reset_start=std::chrono::steady_clock::now();
     signals_.reset(graph_,cfg_.seed,cfg_.signal_plans);
+    gates_.clear();
     if(cfg_.closed_tolls) for(int k=0;k<int(graph_.signals.size());++k) {
         const auto& key=graph_.signals[k];
-        if(key.barrier && (key.type=="BarrierManualTimed" || key.type=="BarrierAutomatic"))
+        if(key.barrier && (key.type=="BarrierManualTimed" || key.type=="BarrierAutomatic")) {
             signals_.force(k,Signals::BarrierClosed);
+            gates_.push_back({k});
+        }
     }
     planner_=std::make_unique<Planner>();
     auto& P=*planner_;
@@ -1078,6 +1081,83 @@ void CitySim::plan_tick() {
 }
 
 // 50 Hz. 관측 조립과 측정, 액추에이터 뒤의 차량 운동만 시뮬레이터에 둔다.
+// Development booths use an independent world-space line, even when the
+// controller retains a different path through the same prefab.
+void CitySim::update_tolls(bool pressed,bool emergency) {
+    const auto& decision=planner_->c.barrier_stop;
+    auto& m=metrics_.toll;
+    const auto bodies=ego_boxes_at(x_,y_,yaw_,hitch_);
+    bool near=false;
+    for(auto& gate:gates_) {
+        const int k=gate.index;
+        const auto& b=graph_.signals[k];
+        const double c=std::cos(b.yaw),s=std::sin(b.yaw);
+        const auto along=[&](double x,double y){return (x-b.x)*c+(y-b.y)*s;};
+        const auto side=[&](double x,double y){return (y-b.y)*c-(x-b.x)*s;};
+        const double fx=x_+ego_front*std::cos(yaw_),fy=y_+ego_front*std::sin(yaw_);
+        const double front=along(fx,fy),offset=side(fx,fy);
+        const bool aligned=std::cos(yaw_-b.yaw)>.7;
+        const bool here=aligned && std::abs(offset)<=b.half_width;
+        const bool manual=b.type=="BarrierManualTimed";
+        const bool open=signals_.at(k,t_).state==Signals::BarrierOpen;
+        if(aligned && front>=-40 && front<=ego_length && std::abs(offset)<10) near=true;
+        // First stopped AI on the same approach owns this cycle. A queued
+        // ego cannot consume its payment or keep the gate open for itself.
+        double car=-INFINITY,rear=INFINITY;
+        uint64_t first=0;
+        for(const auto& v:traffic_.vehicles) {
+            const auto p=graph_.at(v.plan.front(),v.s);
+            if(v.id==gate.owner) rear=along(p.x,p.y)-v.length;
+            if(std::abs(side(p.x,p.y))>b.half_width || std::cos(p.yaw-b.yaw)<.7) continue;
+            const double d=along(p.x,p.y);
+            if(d>=-10 && d<=0 && d>car && v.v<.3 && !v.standing) {first=v.id;car=d;}
+        }
+        if(open) {
+            if(!gate.owner) rear=front-ego_length;
+            if(rear>1) {
+                signals_.force(k,Signals::BarrierClosed);
+                gate.owner=0;gate.open_at=INFINITY;++m.reclosures;
+            }
+        } else if(std::isfinite(gate.open_at)) {
+            if(t_>=gate.open_at) {
+                signals_.force(k,Signals::BarrierOpen);
+                if(gate.owner) ++m.ai_openings;
+                else {++m.openings;m.open_s=t_;}
+            }
+        } else if(first && (!here || car>front)) {
+            gate.owner=first;gate.open_at=t_+(manual?4.:1.);
+        } else if(here && front<=0 && b.usable && v_<.3 && decision.barrier && decision.stop &&
+                  decision.usable && decision.state==Signals::BarrierClosed &&
+                  decision.prefab_uid==b.prefab && decision.number==b.number &&
+                  decision.distance_m<=planner_->c.toll_settings.within_m && (!manual || pressed)) {
+            gate.open_at=t_+(manual?4.:1.);
+            m.request_s=t_;
+        }
+        if(here && front>=-ego_front && front<0 && !b.usable) m.wrong_booth=true;
+        if(here && front>=0 && gate.previous<0) {
+            m.number=int(b.number);m.manual=manual;m.passed_s=t_;
+            m.wrong_booth|=!b.usable;
+            m.unpaid_pass|=manual && (gate.owner!=0 || !std::isfinite(gate.open_at));
+            m.booth_contact|=!open;
+        }
+        gate.previous=front;
+        if(!aligned || std::abs(front)>ego_length+5) continue;
+        // Approximate each island edge by a post at the mapped lane edge.
+        for(const auto& p:bodies) {
+            const Box rig{p[0],p[1],p[2],p[3],p[4]};
+            for(double edge:{-b.half_width,b.half_width})
+                if(overlap(rig,{b.x-s*edge,b.y+c*edge,b.yaw,.4,.4})) m.booth_contact=true;
+        }
+    }
+    if(!near || v_>.3) m.still_s=0;
+    else if((m.still_s+=control_dt)>=30) m.toll_deadlock=true;
+    if(emergency && m.passed_s>=0 && t_-m.passed_s<=30) {
+        ++m.post_emergency;
+        const auto& lead=planner_->out.lead;
+        if(!planner_->c.stop_in_force().reason && (!lead.valid || lead.gap_m>25)) ++m.post_unconstrained;
+    }
+}
+
 void CitySim::control() {
     auto& P=*planner_;
     for(auto it=P.gear_due.begin();it!=P.gear_due.end();) {
@@ -1117,14 +1197,8 @@ void CitySim::control() {
     const auto presses=activate_presses();
     if(cfg_.closed_tolls) input.activate_requests=P.c.toll.presses;
     P.out=drive_tick(P.drive,input,applied);
-    if(cfg_.closed_tolls) {
-        const auto& gate=P.c.barrier_stop;
-        if(gate.barrier && gate.stop && gate.usable && gate.state==Signals::BarrierClosed &&
-           v_<.3 && gate.distance_m<=P.c.toll_settings.within_m &&
-           (gate.semaphore_type=="BarrierAutomatic" ||
-            (gate.semaphore_type=="BarrierManualTimed" && activate_presses()>presses)))
-            signals_.force(graph_.signal_index(gate.prefab_uid,gate.number),Signals::BarrierOpen);
-    }
+    if(cfg_.closed_tolls) update_tolls(activate_presses()>presses,
+        P.out.acc.mode==AccMpc::Emergency && last_mode!=AccMpc::Emergency);
     metrics_.lateral.lateral_ms+=timing.lateral_ms;metrics_.lateral.mpc_ms+=timing.lcc_ms;
     metrics_.lateral.junction_ms+=timing.junction_ms;metrics_.acc_ms+=timing.acc_ms;
     if(!P.out.release.empty()) {
@@ -1144,7 +1218,28 @@ void CitySim::control() {
         ++metrics_.launch_blocks;launch_block_until_=t_+1;
     }
     if(drive_) {
+        auto& q=metrics_.quality;
+        const auto& w=P.c.w;
+        const bool corner=std::any_of(w.junctions.begin(),w.junctions.end(),[&](const auto& j) {
+            return std::abs(j.turn_deg)>=15 && w.path_s+ego_front>=j.s && w.path_s-ego_length<=j.s_end;
+        });
+        // A distant destination is present even on a free motorway. Exclude
+        // stops inside the reaction + braking envelope, at least 25 metres.
+        const auto stop=P.c.stop_in_force();
+        const double reach=std::max(25.,v_+v_*v_/(2*input.settings.stopping_deceleration_mps2));
+        const bool clear=(!stop.reason || stop.distance_m>reach) &&
+                         (!P.out.lead.valid || P.out.lead.gap_m>25);
+        q.sample(control_dt,v_,P.out.cruise_target,clear,corner);
+        q.launch(t_,v_,powertrain_.applied.throttle);
         const auto& change=P.out.change;
+        const auto& lc=P.drive.lane_change;
+        const int request=change.start?lc.changing:lc.request;
+        if(q.pending && q.pending!=request) {
+            const auto& why=change.withdrawn_waiting;
+            ++q.withdrawn[request?"direction_changed":why.empty()?"cancelled":why];
+        }
+        if(request && q.pending!=request) ++q.requests;
+        q.pending=change.start?0:request;
         if(log_ && change.wait_changed)
             log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change waits"},{"side",P.drive.lane_change.request},{"why",P.drive.lane_change.waiting}}.dump()<<"\n";
         if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"},{"why",change.withdrawn_waiting}}.dump()<<"\n";
@@ -1339,7 +1434,7 @@ void CitySim::inject_due() {
         if(in.done) continue;
         const auto& s=in.spec;
         if(!std::isfinite(in.due)) {
-            const bool now=std::isfinite(s.at_s)?t_>=s.at_s:std::hypot(fx-s.near_x,fy-s.near_y)<=s.near_m;
+            const bool now=s.after_toll?metrics_.toll.passed_s>=0:std::isfinite(s.at_s)?t_>=s.at_s:std::hypot(fx-s.near_x,fy-s.near_y)<=s.near_m;
             if(!now) continue;
             in.trigger_t=t_;in.due=t_+s.delay_s;
         }
@@ -2107,6 +2202,25 @@ void CitySim::finish() {
     metrics_.samples_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-samples_start).count();
     nlohmann::json m;
     m["end_reason"]=metrics_.end_reason;
+    if(cfg_.closed_tolls) {
+        const auto& b=metrics_.toll;
+        m["toll"]={{"booth",b.number},{"manual",b.manual},{"wrong_booth",b.wrong_booth},
+                   {"press_mismatch",b.number>=0 && activate_presses()!=uint32_t(b.manual)},
+                   {"unpaid_pass",b.unpaid_pass},{"booth_contact",b.booth_contact},{"toll_deadlock",b.toll_deadlock},
+                   {"activate_presses",activate_presses()},{"post_toll_emergency",b.post_emergency},{"post_unconstrained",b.post_unconstrained},
+                   {"request_s",b.request_s},{"open_s",b.open_s},{"passed_s",b.passed_s},
+                   {"openings",b.openings},{"ai_openings",b.ai_openings},{"reclosures",b.reclosures}};
+    }
+    if(drive_) {
+        const auto& q=metrics_.quality;
+        const auto& lc=metrics_.lateral;
+        m["driving_quality"]={{"open_s",q.open_s},{"slow_s",q.slow_s},{"open_m",q.open_m},{"target_m",q.target_m},
+            {"launch_s",q.launch_s},{"launch_times_s",q.launch_times},
+            {"launch_throttle",q.launch_frames?q.launch_throttle/q.launch_frames:0.},
+            {"corner_open_s",q.corner_open_s},{"corner_hesitation",q.hesitations},
+            {"lane_change_stats",{{"requested",q.requests},{"started",lc.changes_started},{"completed",lc.changes_done},
+                {"interrupted",lc.changes_interrupted},{"withdrawn",q.withdrawn},{"pending",q.pending!=0}}}};
+    }
     if(!metrics_.collision.is_null()) m["collision"]=metrics_.collision;
     m["rig"]={{"trailer",cfg_.trailer},{"tag_down",cfg_.tag_down},{"mass_kg",cfg_.rig_mass_kg},{"start_gear",cfg_.start_gear},{"front_m",ego_front}};
     m["sim_s"]=round_to(metrics_.sim_s,.01);m["wall_s"]=round_to(metrics_.wall_s,.01);m["realtime_factor"]=round_to(metrics_.realtime_factor(),.01);

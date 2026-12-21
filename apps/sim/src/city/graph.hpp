@@ -77,7 +77,11 @@ struct Conflict {
 };
 
 // A semaphore key in the network (prefab, number) and its type.
-struct SignalKey {uint64_t prefab=0;uint32_t number=0;std::string type;bool barrier=false;double x=0,y=0;};
+struct SignalKey {
+    uint64_t prefab=0;uint32_t number=0;std::string type;bool barrier=false;double x=0,y=0;
+    double yaw=0,half_width=2.25;
+    bool usable=true;
+};
 
 struct Pose {double x=0,y=0,z=0,yaw=0;};
 

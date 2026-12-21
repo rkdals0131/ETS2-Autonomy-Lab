@@ -78,6 +78,8 @@ Graph Graph::from_json(const std::string& text,const std::string& dump_text,bool
                 Semaphore sem;
                 sem.s=s.value("s",0.0);sem.prefab=parse_uid(s.value("prefab",""));sem.number=uint32_t(s.value("semaphore",0));
                 sem.type=s.value("semaphore_type","");sem.barrier=s.value("type","")=="toll_gate";
+                if(sem.barrier && s.contains("s_locator") && s.at("s_locator").is_number())
+                    sem.s=s.at("s_locator").get<double>();
                 // A slot the semaphore profile does not have: the game spawns no semaphore (world.hpp).
                 if(sem.type=="UseProfile") continue;
                 lane.semaphores.push_back(sem);
@@ -119,6 +121,14 @@ Graph Graph::from_json(const std::string& text,const std::string& dump_text,bool
         }
     }
     g.build_grid();
+    if(data.contains("toll_booths")) for(const auto& b:data.at("toll_booths")) {
+        const auto uid=parse_uid(b.at("prefab").get<std::string>());
+        const auto number=b.at("semaphore").get<uint32_t>();
+        const int k=g.signal_index(uid,number);
+        if(k>=0) g.signals[k].usable=b.at("usable").get<bool>();
+        else g.signals.push_back({uid,number,b.at("semaphore_type").get<std::string>(),true,
+                                  b.at("x"),b.at("y"),b.at("yaw"),2.25,b.at("usable")});
+    }
     return g;
 }
 
@@ -540,7 +550,7 @@ void Graph::build_signals() {
             int k=signal_index(s.prefab,s.number);
             if(k<0) {
                 const auto p=at(i,s.s);
-                signals.push_back({s.prefab,s.number,s.type,s.barrier,p.x,p.y});
+                signals.push_back({s.prefab,s.number,s.type,s.barrier,p.x,p.y,p.yaw,lane.width/2});
                 k=int(signals.size())-1;
             }
             if(lane.signal<0) {lane.signal=k;lane.signal_lane=i;lane.signal_s=s.s;}

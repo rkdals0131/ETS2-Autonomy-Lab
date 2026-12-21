@@ -701,8 +701,19 @@ void CityEgoStopsAtRedLight() {
     CHECK(std::filesystem::exists(dir/"out"/"metrics.json"));
 }
 
+void CityOpenRoadQuality() {
+    city::CityMetrics::Quality q;
+    q.sample(.1,0,10,false,true);
+    q.sample(.1,5,10,true,true);
+    q.sample(.1,0,10,true,true);
+    q.sample(.1,1,10,true,true);
+    q.sample(.1,10,10,true,false);
+    CHECK(q.hesitations==1 && std::abs(q.open_s-.4)<1e-6 && std::abs(q.slow_s-.2)<1e-6);
+    CHECK(std::abs(q.open_m/q.target_m-.4)<1e-6);
+}
+
 void CityTollPassage() {
-    for(const int mode:{0,1,2}) {
+    for(const int mode:{0,1,2,3}) {
         const bool manual=mode!=0,usable=mode!=2;
         const auto type=manual?"BarrierManualTimed":"BarrierAutomatic";
         json gate={{"type","toll_gate"},{"s",0.},{"prefab",prefab},{"semaphore",0},{"semaphore_type",type}};
@@ -712,6 +723,7 @@ void CityTollPassage() {
         gate["booths"]=json::array({{{"semaphore",0},{"semaphore_type",type},{"trucks",usable},{"usable",usable}}});
         auto cfg=ego_config(folder(usable?type:"restricted"),graph.dump(),json::array({gate}));
         cfg.closed_tolls=true;
+        if(mode==3) cfg.injections.push_back(city::parse_injection("lane=j:abc:0;back=26;near=-10,0,45;initial=0;speed=30"));
         city::CitySim sim(cfg);
         sim.reset();
         const int k=sim.graph().signal_index(city::parse_uid(prefab),0);
@@ -722,13 +734,20 @@ void CityTollPassage() {
             const auto e=sim.ego();
             const double front=e.x+4.658;
             stopped|=sim.stop_reason()==2 && e.v<.3 && front<-10 && front>-20;
-            if(sim.signals().at(k,0).state==city::Signals::BarrierClosed) {
+            if(sim.metrics().toll.openings==0) {
                 CHECK(front<-10);
                 if(front>=-10) break;
             } else if(!stopped || e.x>20) break;
         }
         CHECK(stopped);
         CHECK(sim.activate_presses()==uint32_t(manual && usable));
+        const auto& b=sim.metrics().toll;
+        if(usable) {
+            CHECK(b.open_s-b.request_s>=(manual?3.99:.99));
+            CHECK(b.passed_s>b.open_s && !b.unpaid_pass && !b.booth_contact);
+            CHECK(b.reclosures==(mode==3?2:1));
+            CHECK(b.ai_openings==(mode==3?1:0));
+        } else CHECK(b.toll_deadlock && b.passed_s<0);
         CHECK(usable?sim.ego().x>20:sim.ego().v<.05 && sim.signals().at(k,0).state==city::Signals::BarrierClosed);
         sim.finish();
         CHECK(sim.metrics().collisions==0);
@@ -2305,7 +2324,7 @@ int main(int argc,char** argv) {
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
-        {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityTollPassage",CityTollPassage},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
+        {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityOpenRoadQuality",CityOpenRoadQuality},{"CityTollPassage",CityTollPassage},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
         {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs},
         {"CityPlantTurns",CityPlantTurns},{"CityEgoTracksTheLane",CityEgoTracksTheLane},{"CityEgoTurnsAtTheJunction",CityEgoTurnsAtTheJunction},

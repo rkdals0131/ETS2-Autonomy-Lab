@@ -178,7 +178,7 @@ if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
   endforeach()
 endif()
-foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress CityRouteExit CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityRedLineCountsOnce CityTollPassage CityEgoStopsAtRedLight
+foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress CityRouteExit CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityRedLineCountsOnce CityOpenRoadQuality CityTollPassage CityEgoStopsAtRedLight
              CityHardBrakes CityAiStyleAssertiveIgnoresSweep CityAiStyleMixedDistribution CitySnapshotBitExact CityBranchesDivergeOnAction
              CityLongDriveUpdates CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
@@ -251,6 +251,7 @@ set_property(TEST CityDirectStoppedCar APPEND PROPERTY LABELS "사용 차로 이
 set_property(TEST CityDirectKeepsTheTargetLane APPEND PROPERTY LABELS "차로 변경 중 목표 차로 유지" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST APPEND PROPERTY LABELS "방향지시등 없이 옆 차로로 이동하는 궤적 추종" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityDirectDeclinesRuleLaneChange APPEND PROPERTY LABELS "차로 변경 요청과 직진 궤적이 겹칠 때 직진 유지" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityOpenRoadQuality APPEND PROPERTY LABELS "제약 없는 시간 동안 속도 효율과 연속 저속 구간을 집계" "구성요소 시험")
 set_property(TEST CityTollPassage APPEND PROPERTY LABELS "닫힌 수동 및 자동 부스 정지와 개방 후 통과" "통합 시험" REQ-ETS-TOLL)
 set_property(TEST CityEgoStopsAtRedLight APPEND PROPERTY LABELS "교차로에서 신호에 따라 정차하고 재출발" "통합 시험" REQ-ETS-STOP)
 set_tests_properties(CityLongDriveUpdates PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)

@@ -69,7 +69,7 @@ struct CityConfig {
     // End the episode ("standing") after standing still this long; 0 off.
     double max_standing_s=0;
     // The planner's switches (all of the launcher's traffic rules switch).
-    bool closed_tolls=false; // One-shot development gates, initially closed.
+    bool closed_tolls=false; // Development gates, initially closed.
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
     // The lane end's and the stop point's virtual leads also only this close; 0: drive_speed's rules alone
@@ -118,6 +118,40 @@ struct StopEvent {
 };
 
 struct CityMetrics {
+    struct Toll {
+        int number=-1,openings=0,ai_openings=0,reclosures=0,post_emergency=0,post_unconstrained=0;
+        bool manual=false,wrong_booth=false,unpaid_pass=false,booth_contact=false,toll_deadlock=false;
+        double request_s=-1,open_s=-1,passed_s=-1,still_s=0;
+    } toll;
+    struct Quality {
+        double launch_s=-1,launch_throttle=0;
+        int launch_frames=0;
+        std::array<double,4> launch_times={-1,-1,-1,-1};
+        double open_s=0,slow_s=0,open_m=0,target_m=0,corner_open_s=0;
+        int hesitations=0,requests=0,pending=0;
+        bool hesitating=false;
+        std::map<std::string,int> withdrawn;
+        void launch(double t,double speed,double throttle) {
+            if(launch_times.back()>=0) return;
+            if(launch_s<0) {
+                if(speed<0 || speed*3.6>=1 || throttle<=.05) return;
+                launch_s=t;
+            }
+            launch_throttle+=throttle;++launch_frames;
+            constexpr double levels[]={1,5,10,15};
+            for(int i=0;i<4;++i) if(speed*3.6>=levels[i] && launch_times[i]<0) launch_times[i]=t-launch_s;
+        }
+        void sample(double dt,double speed,double target,bool clear,bool corner) {
+            const bool open=clear && target>0;
+            const bool hesitation=open && corner && speed<5./3.6;
+            if(hesitation && !hesitating) ++hesitations;
+            hesitating=hesitation;
+            if(!open) return;
+            open_s+=dt;open_m+=speed*dt;target_m+=target*dt;
+            if(speed<target*.5) slow_s+=dt;
+            if(corner) corner_open_s+=dt;
+        }
+    } quality;
     double sim_s=0,wall_s=0,distance_m=0,max_speed_mps=0,min_accel_mps2=0;
     int collisions=0,red_violations=0;
     int launch_blocks=0;                       // starts out of HOLD a far virtual lead (drive_speed's) would have stopped
@@ -240,6 +274,8 @@ protected:
     std::shared_ptr<const Graph> graph_owner_;
     const Graph& graph_;
     Signals signals_;CityTraffic traffic_;
+    struct GateCycle {int index;uint64_t owner=0;double open_at=INFINITY,previous=NAN;};
+    std::vector<GateCycle> gates_;
     double t_=0;long long frame_=0;bool done_=false;
     // Ego.
     double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0,yaw_rate_=0;
@@ -339,6 +375,7 @@ private:
     void plant_step(double input);
     void lateral_measures();
     void control();
+    void update_tolls(bool pressed,bool emergency);
     void plan_tick();
     void match_c1();
     std::vector<Mover> ego_movers() const;

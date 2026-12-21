@@ -749,6 +749,25 @@ sealed class LaneGraph(World world, bool routed)
             if (endReason is not null) w.WriteString("end_reason", endReason);
             w.WriteEndObject();
             w.WriteNumber("branch_m", BranchLength);
+            // A car-only booth can be absent from the truck graph. Keep its
+            // independent gate line for SIL wrong-booth and clearance checks.
+            w.WriteStartArray("toll_booths");
+            foreach (var part in prefabs.Values)
+            {
+                var view = part.View;
+                if (!view.D.Semaphores.Any(s => world.Resolve(s) is SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierAutomatic)) continue;
+                for (int k = 0; k < view.N; ++k)
+                foreach (var booth in LaneWalker.PlazaBooths(world, view, k, -1))
+                {
+                    var type = world.Resolve(booth.Semaphore);
+                    if (type is not (SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierAutomatic)) continue;
+                    var h = view.Direction(booth.Curve, 0);
+                    JsonSerializer.Serialize(w, new {prefab = Hex(view.Prefab.Uid), semaphore = booth.Semaphore.SemaphoreId,
+                        semaphore_type = type.ToString(), usable = LaneWalker.Usable(world, booth),
+                        x = booth.At.X, y = booth.At.Y, yaw = Math.Atan2(h.Y, h.X), curve = booth.Curve, entry = k});
+                }
+            }
+            w.WriteEndArray();
             w.WriteStartArray("lanes");
             foreach (var l in Lanes)
             {

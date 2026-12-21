@@ -147,6 +147,7 @@ struct Vehicle {
 // an injected vehicle may drive no_vehicles roads (the S47 rule keeps the others off them).
 struct Injection {
     std::string name;
+    bool after_toll=false;
     std::string lane;double back_m=NAN,s=NAN;
     double x=NAN,y=NAN,heading_deg=NAN;
     double at_s=NAN,near_x=NAN,near_y=NAN,near_m=NAN,delay_s=0;
