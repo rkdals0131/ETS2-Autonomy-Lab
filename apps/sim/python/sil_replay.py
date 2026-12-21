@@ -287,12 +287,52 @@ def regression(plant_exe, drive_exe):
                 raise AssertionError((source, normal))
 
 
-def event_comparison(logs, episodes):
+def policy_receipts(bag, policy):
+    """Join each decision once to the last drive state at receipt, not to a future actuator command."""
+    import gzip
+
+    states = {}
+    latest = None
+    for t, topic, msg in messages(bag, "drive/state planning/mppi"):
+        if topic == "drive/state":
+            latest = t, msg.armed, msg.active
+            continue
+        answer = json.loads(msg.data)
+        if answer.get("kind") != "answer" or answer.get("policy_log") != policy.name:
+            continue
+        # Beyond a full 10 Hz policy period the session may have changed.
+        status = "unknown"
+        if latest and t-latest[0] <= .1:
+            status = ("active" if latest[2] else "armed") if latest[1] else "disarmed"
+        step = answer["policy_step"]
+        states.setdefault(step, (status, answer["branch"], answer["choice"]))
+    if not states:
+        raise ValueError(f"No /ets2/planning/mppi answers for {policy.name}")
+    counts = collections.defaultdict(lambda: dict(answers=0, all_zero=0, drivable_all=0, drivable_above_90_kmh=0))
+    with gzip.open(policy, "rt", encoding="utf8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            status, branch, choice = states.pop(row["policy_step"], ("not_received", row["branch"], row["choice"]))
+            if (branch, choice) != (row["branch"], row["choice"]):
+                raise ValueError("Bag and policy decision disagree")
+            count = counts[status]
+            count["answers"] += 1
+            if choice < 0:
+                count["all_zero"] += 1
+                if row["zero_mask"] and all(bit & 2 for bit in row["zero_mask"]):
+                    count["drivable_all"] += 1
+                    count["drivable_above_90_kmh"] += row["corridor_meta"][3]*3.6 > 90
+    if states:
+        raise ValueError("Missing policy decisions in log")
+    return dict(counts)
+
+
+def event_comparison(logs, episodes, policy=()):
     """Separate unmeasured old summaries from zero entries in an instrumented run."""
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]/"tools"))
     from catalog.development import development
-    if not all(development(p.resolve()) for p in (logs, *episodes)):
+    if not all(development(p.resolve()) for p in (logs, *episodes, *policy)):
         raise ValueError("Expected development logs and summaries")
     drive, planner, follow = [(logs/(key+".log")).read_text(encoding="utf8").splitlines()
                               for key in ("drive", "planner", "follow")]
@@ -328,8 +368,11 @@ def event_comparison(logs, episodes):
                 runs += 1
     if not runs:
         raise ValueError("No simulation episodes")
-    return dict(runs=runs, game=game, sil={key: sil[key] for key in game},
-                missing_in_sil=[key for key, value in game.items() if value and not sil[key]])
+    result = dict(runs=runs, game=game, sil={key: sil[key] for key in game},
+                  missing_in_sil=[key for key, value in game.items() if value and not sil[key]])
+    if policy:
+        result["policy_at_receipt"] = policy_receipts(*policy)
+    return result
 
 
 def main():
@@ -338,6 +381,8 @@ def main():
     events = actions.add_parser("events", help="실게임 로그와 개발용 episodes.jsonl의 사건 진입 횟수를 대조한다")
     events.add_argument("logs", type=Path)
     events.add_argument("episodes", nargs="+", type=Path)
+    events.add_argument("--policy", nargs=2, metavar=("BAG", "LOG.gz"), type=Path, default=(),
+                        help="저장된 정책 답변을 수신 당시 주행 상태별로 구분한다")
     extract = actions.add_parser("extract")
     extract.add_argument("bag", type=Path)
     extract.add_argument("out", type=Path)
@@ -357,7 +402,7 @@ def main():
     test.add_argument("drive_exe", type=Path)
     args = parser.parse_args()
     if args.action == "events":
-        print(json.dumps(event_comparison(args.logs, args.episodes), indent=2))
+        print(json.dumps(event_comparison(args.logs, args.episodes, args.policy), indent=2))
     if args.action == "regression":
         regression(args.plant_exe, args.drive_exe)
     if args.action == "drive":

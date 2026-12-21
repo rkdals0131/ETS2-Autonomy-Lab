@@ -19,6 +19,33 @@ import bag_parity as bp
 
 
 class BagParityTest(unittest.TestCase):
+    def test_receipt_state(self):
+        """정책 로그와 bag을 단계 번호로 연결해 중복 수신, 해제 상태와 상태 유실을 구분한다.
+        [수신 시점 집계](sil_replay.py)
+        """
+        import gzip
+
+        def answer(step):
+            return SimpleNamespace(data=json.dumps(dict(kind="answer", policy_step=step, policy_log="p.gz",
+                                                        branch="v3-hybrid", choice=-1)))
+
+        rows = [(0., "drive/state", SimpleNamespace(armed=False, active=False)),
+                (.02, "planning/mppi", answer(1)), (.03, "planning/mppi", answer(1)),
+                (.12, "drive/state", SimpleNamespace(armed=True, active=True)),
+                (.14, "planning/mppi", answer(2)), (.42, "planning/mppi", answer(3))]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bp.sil_replay, "messages", return_value=rows):
+            path = Path(tmp)/"p.gz"
+            with gzip.open(path, "wt", encoding="utf8") as stream:
+                for step, mask in [(2, [1, 4]), (1, [6, 2]), (3, [1, 1]), (4, [4, 4])]:
+                    print(json.dumps(dict(policy_step=step, branch="v3-hybrid", choice=-1, zero_mask=mask,
+                                          corridor_meta=[220., 10000., 10000., 32.])), file=stream)
+            counted = bp.sil_replay.policy_receipts(Path(tmp), path)
+        self.assertEqual(counted["disarmed"]["drivable_all"], 1)
+        self.assertEqual(counted["active"]["drivable_all"], 0)
+        self.assertEqual(counted["active"]["all_zero"], 1)
+        self.assertEqual(counted["unknown"]["answers"], 1)
+        self.assertEqual(counted["not_received"]["answers"], 1)
+
     def test_screening(self):
         """한 영역이라도 빠지면 보류하고 경계에 닿는 구간도 제외한다."""
         audit = dict(decisions={"a":"allow", "b":"exclude"})
