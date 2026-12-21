@@ -713,22 +713,34 @@ void CityOpenRoadQuality() {
 }
 
 void CityTollPassage() {
-    for(const int mode:{0,1,2,3}) {
-        const bool manual=mode!=0,usable=mode!=2;
+    enum Case {Automatic,Manual,Restricted,Queue,RunClosed};
+    for(const auto mode:{Automatic,Manual,Restricted,Queue,RunClosed}) {
+        const bool manual=mode!=Automatic,usable=mode!=Restricted && mode!=RunClosed;
         const auto type=manual?"BarrierManualTimed":"BarrierAutomatic";
         json gate={{"type","toll_gate"},{"s",0.},{"prefab",prefab},{"semaphore",0},{"semaphore_type",type}};
         auto graph=json::parse(crossing(true,true));
         for(auto& lane:graph["lanes"]) if(lane["id"]=="j:abc:0") lane["semaphores"]=json::array({gate});
         gate["s"]=290.;
         gate["booths"]=json::array({{{"semaphore",0},{"semaphore_type",type},{"trucks",usable},{"usable",usable}}});
-        auto cfg=ego_config(folder(usable?type:"restricted"),graph.dump(),json::array({gate}));
+        graph["toll_booths"]=json::array({{{"prefab",prefab},{"semaphore",0},{"usable",usable}}});
+        auto cfg=ego_config(folder(std::string(type)+std::to_string(mode)),graph.dump(),json::array({gate}));
         cfg.closed_tolls=true;
-        if(mode==3) cfg.injections.push_back(city::parse_injection("lane=j:abc:0;back=26;near=-10,0,45;initial=0;speed=30"));
+        // The independent world-space detector must catch a truck ignoring
+        // a prohibited closed manual arm even when the planner does not stop.
+        if(mode==RunClosed) cfg.barriers=false;
+        if(mode==Queue) cfg.injections.push_back(city::parse_injection("lane=j:abc:0;back=26;near=-10,0,45;initial=0;speed=30"));
         city::CitySim sim(cfg);
         sim.reset();
         const int k=sim.graph().signal_index(city::parse_uid(prefab),0);
         CHECK(k>=0);
         CHECK(sim.signals().at(k,0).state==city::Signals::BarrierClosed);
+        if(mode==RunClosed) {
+            for(int i=0;i<60*50 && sim.step() && sim.ego().x<20;++i) {}
+            const auto& b=sim.metrics().toll;
+            CHECK(b.wrong_booth && b.booth_contact && b.unpaid_pass && b.passed_s>0);
+            sim.finish();
+            continue;
+        }
         bool stopped=false;
         for(int i=0;i<60*50 && sim.step();++i) {
             const auto e=sim.ego();
@@ -745,8 +757,8 @@ void CityTollPassage() {
         if(usable) {
             CHECK(b.open_s-b.request_s>=(manual?3.99:.99));
             CHECK(b.passed_s>b.open_s && !b.unpaid_pass && !b.booth_contact);
-            CHECK(b.reclosures==(mode==3?2:1));
-            CHECK(b.ai_openings==(mode==3?1:0));
+            CHECK(b.reclosures==(mode==Queue?2:1));
+            CHECK(b.ai_openings==(mode==Queue?1:0));
         } else CHECK(b.toll_deadlock && b.passed_s<0);
         CHECK(usable?sim.ego().x>20:sim.ego().v<.05 && sim.signals().at(k,0).state==city::Signals::BarrierClosed);
         sim.finish();

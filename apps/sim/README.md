@@ -1,5 +1,31 @@
 # 도시 SIL과 경량 시뮬레이터
 
+## 12월 21일 녹화 기반 개발 주행
+
+[계획 생성기](python/reproduction_plan.py)는 녹화 `20261221-221341-faa6a099`의 경로와 설치된 게임 지도를 사용한다. 게임은 실행하지 않는다. 지도 제공기 Release 빌드, CUDA Python 환경, 기존 개발 지도 `out/maps-s42`의 drive4-rb와 drive2-exit, `out/maps-s57`의 hannover가 필요하다. 저장소 루트에서 새 출력 경로를 사용한다.
+
+```powershell
+$py = 'apps/learn/.venv-cuda/Scripts/python.exe'
+$env:PYTHONPATH = 'apps/learn;apps/sim/python;tools'
+$root = 'apps/sim/out/repro-' + (Get-Date -Format yyyyMMdd-HHmmss-fff)
+New-Item -ItemType Directory $root -ErrorAction Stop
+& $py apps/sim/python/reproduction_plan.py --prepare --maps "$root/maps" --out "$root/plan.json"
+& $py apps/sim/python/city_batch.py run --plan "$root/plan.json" --out "$root/teacher" --summary-only --jobs 2
+$v4 = 'apps/learn/runs/onpolicy-90a1fc1/balanced/last.pt'
+foreach ($name in 'v3','v4raw','v4hybrid') {
+    $mode = if ($name -eq 'v4raw') { 'raw' } else { 'hybrid' }
+    $model = if ($name -eq 'v3') { 'apps/learn/runs/v3-stage5/v3/r0_s5/best.pt' } else { $v4 }
+    & $py apps/sim/python/vec_eval.py --plan "$root/plan.json" --out "$root/$name" --summary-only --batch-size 16 --threads 6 --mode $mode --model $model
+}
+```
+
+같은 지도로 새 계획을 만들 때는 기존 maps 경로와 새 출력 파일을 지정하고 `--prepare`를 생략한다. 개발 시드 61221, 자동 추월, ETS2 응답 지연을 사용한다. 배경 교통은 끄고 지정한 차량만 넣는다.
+
+- 독일 `4cd14de44866b317` 2차로, 프랑스 `53b3632b2d10001` 3차로와 `4df141890370001` 2차로에서 실제 진입 차로마다 빈 도로, 대기열, 통과 후 합류를 비교한다. 번호는 왼쪽 0부터 시작한다. 대기열은 부스 접근 45 m에서 정지한 차량을 넣는다. 합류 차량은 통과 0.5초 뒤 인접 부스에서 출발한다.
+- 기본 차단기는 열려 있다. `--closed-tolls`에서는 수동 결제 후 4초, 자동 부스 정지 후 1초를 가정한다. 앞차가 빠져나가면 다시 닫힌다. 접촉 판정은 지도 기반 근사 형상이다. 통과 후 30초 이내 비상 제동 진입을 세며, 앞차나 정지 제약이 없는 경우도 따로 센다.
+- 녹화의 회전 `279696e4ae4d0051`과 회전교차로, 합류, 고속도로에서 빈 도로와 교통을 비교한다. 뒤 세 구간은 각각 45초 관찰한다. 잘라낸 경로이므로 GPS 완주율 대신 부스 통과와 구간 동작을 확인한다.
+- 각 출력의 `episodes.jsonl`에서 자유주행 효율은 제약 없는 구간의 주행 거리 합을 목표 거리 합으로 나눈다. 저속 비율은 해당 시간 중 목표 속도 절반 미만인 비율이다. 코너 멈칫은 5 km/h 미만 구간을 센다.
+
 [지도 제공기](../../bridge/map_lane_provider/README.md)와 [정책 환경](../learn/README.md)을 준비하고 루트에서 `pixi run test-city`로 빌드·시험한다.
 
 - `sim_city.exe`는 게임 없이 지도·교통·차량을 모사한다. 외부 정책은 [직접 제어](../../docs/requirements.md#req-ets-trajectory)만 사용한다.

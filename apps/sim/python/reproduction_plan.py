@@ -1,0 +1,146 @@
+"""Build the Dec 21 development matrix for city_batch and vec_eval, without running a policy."""
+import argparse
+import json
+import math
+from pathlib import Path
+import sys
+
+import city_strips as strips
+
+sys.path.insert(0, str(strips.ROOT / "tools"))
+from catalog.development import development
+
+# Entry ranks are left to right. Each value is the booth used for staging the
+# queue, never a planner input. The two German approaches share a manual booth.
+PLAZAS = {
+    "germany": ("4cd14de44866b317", (1, 1)),
+    "fr": ("53b3632b2d10001", (15, 16, 6)),
+    "france": ("4df141890370001", (10, 1)),
+}
+# Existing development strips and their approach and traffic lanes.
+ROAD = {
+    "corner": ("corner", None, 0, 55, "r:279696e4378d0029:f:0", 25, 27),
+    "roundabout": ("s42-drive4-rb", "r:2f99e81866874ef5:f:0", 37, 29, "j:2f99e818b0074f4a:9", 5, 16),
+    "motorway": ("s57-hannover", "r:456b66acf76c00dd:f:2", 50, 58, "r:456b66acf76c00dd:f:2", 95, 18),
+    "merge": ("s42-drive2-exit", "r:4cd14de497268b6b:f:1", 95, 52, "j:4cd14de478a68b6c:3", 6, 39),
+}
+
+
+def read(path):
+    if not development(Path(path).resolve()):
+        raise ValueError("Expected a development strip or graph")
+    return json.loads(Path(path).read_text(encoding="utf8"))
+
+
+def prepare(folder, game):
+    """Extract the two recorded routes and two additional mapped French plazas."""
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+
+    folder.mkdir(parents=True, exist_ok=False)
+    bag = strips.ROOT / "bridge/recordings/20261221-221341-faa6a099/bag/bag_0.mcap"
+    routes = {1: ("corner", 87, 96, "279696e4ae4d0051"), 15: ("germany", 46, 52, PLAZAS["germany"][0])}
+    with bag.open("rb") as stream:
+        messages = make_reader(stream, decoder_factories=[DecoderFactory()])
+        for _, _, _, msg in messages.iter_decoded_messages(topics=["/ets2/map/route"]):
+            route = json.loads(msg.data).get("content") or {}
+            if route.get("revision") not in routes:
+                continue
+            name, first, end, uid = routes[route["revision"]]
+            if not any(item["uid"] == uid for item in route["items"][first:end]):
+                continue
+            source = folder / (name + ".source.json")
+            source.write_text(json.dumps(route), encoding="utf8")
+            strips.make(argparse.Namespace(name=name, maps=folder/name, route=source, from_item=first, to_item=end,
+                                           dotnet=strips.DEFAULT_DOTNET, provider=strips.DEFAULT_PROVIDER, game=game,
+                                           sdmap_cache=folder/"sdmap-cache.bin", force=False))
+            del routes[route["revision"]]
+            if not routes:
+                break
+    if routes:
+        raise ValueError(f"Missing recorded approaches {list(routes)}")
+    provider = [str(strips.DEFAULT_DOTNET), str(strips.DEFAULT_PROVIDER), "--game", game]
+    for name, start in [("fr", "-23943.65,-28307.08,-88"), ("france", "-37188.73,-26335.38,-2")]:
+        root = folder/name
+        root.mkdir()
+        graph = root / (name + ".json")
+        junctions = root / (name + ".junctions.json")
+        strips.run(provider + ["--export-lane-graph", "--from", start, "--distance-m", "630", "--out", str(graph)])
+        ids = strips.graph_summary(read(graph))["junction_items"]
+        strips.run(provider + ["--dump-junction-near", start.rsplit(",", 1)[0]+",1",
+                               "--dump-junction", ",".join(ids)], out=junctions)
+        strips.run([sys.executable, str(Path(strips.__file__)), "c1route", "--graph", str(graph),
+                    "--junctions", str(junctions), "--maps", str(root), "--name", name])
+
+
+def scenario(strip, name, rank, case, start, speed, injection=None):
+    seconds = 120 if name in PLAZAS else 90 if name == "corner" else 45
+    seed = 61221
+    args = ["--start", ",".join(map(str, start)), "--map-name", name, "--start-speed", str(speed),
+            "--set-speed", "90", "--seconds", str(seconds), "--seed", str(seed), "--no-traffic",
+            "--no-samples", "--max-standing-s", "40", "--overtake", "auto", "--ets2-parity",
+            "--junction-paths", "--turn-conflicts"]
+    for key in ("graph", "junctions", "route", "signals"):
+        if strip.get(key):
+            args.extend(["--"+key, strip[key]])
+    if name in PLAZAS:
+        args.append("--closed-tolls")
+    if injection:
+        args.extend(["--inject", injection])
+    key = f"{name}-{rank}-{case}"
+    return dict(name=key, base=key, strip=name, case=case, lane=rank, route_kind="own", turn="own",
+                overtake="auto", seed=seed, base_seed=seed, args=args, phase=1, dump=False,
+                policy="v3", model="apps/learn/runs/v3-stage5/v3/r0_s5/best.pt", mppi_args="--v3-hybrid")
+
+
+def cases(folder):
+    for name, (uid, numbers) in PLAZAS.items():
+        strip = read(folder/name/(name+".strip.json"))
+        graph = read(strip["graph"])
+        lanes = {lane["id"]: lane for lane in graph["lanes"]}
+        if not graph.get("toll_booths"):
+            raise ValueError("Rebuild map_lane_provider in Release and prepare fresh toll strips")
+        booths = {b["semaphore"]: b for b in graph["toll_booths"]
+                  if b["prefab"] == uid and b["entry"] == 0 and b["usable"]}
+        for rank, (start, number) in enumerate(zip(strip["lane_starts"], numbers, strict=True)):
+            b = booths[number]
+            other = min((v for k, v in booths.items() if k != number),
+                        key=lambda v: math.hypot(v["x"]-b["x"], v["y"]-b["y"]))
+            lane = lanes[f"j:{uid}:{b['curve']}"]
+            adjacent = lanes[f"j:{uid}:{other['curve']}"]
+            back = strips._cum(lane["points"])[-1]+6
+            queue = (f"lane={lane['id']};back={back};near={b['x']},{b['y']},45;"
+                     "initial=0;speed=32;name=queue")
+            merge = f"lane={adjacent['id']};s=6;at=toll_pass;delay=0.5;initial=8;speed=27;name=merge"
+            for case, injection in (("empty", None), ("queue", queue), ("merge", merge)):
+                yield scenario(strip, name, rank, case, start, 55, injection)
+    for name, (src, lane, station, speed, other, at, pace) in ROAD.items():
+        root = folder/src if name == "corner" else strips.ROOT/"apps/sim/out"/("maps-"+src[:3])
+        strip = read(root/(src+".strip.json"))
+        lanes = {l["id"]: l for l in read(strip["graph"])["lanes"]}
+        start = strip["lane_starts"][0]
+        if lane:
+            points = lanes[lane]["points"]
+            p, yaw = strips._at(points, strips._cum(points), station)
+            start = [p[0], p[1], math.degrees(yaw)]
+        injection = f"lane={lanes[other]['id']};s={at};at=0;speed={pace}"
+        yield scenario(strip, name, 0, "empty", start, speed)
+        yield scenario(strip, name, 0, "traffic", start, speed, injection)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--maps", type=Path, required=True)
+    parser.add_argument("--prepare", action="store_true", help="extract strips into a new directory")
+    parser.add_argument("--game", default=strips.DEFAULT_GAME)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if not development(args.maps.resolve()) or not development(args.out.resolve()):
+        parser.error("Use development paths only")
+    if args.out.exists():
+        parser.error("Choose a new plan path")
+    if args.prepare:
+        prepare(args.maps.resolve(), args.game)
+    plan = list(cases(args.maps))
+    with args.out.open("x", encoding="utf8") as output:
+        json.dump({"runs": plan}, output, indent=1)
