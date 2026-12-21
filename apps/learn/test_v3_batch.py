@@ -81,6 +81,23 @@ class DriverInput(unittest.TestCase):
         o["agents"][0, 0, -1, 3] = -.2
         self.assertEqual(float(RoadDemand(o).request), float(free.request))
 
+    def test_diverging_lane(self):
+        """갈라져 두 차로 밖으로 나간 중심선은 좇지 않고, 실제 인접 차로로는 이동할 수 있다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from traj import v3
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[..., 5] = 3.5
+        ref[..., 8], ref[..., 9] = 8., -3.5
+        proposal = v3.Proposal()
+        at = ref[:, None, 30:38].expand(-1, v3.K, -1, -1)
+        _, paths = proposal.lateral_profile(ref, at, torch.zeros_like(at[..., 0]), RoadDemand(o))
+        left, right = proposal.side > 0, proposal.side < 0
+        self.assertLess(float(paths[0, left].amax())+1.275, 3.5/2)
+        torch.testing.assert_close(paths[0, right, -1], at[0, right, -1, 9])
+
     def test_fork_entry(self):
         """나중에 열리는 출구는 이동 가능 구간에 맞춰 감속하고, 열린 뒤 첫 인접 차로를 선택한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)

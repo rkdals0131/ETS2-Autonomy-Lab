@@ -279,13 +279,24 @@ class Proposal(nn.Module):
 
     def lateral_profile(self, ref, at, residual, demand=None):
         b = len(ref)
-        u = (torch.arange(1, 9, device=ref.device)/4).clamp_max(1.)
+        seconds = torch.arange(1, 9, device=ref.device)
+        u = (seconds/4).clamp_max(1.)
         left, right = at[..., 8], at[..., 9]
         side = self.side[None, :, None]
         lane = torch.where(side > 0, left, right)
         _, d0 = project(ref, ref.new_zeros(b, 1, 2))
         d0 = d0[:, :, None]
-        target = torch.where(side == 0, 0., torch.where(lane != 0, lane, side*.6))
+        if demand is None:
+            target = torch.where(side == 0, 0., torch.where(lane != 0, lane, side*.6))
+        else:
+            # A joining or diverging centreline is not always an adjacent
+            # lane. Keep short in-lane corrections available on narrow bends.
+            width = at[..., 5]
+            neighbor = (lane.abs() >= .5*width) & (lane.abs() <= 1.6*width)
+            spread = (width/2-1.275).clamp(0., .25)
+            target = torch.where(side == 0, 0., torch.where(neighbor, lane, side*spread))
+            residual = .1*residual.tanh()
+            u = torch.where(neighbor & (side != 0), u, (seconds/3).clamp_max(1.))
         # Keep the original operation order at zero offset, including FP32 rounding.
         lateral = d0 + (target-d0)*u.square()*(3-2*u) + residual
         dense = F.interpolate(torch.cat((d0.expand(-1, K, -1), lateral), -1),
