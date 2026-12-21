@@ -288,6 +288,26 @@ TEST(BehaviorTree,KeepRightReturnsAfterTheHoldWhenTheRightLaneIsFree) {
     EXPECT_EQ(p.c.decision,"keep lane");
 }
 
+/// 프랑스 요금소를 지난 뒤 목적지 정지 구간에 들어가기 전에 점등을 마칠 수 있을 때만 복귀를 요청한다.
+/// [통합 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(BehaviorTree,KeepRightReservesNoticeBeforeDestination) {
+    for(auto [speed,room]:{std::pair{10.,true},std::pair{25.,false}}) {
+        KeepRightPlanner p("auto");
+        p.c.destination_stops=true;
+        auto& w=p.c.w;
+        w.path_s=300;w.speed=speed;
+        w.route_goal.emplace();
+        w.route_goal->goal={126,0};w.route_goal->polyline={{-300,0},{126,0}};
+        // 120 m to the goal. At 25 m/s the 80 m exclusion starts during
+        // the three-second notice, whereas at 10 m/s there is time.
+        const auto started=p.run(0,61);
+        ASSERT_TRUE(p.c.destination_stop.stop);
+        ASSERT_NEAR(p.c.destination_stop.distance_m,120.,.1);
+        EXPECT_EQ(started>=0,room);
+        EXPECT_EQ(planning::turn_signal(p.c),room?1:0);
+    }
+}
+
 /// @brief 오른쪽 느린 차량을 지나칠 때까지 복귀 보류
 TEST(BehaviorTree,KeepRightWaitsForTheRightLaneToBeClearOfSlowerVehicles) {
     KeepRightPlanner p("auto");

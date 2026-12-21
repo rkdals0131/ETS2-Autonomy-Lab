@@ -194,6 +194,8 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 [정책 방향지시](../apps/learn/traj/v3_driver.py)는 5초 예측 중 인접 차로 중심 부근에 연속 0.5초 진입할 때 변경을 요청한다. 점등 후 감속으로 중심에 못 미쳐도 예측 마지막 0.5초 내내 같은 인접 차로 안에 있으면 방향을 유지한다. 반대 방향, 사라진 차로, 오래된 응답이나 전 후보 탈락으로 점등을 연장하지 않는다.
 
+[우측 복귀](../ros2/src/ets2_autonomy/src/planning/behavior.cpp)는 현재 속도로 점등 대기 시간이 지나기 전에 목적지의 차로 변경 금지 구간에 도달하면 새로 요청하지 않는다. 이 조건은 필수 출구와 이미 시작한 변경에는 적용하지 않는다.
+
 도로 주행 Hybrid의 [측면 접촉 검사](../apps/learn/traj/v3.py)는 추월 차량의 방향지시등이 꺼져 있고 차체가 1초 동안 관측된 인접 차로 안에 있을 때 [도로 곡률과 상대 횡속도](../apps/learn/traj/cruise.py)를 함께 반영한다. 차로가 끊기거나 방향지시등 상태가 불명확하면 직선 투영을 유지한다. 자차가 옆 차로를 침범하는 후보도 계속 검사한다.
 
 [지도 제공기](../bridge/map_lane_provider/Program.cs)가 도로 중간에서 경로를 다시 시작할 때 [차로 파일](../bridge/map_lane_provider/README.md)의 `rear_points`가 있으면 [정책 장면](../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)은 이전 경로의 번호와 관계없이 같은 도로의 후방 형상을 포함한다. [차로 추종](../ros2/src/ets2_autonomy/src/control/path_following.hpp)의 진행 거리와 이벤트 원점은 변경하지 않는다.

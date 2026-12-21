@@ -95,6 +95,12 @@ bool keep_right_ready(Context& c,double route_range) {
     if(!(w.speed>=acc_leads::lead_moving_mps) && !behind_standing_lead) return fail("standing");
     if(!keep_right_road(w)) return fail("town road");
     if(!w.right) return fail("no right lane");
+    // Do not signal a discretionary return if the truck would already be
+    // inside StopNotNear's destination exclusion when the notice expires.
+    // A change in progress still follows the ordinary stop and gap checks.
+    if(!own && c.destination_stops && c.destination_stop.stop &&
+       c.destination_stop.distance_m<=c.signal_no_change_m+std::max(0.,w.speed)*c.fsm.min_signal_s)
+        return fail("destination during notice");
     if(!lane_beside_problem(w,*w.right,1,1,k.range_m).empty()) return fail("right lane not beside");   // as LaneFree: the change and its range
     // Its own change waits for the gap in WaitGap with the signal on, as a route change does.
     if(!own && !gap_problem(w,*w.right).empty()) return fail("right gap");
