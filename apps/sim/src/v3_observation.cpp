@@ -443,6 +443,8 @@ void cruise_preview(const Json& ego,const Roads& data,double line,const double* 
         const double stop=std::sqrt(sq(dv)+2*brake*std::max(0.,line-x-2))-dv;
         out[j]=float(std::min(target,stop));
     }
+    out[2]=float(number(ego,"speed_limit",-1.));
+    out[3]=float(positive(number(ego,"following_time_s"),1.3));
 }
 
 void corridor(const Json& scene,const Roads& data,Observation& out,Details& details,float* cruise) {
@@ -577,7 +579,7 @@ void History::pack(const Json& scene,Observation& out,Details& details,bool road
     rig(scene.at("ego"),out);
     const Roads data(scene);
     if(road_input) corridor(scene,data,out,details,cruise);
-    else if(cruise) cruise[0]=cruise[1]=0;
+    else if(cruise) std::fill_n(cruise,driving_width-observation_width,0.f);
     neighbours(scene,local,history,out,details,road_input);
     tokens(scene,data,out);
     signals(scene,data,out);

@@ -449,7 +449,8 @@ class V3Driver:
         if self.cruise:
             # Archived training observations have no operator setting.
             ref = obs["corridor"]
-            self.rows[0, WIDTH:] = obs.get("cruise", np.interp([0., ego[3]], ref[:, 4], ref[:, 15]))
+            preview = np.interp([0., ego[3]], ref[:, 4], ref[:, 15])
+            self.rows[0, WIDTH:] = obs.get("cruise", (*preview, -1., 1.3))
         self.state[0] = ego[3], ego[6], 0, 0, 1
         a = self.replay(1)
         return int(a.choice[0]), a.scores[0].copy(), a.traj[0].copy(), a.controls[0].copy(), a.commands[0].copy() if a.commands is not None else None

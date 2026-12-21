@@ -15,10 +15,11 @@ struct Observation {
     float agents[32][5][11],agent_attr[32][12],poses[157][3];
     float corridor[291][16],corridor_meta[7];
 };
-// The optional two floats are planner inputs, outside the checkpoint ABI.
+// Optional cruise speeds, observed road limit and headway are outside
+// the checkpoint ABI.
 // Old datasets, callers and observations keep their original row width.
 inline constexpr size_t observation_width=sizeof(Observation)/sizeof(float);
-inline constexpr size_t driving_width=observation_width+2;
+inline constexpr size_t driving_width=observation_width+4;
 struct Details {
     int64_t ids[32];
     int64_t count;

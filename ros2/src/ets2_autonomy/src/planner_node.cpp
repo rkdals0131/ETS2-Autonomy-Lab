@@ -364,6 +364,7 @@ int main(int argc,char** argv) {
         const double policy_cruise_max_mps=node->declare_parameter("policy_cruise_max_kmh",100.0)/3.6;
         if(!std::isfinite(policy_time_gap_s) || policy_time_gap_s<=0 || !std::isfinite(policy_cruise_max_mps) || policy_cruise_max_mps<=0)
             throw std::runtime_error("policy_time_gap_s and policy_cruise_max_kmh must be finite and positive");
+        input.speed_settings.following_time_s=policy_time_gap_s;
         // Commanding, its lane changes go out as the planner's turn signal.
         if(c.policy=="command") command=true;
         // The debug record (planner_debug.hpp); with it the yield decision keeps what it looked at.

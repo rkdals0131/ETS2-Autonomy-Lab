@@ -24,19 +24,19 @@ class DriverInput(unittest.TestCase):
         """첫 매듭의 주행 설정은 평가 상한을 바꾸지 않고 구역과 정지선 앞에서 낮아진다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)
         """
-        from traj.v3_obs import WIDTH
+        from traj.v3_obs import DRIVING_WIDTH, WIDTH
         scene = warm_scenes()[0]
         scene["ego"].update(v=10., speed_limit=20., set_speed=25.,
                             limit_rule=dict(tolerance=.1, margin_mps=.2),
                             style=dict(curve_lateral_mps2=3., curve_deceleration_mps2=1.))
-        row = np.empty(WIDTH+2, np.float32)
+        row = np.empty(DRIVING_WIDTH, np.float32)
         def preview(**updates):
             old = observe(dict(scene, **updates))[0]
             current = observe(dict(scene, **updates), buffer=row)[0]
             np.testing.assert_array_equal(current["corridor"], old["corridor"])
             if not updates:
                 self.assertEqual(current["corridor"][30, 15], 20.)
-            return row[-2:]
+            return row[WIDTH:WIDTH+2]
 
         np.testing.assert_allclose(preview(), 21.8)
         np.testing.assert_allclose(preview(speed_limits=[[-1., 5., 1]]), 5.)
@@ -48,6 +48,12 @@ class DriverInput(unittest.TestCase):
         self.assertGreater(current, ahead)
         self.assertLess(current, 21.8)
         self.assertAlmostEqual(ahead, 12.7, places=5)
+        # The driver-only extension is also independent of stack decisions.
+        preview(ego=dict(scene["ego"], lane_change=dict(state="wait_gap", side=1), following_time_s=1.8))
+        before = row.copy()
+        preview(ego=dict(scene["ego"], lane_change=dict(state="execute", side=-1), following_time_s=1.8))
+        np.testing.assert_array_equal(row, before)
+        np.testing.assert_allclose(row[WIDTH+2:], [20., 1.8])
 
     def test_road_demand(self):
         """빈 직선에서 초반 가속과 관측 끝 제동 여유를 함께 확보하고 합류 중인 차량에는 미리 감속한다.
@@ -80,6 +86,48 @@ class DriverInput(unittest.TestCase):
         self.assertLess(float(RoadDemand(o).request), 0.)
         o["agents"][0, 0, -1, 3] = -.2
         self.assertEqual(float(RoadDemand(o).request), float(free.request))
+
+    def test_rolling_headway(self):
+        """이동하는 앞차와 속도가 같아도 설정한 시간 간격이 부족하면 감속하고, 간격이 충분하면 가속한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-follow)
+        [차간 거리](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        from traj.scorer import EGO_FRONT_M
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=10., speed_limit=22., set_speed=22.)
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(scene)[0].items()}
+        o["cruise"] = torch.tensor([[22., 22., 0., 2.]])
+        o["ego_hist"][:, -1, 4] = 0.
+        # A 20 m bumper gap at 10 m/s clears the 1.3 s headway plus the
+        # 5 m standstill gap, but falls short with a 2 s headway.
+        o["agents"][0, 0, -1, :7] = torch.tensor([EGO_FRONT_M+22., 0., 1., 0., 10., 0., 1.])
+        o["agent_attr"][0, 0, 0] = 4.
+        self.assertLess(float(RoadDemand(o).request), 0.)
+        o["cruise"][0, 3] = 1.3
+        self.assertGreater(float(RoadDemand(o).request), 0.)
+
+    def test_leaving_the_lead_lane(self):
+        """점등 후 앞차 옆으로 나오면 같은 차로 추종 감속만 풀고 상대속도에 필요한 제동은 유지한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-follow)
+        [차로 변경 중 추종](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=10., speed_limit=22., set_speed=22.)
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(scene)[0].items()}
+        ref = o["corridor"][0]
+        # Moving to the left. In the ego frame the previous lane and the
+        # car on it recede to the right by 0.1 m per metre forward.
+        ref[:, 1] = -1.-.1*ref[:, 0]
+        ref[:, 2:4] = torch.tensor([1., -.1])/1.01**.5
+        o["agents"][0, 0, -1, :7] = torch.tensor([23., -3.3, .995, -.1, 6., 0., 1.])
+        o["agent_attr"][0, 0, :2] = torch.tensor([4., 2.])
+        waiting = RoadDemand(o)
+        o["ego_hist"][0, -1, 8] = -1.
+        passing = RoadDemand(o)
+        self.assertGreater(float(passing.request), float(waiting.request))
+        self.assertLess(float(passing.request), 0.)
 
     def test_diverging_lane(self):
         """갈라져 두 차로 밖으로 나간 중심선은 좇지 않고, 실제 인접 차로로는 이동할 수 있다.
@@ -125,6 +173,13 @@ class DriverInput(unittest.TestCase):
         self.assertEqual(int(pick().argmax()), 0)
         ref[:, 30:, 9] = -4.5
         self.assertEqual(int(pick().argmax()), 1)
+        # The truck was on the left of this reference while signalling
+        # right. Settle on it before pursuing a second lane.
+        o["ego_hist"][0, -2, :2] = torch.tensor([-10., 2.])
+        o["ego_hist"][0, -2, 9] = 1.
+        o["ego_hist"][0, -1, 8] = 1.
+        self.assertEqual(int(pick().argmax()), 0)
+        o["ego_hist"][0, -1, 8] = 0.
         scores[0, 1] = 0.
         self.assertEqual(float(pick()[0, 1]), 0.)
 

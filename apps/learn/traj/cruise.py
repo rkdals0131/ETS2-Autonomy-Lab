@@ -9,7 +9,8 @@ class RoadDemand:
 
     def __init__(self, o):
         ref, meta = o["corridor"], o["corridor_meta"]
-        state = o["ego_hist"][:, -1]
+        history = o["ego_hist"]
+        state = history[:, -1]
         v = state[:, 3:4].float().clamp_min(0.)
         self.speed = v
         self.line = meta[:, 1:2]
@@ -17,11 +18,22 @@ class RoadDemand:
         planned = (delta != 0) & (due >= 0)
         self.required = planned & (due < 260)
         if "cruise" in o:
-            here, ahead = o["cruise"].split(1, -1)
+            here, ahead, _, headway = o["cruise"].split(1, -1)
         else:
-            # Offline observations prior to the two optional cruise fields.
+            # Archived observations lack operator settings.
             here = ref[:, 30, 15:16]
             ahead = interpolate(ref[..., 15], station(ref, v))
+            headway = 1.3
+        # A reference switch reverses the sign of the lateral offset. Use
+        # measured motion and the actual blinker only. Do not import the
+        # rule planner's requested or executing lane into the policy.
+        past_s, past_d = project(ref, history[..., :2])
+        valid = (history[..., 9] > 0) & (past_s >= ref[:, :1, 4])
+        lever = state[:, 8:9]
+        position = past_d[:, -1:]
+        quarter = ref[:, 30, 5:6]*.25
+        self.settling = (valid & (past_d*lever > quarter)).any(1, keepdim=True)
+        self.crossing = -lever*position > quarter
         # Leave a full lateral move before entering the exit horizon.
         # No operator speed offset when positioning for a required exit.
         approach = planned & (due <= 260+4*v)
@@ -52,7 +64,21 @@ class RoadDemand:
         lead = ((actors[..., 6] > 0) & (cosine > .7) & (gap > 0)
                 & ((offset.abs() < lane[..., 5]*.52) | closing))
         distance, j = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
-        dv = (v-(actors[..., 4]*cosine).gather(1, j)).relu()
+        vl = (actors[..., 4]*cosine).gather(1, j)
+        dv = (v-vl).relu()
+        # Matching the lead's speed does not restore a short gap. Close a
+        # surplus over two seconds, or open the gap gently in a rolling queue.
+        surplus = distance-CFG.lead_gap_m-headway*vl
+        matched = vl+torch.where(surplus >= 0, .5*surplus, (.1*surplus).clamp_min(-1.))
+        # During a signalled pass the reference can still be the old lane.
+        # Once the other vehicle has cleared the tractor's projected width,
+        # keep the closing-speed brake below but do not brake a second time
+        # to follow a vehicle on the other side of the divider.
+        other_width = (actors[..., 3].abs()*o["agent_attr"][..., 0]
+                       + actors[..., 2].abs()*o["agent_attr"][..., 1])
+        aside = (lever*position < 0) & (actors[..., 1].gather(1, j)*lever >
+                                        .5*(scorer.EGO_WIDTH_M+other_width.gather(1, j)))
+        self.target = torch.where(aside & (surplus > 0), self.target, self.target.minimum(matched.relu()))
         needed = dv.square()/(2*(distance-CFG.lead_gap_m-.7*dv).clamp_min(.5))
         self.follow = -needed.clamp_max(3.)
         self.distance = distance
@@ -92,7 +118,7 @@ class RoadDemand:
         """A relative cost on the existing scores. No zeroed candidate can be revived."""
         ref = o["corridor"]
         width = ref[:, 30, 5:6].clamp_min(1.)
-        offset = project(ref, paths[..., 9:50:10, :2])[1]
+        s, offset = project(ref, paths[..., 9:50:10, :2])
         excursion = (offset.abs().amax(-1)/width).clamp_max(1.)
         # Compare with the last actual plan in the new frame. A fresh pass
         # needs room to finish before the next stop. Never latch the lever.
@@ -102,7 +128,15 @@ class RoadDemand:
         room = self.line > self.distance+6*self.speed
         lane = torch.where(continuing & self.passing, -4., torch.where(self.passing & room, -1.5, 7.))
         error = (u[..., 0, 1]-self.request).abs().clamp_max(3.)
-        travel = 3*f[..., 9]-5*error-lane*excursion
+        # Do not start a discretionary pass onto a branch that leaves the
+        # route. While executing, the reference has switched to the target
+        # lane. Settle there before asking for another adjacent lane.
+        at = take(ref, station(ref, s).round().long())
+        on_route = torch.where(offset > 0, at[..., 11], at[..., 12])
+        leaves = ((at[..., 10] > 0) & (on_route == 0) & (offset.abs() > at[..., 5]*.5)).float().mean(-1)
+        forward = 3*f[..., 9]-5*error
+        travel = forward-lane*excursion-16*leaves
+        settle = forward-10*(offset[..., 2:].abs()/width[..., None]).mean(-1).clamp_max(2.)
         # Continuous risk costs, including uncertainty at the observed end.
         traffic = 6*f[..., 0]+2*(1-f[..., 16])+f[..., 4].clamp_max(4)/4
         hazard = 25*(f[..., 5]-.03).relu()+3*(f[..., 6]+f[..., 7]+f[..., 15])+traffic
@@ -112,5 +146,9 @@ class RoadDemand:
         adjacent = torch.where(delta < 0, ref[:, 30, 8:9], ref[:, 30, 9:10])
         progress = (1-(offset[..., 2]-adjacent).abs()/width).clamp(0., 1.)
         entry = torch.where(adjacent == 0, -5*excursion, 2*progress)
-        utility = torch.where(self.required, entry, travel)-hazard-.1*f[..., 14]-40*clearance_cost
+        preferred = torch.where(self.settling, settle, torch.where(self.required, entry, travel))
+        # Reversing an in-progress pass moves the truck back towards the
+        # lead. Give the existing continuity cost its full weight here.
+        continuity = torch.where(self.crossing & self.passing & (prev.abs() > width/2), 1., .1)
+        utility = preferred-hazard-continuity*f[..., 14]-40*clearance_cost
         return scores*(utility-utility.amax(1, keepdim=True)).clamp_min(-12).exp()
