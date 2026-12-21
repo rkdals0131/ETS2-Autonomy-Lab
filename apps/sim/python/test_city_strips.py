@@ -48,6 +48,24 @@ def strip():
 
 
 class StripTools(unittest.TestCase):
+    def test_event_entries(self):
+        """[실게임 대조](sil_replay.py)에서 유지 중인 상태를 중복 집계하지 않고 미계측 주행을 0회로 간주하지 않는다."""
+        from sil_replay import event_comparison
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            (logs/"drive.log").write_text("t wide_turn=left\nt wide_turn=left\nt MPPI does not drive: stale\n")
+            (logs/"planner.log").write_text("t Stop in force: barrier\n")
+            (logs/"follow.log").write_text('t {"revision":1,"route_events":[]}\n')
+            summary = logs/"episodes.jsonl"
+            summary.write_text('{"drive_events":{"wide_turn":1,"barrier":1}}\n')
+            events = event_comparison(logs, [summary])
+            self.assertEqual(events["game"]["wide_turn"], 1)
+            self.assertEqual(events["missing_in_sil"], ["stale"])
+            old = logs/"old.jsonl"
+            old.write_text('{}\n')
+            with self.assertRaises(ValueError):
+                event_comparison(logs, [old])
+
     def test_lane_end_before_destination(self):
         """경로 끝에 도달해도 목적지에 도착하지 않으면 완주로 인정하지 않음 [완주 판정](closed_loop.py)"""
         import closed_loop

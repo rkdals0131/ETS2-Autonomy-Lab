@@ -144,6 +144,8 @@ struct PlannerState {
     std::vector<std::pair<double,int>> gear_due;
     mppi::State answers;
     std::map<mppi::Why,int> gates;
+    std::map<std::string,int> events;
+    bool mismatch=false,barrier_stop=false;
     std::map<int,int> age_ms;
     std::shared_ptr<const prediction::PlannedPaths> planned;
     std::string last_c9_change,prediction_seen;
@@ -1196,7 +1198,20 @@ void CitySim::control() {
     PlantCommand applied;
     const auto presses=activate_presses();
     if(cfg_.closed_tolls) input.activate_requests=P.c.toll.presses;
+    const auto previous_gate=P.out.why;
+    const bool wide=!P.out.junction.wide.empty();
     P.out=drive_tick(P.drive,input,applied);
+    // Count entries, not the duration at 50 Hz. Use the same diagnostic as
+    // drive.log for file swaps, including the case where the old path is kept.
+    if(P.out.log.find("Lane file belongs to another path")!=std::string::npos) ++P.events["lane_file_other_path"];
+    if(cfg_.direct_control && P.out.why!=previous_gate) ++P.events[mppi::why_name(P.out.why)];
+    if(!wide && !P.out.junction.wide.empty()) ++P.events["wide_turn"];
+    const bool mismatch=P.drive.lane && !P.drive.lane->route_needs.empty();
+    if(!P.mismatch && mismatch) ++P.events["route_lane_mismatch"];
+    P.mismatch=mismatch;
+    const bool barrier=P.c.stop_in_force().reason==stop_reason::barrier;
+    if(!P.barrier_stop && barrier) ++P.events["barrier"];
+    P.barrier_stop=barrier;
     if(cfg_.closed_tolls) update_tolls(activate_presses()>presses,
         P.out.acc.mode==AccMpc::Emergency && last_mode!=AccMpc::Emergency);
     metrics_.lateral.lateral_ms+=timing.lateral_ms;metrics_.lateral.mpc_ms+=timing.lcc_ms;
@@ -2202,6 +2217,7 @@ void CitySim::finish() {
     metrics_.samples_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-samples_start).count();
     nlohmann::json m;
     m["end_reason"]=metrics_.end_reason;
+    m["drive_events"]=planner_->events;
     if(cfg_.closed_tolls) {
         const auto& b=metrics_.toll;
         m["toll"]={{"booth",b.number},{"manual",b.manual},{"wrong_booth",b.wrong_booth},

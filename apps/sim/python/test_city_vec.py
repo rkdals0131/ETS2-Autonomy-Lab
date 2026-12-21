@@ -16,6 +16,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "apps/sim/python"))
+sys.path.insert(0, str(ROOT / "apps/learn"))
 
 from city_strips import DEFAULT_GAME  # noqa: E402
 from city_vec import CityVec  # noqa: E402
@@ -68,6 +69,24 @@ def maps_available():
 
 @unittest.skipUnless(maps_available(), "게임 지도 또는 개발용 도로 파일이 없습니다.")
 class VectorCity(unittest.TestCase):
+    def test_input_masks(self):
+        """[관측 감사](observation_stats.py)에서 미사용 슬롯을 실제 정지 차량과 구분하고 마지막 소규모 배치도 합산한다."""
+        from observation_stats import ObservationStats, WIDTH, views
+        stats = ObservationStats()
+        rows = np.zeros((3, WIDTH), np.float32)
+        agents = views(rows)["agents"]
+        agents[:, 0, -1, 6] = 1
+        agents[:, 0, -1, 4] = [0, 7, 12]
+        agents[0, 1, -1, 4] = 100
+        agents[1, 0, -1, 5] = np.nan
+        stats.add(rows[:2])
+        stats.add(rows[2:])
+        actors = stats.summary()["blocks"]["agents"]
+        self.assertEqual(actors["valid"], 3)
+        self.assertEqual(actors["high"][4], 12)
+        self.assertEqual(actors["zero"][4], 1)
+        self.assertEqual(actors["nonfinite"][5], 1)
+
     def test_independent(self):
         """지도 두 곳과 서로 다른 시드에서 동시에 전진한 8개 슬롯의 시계열이 단독 실행과 비트 단위로 같다."""
         cases = [options("open" if i % 2 else "city", 760010+i, 5) for i in range(8)]

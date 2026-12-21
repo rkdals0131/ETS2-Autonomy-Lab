@@ -11,7 +11,7 @@
 //     30; cycle 52 s. The two never show green together and have 2-3 s of all red between them.
 // Each prefab has its own common time origin, drawn from the seed (junctions are not coordinated).
 // States are SemaphoreState's values (1 amber to red, 2 red, 4 amber to green, 8 green); barriers
-// are always open (3) in this first version.
+// default to open (3). CitySim overrides the state of supported gates under --closed-tolls.
 #include "city/graph.hpp"
 #include "planning/world.hpp"
 #include <cstdint>

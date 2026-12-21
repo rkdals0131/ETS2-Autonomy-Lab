@@ -246,6 +246,8 @@ class Group:
             if not requested:
                 break
             self.observe_ms = net.enqueue_pool(pool)*1000
+            if self.args.input_stats:
+                self.args.input_stats.add(net.rows[:pool.count])
             self.timing["pack_s"] += self.observe_ms/1000
             self.pending = requested
             self.timing["calls"] += len(requested)
@@ -272,6 +274,10 @@ def run(args):
     plan = out/"plan.json"
     plan.write_text(json.dumps(dict(runs=runs), ensure_ascii=False, indent=2)+"\n", encoding="utf8")
     history = CB.start_history(runs)
+    args.input_stats = None
+    if getattr(args, "compare_inputs", None):
+        from observation_stats import ObservationStats
+        args.input_stats = ObservationStats()
     torch.set_num_threads(1)
     start = time.perf_counter()
     results = []
@@ -310,6 +316,11 @@ def run(args):
     (out/"profile.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf8")
     print(f'{len(runs)}편  {elapsed:.2f}초  초당 {report["scenes_per_s"]:.1f}장면  실시간의 {report["realtime"]:.2f}배')
     cl.summary(argparse.Namespace(out=out, plan=plan, route_root=CB.ROOT, baseline="teacher"))
+    if args.input_stats:
+        from observation_stats import recorded
+        report = dict(sil=args.input_stats.summary(), game=recorded(args.compare_inputs))
+        with (out/"inputs.json").open("x", encoding="utf8") as fp:
+            json.dump(report, fp, allow_nan=False, indent=2)
     print(f"워크벤치 기록  {history.path}")
 
 
@@ -325,6 +336,7 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("raw", "hybrid"), help="생략하면 계획의 채점 방식을 유지한다.")
     parser.add_argument("--case", action="append")
     parser.add_argument("--summary-only", action="store_true")
+    parser.add_argument("--compare-inputs", type=Path, help="녹화 mppi JSONL.gz와 SIL의 패커 채널별 분포를 inputs.json에 저장")
     parser.add_argument("--physics-oracle", action="store_true", help="V4 빈 도로 예측 물리 진단")
     args = parser.parse_args(argv)
     run(args)

@@ -177,6 +177,12 @@ def subsets(d):
     yield "end", d["elapsed"] >= 3.-1./120
     speed = np.abs(d["v"])*3.6
     brake, gas = d["brake"], d["throttle"]
+    for lo, hi in ((0, 15), (15, 30), (30, 60), (60, 90)):
+        yield f"road_{lo}_{hi}", road & (d["v"] >= 0) & (speed >= lo) & (speed < hi)
+    yield "road_90_plus", road & (d["v"] >= 25)
+    yield "road_service", road & (brake > .05)
+    yield "road_deceleration", road & (d["a"] < -.5)
+    yield "road_turn", road & (np.abs(d["omega"]) > np.deg2rad(3))
     aux = (d["ret"] > 0) | (d["motor"] != 0)
     for name, mask in (("low", speed <= 15), ("mid", (speed >= 20) & (speed <= 60))):
         for scope, within in (("", True), ("road_", road)):
@@ -206,6 +212,8 @@ def plant_stats(d):
                 use = mask & d["trailer"] if k == "hitch" else mask
                 summary[mode][k] = errors(d[mode+"_"+k][use]-d[k][use])
         summary["roll"]["sdk"] = errors(d["roll_sdk"][mask]-d["a"][mask])
+        if mask.any():
+            summary["roll"]["gear_match_pct"] = float(100*np.mean(d["roll_gear"][mask] == d["gear"][mask]))
         result[group] = summary
     return result
 
@@ -215,10 +223,15 @@ def plant(inputs, out, exe):
     data, summary = [], {}
     for source in inputs:
         frames, output = source/"frames.jsonl", out/(source.name+".csv")
+        if frames.stat().st_size == 0:
+            print(source, "활성 프레임 없음, 차량 재생에서 제외")
+            continue
         subprocess.run([exe, frames, output], check=True)
         d = plant_data(frames, output)
         summary[source.name] = plant_stats(d)
         data.append(d)
+    if not data:
+        raise ValueError("차량 재생에 사용할 활성 프레임이 없습니다.")
     summary["total"] = plant_stats({k: np.concatenate([d[k] for d in data]) for k in data[0]})
     (out/"plant.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf8")
     print("3초 구간 RMSE", *FIELDS)
@@ -274,9 +287,57 @@ def regression(plant_exe, drive_exe):
                 raise AssertionError((source, normal))
 
 
+def event_comparison(logs, episodes):
+    """Separate unmeasured old summaries from zero entries in an instrumented run."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]/"tools"))
+    from catalog.development import development
+    if not all(development(p.resolve()) for p in (logs, *episodes)):
+        raise ValueError("Expected development logs and summaries")
+    drive, planner, follow = [(logs/(key+".log")).read_text(encoding="utf8").splitlines()
+                              for key in ("drive", "planner", "follow")]
+
+    def entries(active):
+        return sum(on and not prev for on, prev in zip(active, [False]+active))
+
+    updates = []
+    for line in follow:
+        message = line.partition(" ")[2].strip()
+        if message.startswith("{"):
+            update = json.loads(message)
+            if "revision" in update:
+                updates.append(update)
+    game = dict(lane_file_other_path=sum("Lane file belongs to another path" in s for s in drive),
+                wide_turn=entries(["wide_turn=none" not in s for s in drive if "wide_turn=" in s]),
+                route_lane_mismatch=entries([any(e["type"] == "route_lane_mismatch" for e in u.get("route_events") or [])
+                                             for u in updates]) if updates else None,
+                barrier=entries(["Stop in force: barrier" in s for s in planner if "Stop in force:" in s]),
+                activate_presses=sum("Activate press " in s for s in drive))
+    for why in ("acc_emergency", "zone_detour", "stale"):
+        game[why] = sum("MPPI does not drive: "+why in s for s in drive)
+    sil = collections.Counter()
+    runs = 0
+    for path in episodes:
+        with path.open(encoding="utf8") as stream:
+            for line in stream:
+                episode = json.loads(line)
+                if "drive_events" not in episode:
+                    raise ValueError(f"{path} predates drive_events; replay before comparison")
+                sil.update(episode["drive_events"])
+                sil["activate_presses"] += episode.get("toll", {}).get("activate_presses", 0)
+                runs += 1
+    if not runs:
+        raise ValueError("No simulation episodes")
+    return dict(runs=runs, game=game, sil={key: sil[key] for key in game},
+                missing_in_sil=[key for key, value in game.items() if value and not sil[key]])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
+    events = actions.add_parser("events", help="실게임 로그와 개발용 episodes.jsonl의 사건 진입 횟수를 대조한다")
+    events.add_argument("logs", type=Path)
+    events.add_argument("episodes", nargs="+", type=Path)
     extract = actions.add_parser("extract")
     extract.add_argument("bag", type=Path)
     extract.add_argument("out", type=Path)
@@ -295,6 +356,8 @@ def main():
     test.add_argument("plant_exe", type=Path)
     test.add_argument("drive_exe", type=Path)
     args = parser.parse_args()
+    if args.action == "events":
+        print(json.dumps(event_comparison(args.logs, args.episodes), indent=2))
     if args.action == "regression":
         regression(args.plant_exe, args.drive_exe)
     if args.action == "drive":

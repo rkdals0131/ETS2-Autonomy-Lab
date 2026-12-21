@@ -137,13 +137,13 @@ def batch_output(run):
         args = copy(args)
         root = Path(args.out).resolve()
         root.mkdir(parents=True, exist_ok=True)
-        if any((root / filename).exists() for filename in ("episodes.jsonl", "summary.json", "summary.md")):
+        if any((root / filename).exists() for filename in ("episodes.jsonl", "summary.json", "summary.md", "inputs.json")):
             raise FileExistsError("기존 요약이 있습니다. 새 출력 경로를 지정하세요.")
         with tempfile.TemporaryDirectory(dir=root, prefix='batch-') as scratch:
             args.out = scratch
             args.summary_root = Path(scratch).resolve()
             result = run(args)
-            for name in ("summary.json", "summary.md"):
+            for name in ("summary.json", "summary.md", "inputs.json"):
                 source = args.summary_root / name
                 if source.exists():
                     source.rename(root / name)
@@ -184,15 +184,16 @@ def record_run(history, args, run, started, code, failed=False):
     except (OSError, ValueError):
         m = {}
     metrics = {k:m[k] for k in ('end_reason','sim_s','distance_m','collisions','red_violations',
-                                  'acc_emergencies','seed','execution') if k in m}
+                                  'acc_emergencies','seed','execution','drive_events') if k in m}
     import driving_quality
     metrics["quality"] = driving_quality.episode(m)
     if "toll" in m:
         metrics["toll"] = driving_quality.toll_result(m["toll"])
     if "injections" in m:
         metrics["injections"] = m["injections"]
-    if "all_zero" in m.get("policy", {}):
-        metrics["all_zero"] = m["policy"]["all_zero"]
+    for key in ("all_zero", "edge_events_5cm"):
+        if key in m.get("policy", {}):
+            metrics[key] = m["policy"][key]
     if getattr(args, "summary_only", False):
         with (args.summary_root.parent / "episodes.jsonl").open("a", encoding="utf8") as summary:
             summary.write(json.dumps(dict(name=run["name"], **metrics), ensure_ascii=False)+"\n")
