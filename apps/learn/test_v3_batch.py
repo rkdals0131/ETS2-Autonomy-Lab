@@ -297,6 +297,27 @@ class DriverInput(unittest.TestCase):
         self.assertEqual(live["prev_valid"].sum(), 1)
 
     @unittest.skipUnless(torch.cuda.is_available() and CHECKPOINT.is_file(), "CUDA와 Stage 5A 가중치가 필요합니다.")
+    def test_high_speed_horizon(self):
+        """고속 진입 때 관측 끝만 부족하면 감속하고 정지선, 접촉, 경계 침범에는 강하게 제동한다.
+        [통합 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=41.57, trailer=None, speed_limit=20., set_speed=20., steer=0.)
+        engine = V3Driver(CHECKPOINT, hybrid=True)
+        obs = observe(scene)[0]
+        obs["corridor_meta"][1:3] = 10000.
+        choice, _, _, controls, _ = engine.infer(obs)
+        self.assertGreaterEqual(choice, 0)
+        self.assertTrue(-4 < controls[0, 1] < 0)
+        for case in (dict(stop=dict(reason=1, distance_m=60.)),
+                     dict(objects=[[10., 0., 0., 0., 4., 2., 0., 0, 77]]), {}):
+            with self.subTest(case=case):
+                o = observe(dict(scene, **case))[0]
+                if not case:
+                    o["corridor"][:, 6:8] = [.5, -.5]
+                self.assertEqual(engine.infer(o)[3][0, 1], -4.)
+
+    @unittest.skipUnless(torch.cuda.is_available() and CHECKPOINT.is_file(), "CUDA와 Stage 5A 가중치가 필요합니다.")
     def test_stop_and_padding(self):
         """채워진 배치와 패딩 배치에서 정지차가 있는 행만 제동하고 나머지 행의 판단을 유지한다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)

@@ -151,6 +151,34 @@ class Actions:
                                                               all_zero=zero, zero_mask=self.zero_mask[i].tolist()))
 
 
+class DriveDemand(RoadDemand):
+    def requests(self, o, limits, residual):
+        requests = super().requests(o, limits, residual)
+        ref = o["corridor"]
+        end = o["corridor_meta"][:, :1]
+        v = self.speed
+        self.short_horizon = ((v.square() > 2*v3.CFG.stop_decel*(end-scorer.EGO_FRONT_M))
+                              & (self.line > end) & (v > self.target))
+        # Keep the last, centreline braking proposal on the achievable speed
+        # envelope, which already includes upcoming curves and speed limits.
+        s = torch.zeros_like(v)
+        commands = []
+        for _ in range(8):
+            cap = v3.interpolate(ref[..., 13], v3.station(ref, s+v))
+            cruise = self.target.maximum(v-v3.CFG.stop_decel)
+            acc = (cap.minimum(cruise)-v).clamp(v3.CFG.accel_min, 0.)
+            commands.append(acc)
+            s = s+v+.5*acc
+            v = v+acc
+        brake = torch.cat(commands, 1)
+        # Retain the stronger centreline anchor if the gentler trajectory
+        # runs wide. Both pass through the normal tracker and physical checks.
+        strong = brake.minimum(limits[:, :1])
+        return torch.cat((torch.where(self.short_horizon, strong, requests[:, 0])[:, None],
+                          requests[:, 1:-1],
+                          torch.where(self.short_horizon, brake, requests[:, -1])[:, None]), 1)
+
+
 class FrozenV3(V3):
     """Keep the V3 neural feature distribution, with continuous physical limits."""
     cruise = False
@@ -163,7 +191,9 @@ class FrozenV3(V3):
         # discrete junction feature only. Never modify the shared observation.
         room = (c[..., 6]-left >= road.JUNCTION_ROOM_M/2)*road.JUNCTION_ROOM_M
         prior = torch.cat((c[..., :6], (left+room)[..., None], (right-room)[..., None], c[..., 8:]), -1)
-        demand = RoadDemand(o) if self.cruise else None
+        demand = None
+        if self.cruise:
+            demand = DriveDemand(o) if hybrid else RoadDemand(o)
         result = super().forward(dict(o, corridor=prior), False, value_weight, empty, demand)
         paths, features = result["paths"], result["features"]
         measured = v3.road_features(o, paths, v3.boundary_corners(paths, o["rig_bodies"]), clearance=self.cruise)
@@ -183,6 +213,15 @@ class FrozenV3(V3):
             signal = ((features[..., 6] == 0) & (features[..., 7] == 0)).float()
             caps = torch.stack((clear, drivable, signal, (-.2*features[..., 8]).exp()), -1)
             safety = torch.minimum(heads[..., :4], caps)
+            if demand is not None:
+                # Relax only the horizon veto when every proposal failed.
+                # Keep the learned drivable head and all other physical caps.
+                horizon = (demand.short_horizon & (features[..., 15] > 0) & (edge <= .05)
+                           & (clear > 0) & (signal > 0) & (safety[..., 3] > 0))
+                fallback = horizon & ~(safety > 0).all(-1).any(1, keepdim=True)
+                gentle = fallback[:, -1:] & (heads[:, -1:, :4] > 0).all(-1)
+                safety[:, -1, 1] = torch.where(gentle[:, 0], heads[:, -1, 1], safety[:, -1, 1])
+                safety[:, 0, 1] = torch.where((fallback[:, :1] & ~gentle)[:, 0], heads[:, 0, 1], safety[:, 0, 1])
             weight = self.scorer.value_weight if value_weight is None else value_weight
             quality = v3.total_score(torch.ones_like(safety), heads[..., 4:8], heads[..., 8], weight)
             a, b, c, d = safety.unbind(-1)
