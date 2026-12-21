@@ -8,7 +8,7 @@
 
 같은 출구로 이어지는 개방된 경로 중 트럭용 수동 또는 자동 부스를 우선한다. 닫힌 차단기 앞에서 정지하고 개방을 확인한 뒤 통과한다. 결제 기능이 켜져 있고 수동 부스의 정지 조건을 만족할 때만 Enter를 요청하며 트럭 이용이 금지된 부스에는 요청하지 않는다.
 
-접근 중에는 현재 진입 차로에서 같은 출구로 이어지는 트럭 부스를 선택해 두고, 차로를 다시 계산해도 도달 가능한 동안 그 부스를 유지한다. [진입로](../ros2/src/ets2_autonomy/src/control/path_following.hpp)에서 먼저 차로를 바꿔야 하는 출구가 없다면 [계획기](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)가 새 차로 변경을 보류하고 [주행 제어](../ros2/src/ets2_autonomy/src/control/drive_core.cpp)가 선택한 경로를 따른다. 이미 시작한 변경은 계속한다. 대기 중 앞차가 부스를 통과하는 동안에는 그 차에 대한 개방으로 정지선을 해제하지 않는다.
+접근 중에는 현재 진입 차로에서 같은 출구로 이어지는 트럭 부스를 선택해 두고, 차로를 다시 계산해도 도달 가능한 동안 그 부스를 유지한다. [진입로](../ros2/src/ets2_autonomy/src/control/path_following.hpp)에서 먼저 차로를 바꿔야 하는 출구가 없다면 [계획기](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)의 [행동 트리](../ros2/src/ets2_autonomy/src/planning/behavior.cpp)가 새 차로 변경을 보류하고 [주행 제어](../ros2/src/ets2_autonomy/src/control/drive_core.cpp)가 선택한 경로를 따른다. 이미 시작한 변경은 계속한다. 대기 중 앞차가 부스를 통과하는 동안에는 그 차에 대한 개방으로 정지선을 해제하지 않는다.
 
 지도에서 확인한 트럭용 수동 시간제 부스에서는 결제 응답이 없어도 7초 동안 개방을 기다린다. 그 뒤 정차 확인 시간까지 지나고 여전히 닫혀 있을 때만 재시도한다. 실제 정지·결제·재개방은 [부스 시험](../ros2/src/ets2_autonomy/test/barrier_destination_test.cpp)과 [지연 합류 계획](../apps/sim/python/reproduction_plan.py)으로 확인한다.
 
@@ -203,6 +203,8 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 [관측과 실제 응답](../apps/sim/python/replay_drive.py)을 [동일 제어기에 재생](../apps/sim/src/drive_replay.cpp)한다. 기록에 차로 파일이 아직 없거나 우회 대기·차로 이탈·정지차 보호가 달라진 구간은 따로 집계한다. 나머지 진단 표본에서 직접 제어권 판정은 99% 이상 일치하고, 직접 제어 시 조향 목표와 가속 요청 MAE는 각각 0.005, 0.05 m/s² 이하여야 한다. 최종 액추에이터 명령의 오차도 별도로 기록한다.
 
 V3 규칙 병용 모드는 속력 2 m/s 이하로 관측한 차량의 등속 점유 영역과 트럭 또는 연결 차체가 겹치는 후보를 제외한다. 차체 전체보다 뒤에서 같은 방향으로 접근하고 8초간 중심이 자차 폭 안에 머무르는 뒤차는 현재 위치에서 충돌을 검사한다. 두 V3 모드 모두 모든 후보가 0점이면 현재 조향을 유지하고 4 m/s² 감속을 요청해 정지한다.
+
+[회전 판단](../ros2/src/ets2_autonomy/src/control/junction_turn.cpp)이 만든 대기선이 ACC의 현재 정지 대상이면 [직접 제어](../ros2/src/ets2_autonomy/src/control/policy_drive.hpp)는 그 선까지 남은 제동 거리에 맞게 가속 요청을 제한한다. 더 강한 감속 요청은 유지한다. 대기 중에는 정책의 가속 요청으로 출발하지 않으며, 대기 해제나 서행 전환 뒤에는 해당 제약을 해제한다.
 
 정책 기록의 `choice_terms.zero_mask`는 후보 순서대로 각 안전 항이 0인 경우를 나타낸다. 접촉(`clear`) 1, 도로(`drivable`) 2, 신호(`signal`) 4, 속도(`speed_cap`) 8을 더한다. 예를 들어 6은 도로와 신호 항이 함께 0인 경우다.
 

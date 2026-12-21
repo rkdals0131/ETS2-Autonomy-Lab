@@ -513,6 +513,26 @@ TEST(MppiChildProcess,AnswersThenReportsItsExit) {
 }
 #endif
 
+/// 회전 중 대기선이 갑자기 앞차보다 가까워지면 기존 가속을 제동으로 바꾸고, 대기 해제 뒤 출발을 허용한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(MppiDrive,TurnWaitTakesPrecedenceOverAcceleration) {
+    AccMpc::Input in;
+    in.accel_max_mps2=1.2;in.ego_speed_mps=3.32;in.lead_valid=true;
+    in.lead_gap_m=stop_line_lead(8.83,4.59,2.).gap;
+    const auto apply=[&](double request,double margin) {
+        mppi::request(in,{0,0,request},in.ego_speed_mps>0?AccMpc::Stop:AccMpc::Hold,11.,5.61,false,nullptr,0,3.,margin);
+        return in.accel_request_mps2;
+    };
+    EXPECT_NEAR(apply(1.08,2.),-2.46,.01);
+    EXPECT_DOUBLE_EQ(apply(-4.,2.),-4.);
+    in.ego_speed_mps=0.;
+    EXPECT_DOUBLE_EQ(apply(1.08,2.),0.);
+    EXPECT_FALSE(in.resume);
+    in.lead_valid=false;
+    EXPECT_DOUBLE_EQ(apply(1.08,NAN),1.08);
+    EXPECT_TRUE(in.resume);
+}
+
 /// 두 어댑터가 같은 관측을 받으면 정지 조향 유지, 새 응답 연결, 제동과 제어권 복귀 결과가 같다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
 TEST(MppiDrive,GameAndCityDirectCommands) {

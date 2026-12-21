@@ -943,9 +943,11 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             // 신호 해제나 운전자 입력으로 들어온 재출발 요청은 보존한다.
             const bool signal_hold=acc_mode_last==AccMpc::Hold && !in.resume && !zone_override && !turn_wait &&
                 lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==stop_reason::traffic_light;
+            const bool waiting_for_turn=turn_wait && !zone_override && lead_id==stop_point_id;
             const auto adjusted=mppi::request(in,*mppi_now,acc_mode_last,dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,
                 pilot_mode && acc_run && (at_destination_stop || at_lane_end),clead_active?&clead:nullptr,
-                settings->curve_early_s,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg));
+                settings->curve_early_s,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg),
+                waiting_for_turn?settings->stop_margin_m:NAN);
             if(signal_hold) {
                 in.resume=false;
                 in.accel_request_mps2=std::min(0.,in.accel_request_mps2);

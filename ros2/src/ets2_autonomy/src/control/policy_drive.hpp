@@ -109,7 +109,7 @@ struct Adjustments {
 
 inline Adjustments request(AccMpc::Input& in,const DirectControl::Now& now,uint8_t mode,
                            double vehicle_gap,double vehicle_speed,bool arrival,
-                           const curve_lead::Lead* curve,double early_s,double brake_limit) {
+                           const curve_lead::Lead* curve,double early_s,double brake_limit,double turn_margin=NAN) {
     const double raw=direct_accel(now,direct_brake_max_mps2,in.accel_max_mps2);
     double& a=in.accel_request_mps2;
     a=acc_leads::protect_stopped_vehicle(raw,vehicle_gap,vehicle_speed,in.ego_speed_mps);
@@ -119,6 +119,13 @@ inline Adjustments request(AccMpc::Input& in,const DirectControl::Now& now,uint8
     const double floor=curve?curve_lead::request_floor(*curve,in.ego_speed_mps,early_s,brake_limit):NAN;
     const bool floored=floor<a;
     if(floored) a=floor;
+    // A turn wait is local to DriveCore. The policy scene can still show a
+    // distant destination while the ACC already sees the much nearer line.
+    if(std::isfinite(turn_margin) && in.lead_valid) {
+        const double line=in.lead_gap_m-acc_standstill_gap_m+turn_margin;
+        const double need=stop_line_decel(in.ego_speed_mps,line,turn_margin);
+        a=std::min(a,-std::min(need,brake_limit));
+    }
     if(a>0 && mode==AccMpc::Hold) in.resume=true;
     return {guarded,hold,floored};
 }
