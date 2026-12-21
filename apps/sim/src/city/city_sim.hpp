@@ -198,6 +198,11 @@ struct CityMetrics {
     // until 1 s without it.
     struct ForEgo {uint64_t id=0;int source=0;double t0=0,t1=0,max_decel=0;bool stopped=false,injected=false;};
     std::vector<ForEgo> for_ego;
+    int hard_brakes() const {
+        int count=0;
+        for(const auto& event:for_ego) count+=event.max_decel>3.;
+        return count;
+    }
     // The truck standing over 10 s for an AI vehicle (its ACC lead, the junction yield's or the turn conflict's vehicle)
     // while that vehicle, held by the truck (as above), stands over 10 s: waiting for each other.
     // How it ended: "forced" (the vehicle's forced go, TrafficParams::wait_force_s, the simulator's deadlock guard),

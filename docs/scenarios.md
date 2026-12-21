@@ -25,6 +25,7 @@
 | 합류 | 상대 차량이 양보하지 않을 때 합류 시도와 대기 비교 | REQ-ETS-TRAFFIC | 검증 필요 | 개발용 경로에서 Stage 4의 5D/5E와 [CityAiStyle 시험](../apps/sim/tests/city_test.cpp)을 참고한다. 같은 초기 상태에서 자차의 합류 여부만 바꿔 상대 차량의 감속과 최소 간격을 비교한다. |
 | 차량 모델 | 저속 출발과 공회전 접근 | REQ-ETS-TRAJECTORY | 보정 필요 | 기어·RPM별 스로틀과 미세 브레이크의 적용 시각·감속을 실측과 대조한다. |
 | 개발 경로 | 에르푸르트 Hybrid | REQ-ETS-ROUTE | 미해결 | [빈 도로 비교](learning/59_v4_architecture.md#빈-도로의-on-policy-앵커-채점)에서 191초 차체 경계 초과와 202.46초 매칭 상실 전의 분기 선택을 RAW와 대조한다. |
+| 교통 상호작용 | 에르푸르트·카셀 B2 | REQ-ETS-TRAFFIC | 개발 비교 | [차간거리 보정](learning/59_v4_architecture.md#교통-분기-선호-학습)의 상대 급제동 증가와 카셀 일반 교통 시간 초과를 같은 구간에서 대조한다. |
 | 경로 기준선 | 카셀 B2 RAW | REQ-ETS-ROUTE | 원인 분석 | 103.0~103.2초 회랑 기준선이 급변한 구간에서 앞범퍼 차로와 제어 차로를 대조한다. |
 | 필수 출구 | 브레멘과 우측 한 차로 | REQ-ETS-PROGRESS | 미해결 | [검증 분할](learning/59_v4_architecture.md#출구-검증)에서 유효 후보가 사라진 4장면의 경계·정지 제약과 진입 시점을 대조한다. |
 | 실주행 | 우회 중 정차 | REQ-ETS-PORT-OBSTACLE | 재확인 | 정지 위치와 정책 재가속 차단을 게임에서 확인한다. |

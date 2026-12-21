@@ -50,6 +50,7 @@ def library():
         "branch_mode": (count, handle, count, count),
         "dashboard": (count, handle, count, pointer(ct.c_double)),
         "state": (count, handle, count, pointer(State)),
+        "hard_brakes": (count, handle, count, pointer(ct.c_int32)),
         "snapshot_copy": (count, handle, count, count, ct.c_char_p, ct.c_double),
     }
     for name, (restype, *args) in signatures.items():
@@ -142,6 +143,11 @@ class CityVec:
         values = (ct.c_double * 3)()
         self._call(self.lib.city_vec_dashboard, slot, values)
         return dict(zip(("gear", "brake", "throttle"), values))
+
+    def hard_brakes(self, slot):
+        count = ct.c_int32()
+        self._call(self.lib.city_vec_hard_brakes, slot, ct.byref(count))
+        return count.value
 
     def state(self, slot):
         """오차 주입 전의 평가용 차량 상태. 정책은 이 버퍼를 읽지 않는다."""

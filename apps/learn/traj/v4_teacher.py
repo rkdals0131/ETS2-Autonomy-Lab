@@ -175,7 +175,8 @@ def verify(pool, driver, source, slots, seed, out, min_distance, *, case=None, r
     return result
 
 
-def execute(pool, driver, source, slots, out, min_distance, start, initial, candidates, *, measure_route=False):
+def execute(pool, driver, source, slots, out, min_distance, start, initial, candidates, *, measure_route=False,
+            traffic=False):
     path, u, angle, edge, violation = candidates
     plans = {}
     traces = {s: [] for s in slots}
@@ -186,6 +187,11 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
     indices = {s: i for i, s in enumerate(slots)}
     response = np.zeros((len(slots), 81, 4), np.float32)
     need = (start.get("exit_need") or {}).get("delta", 0) if not out else 0
+    if traffic:
+        brakes = pool.hard_brakes(source)
+        # Keep the same actor identity across snapshots, including disappearance.
+        actors = np.full((len(slots), 16, 3), np.nan, np.float32)
+        nearest = min(start["objects"], key=lambda a: math.hypot(a[0], a[1]))
     if measure_route:
         actual = np.zeros((len(slots), 81, 2), np.float32)
         caps = np.zeros((len(slots), 81), np.float32)
@@ -208,6 +214,13 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
         if out and step and step % 5 == 0:
             for s in active:
                 traces[s].append(pool.scene(s))
+        if traffic and step and step % 5 == 0:
+            for s in active:
+                scene = pool.scene(s)
+                for obj in scene["objects"]:
+                    if obj[8] == nearest[8]:
+                        actors[indices[s], step//5-1] = obj[0], obj[1], obj[3]
+                        break
         if step < 80:
             follow(pool, driver, active, plans, step)
         else:
@@ -262,6 +275,12 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
             result.pop("intent")
             result.update(actual_xy=actual[:, 1:], allowed_m=caps[:, 1:].sum(1)*v3.CFG.dt)
         v, a, yaw_rate, steer = response.transpose(2, 0, 1)
+        if traffic:
+            result.update(hard_brakes=np.array([pool.hard_brakes(s)-brakes for s in slots]),
+                          arrived=np.array([r["end"] == "arrived" for r in states]),
+                          elapsed=np.array([r["t"]-initial["t"] for r in states]),
+                          end=np.array([r["end"] for r in states]), actor=actors, initial_actor=nearest,
+                          jerk_p95=np.percentile(abs(np.diff(a)/v3.CFG.dt), 95, axis=1))
         result["ride"] = np.stack(((a[:, 1:]**2).mean(1), abs(v*yaw_rate).max(1),
                                    ((np.diff(a)/v3.CFG.dt)**2).mean(1),
                                    abs(np.diff(steer)/v3.CFG.dt).max(1)), axis=1)

@@ -105,6 +105,15 @@ CITY_API int city_vec_state(Pool* pool,int slot,State* state) {
     });
 }
 
+// Evaluation only. The observation and state ABIs stay unchanged.
+CITY_API int city_vec_hard_brakes(Pool* pool,int slot,int32_t* count) {
+    return city::call(pool,[&]{
+        const auto& s=pool->slots.at(slot);
+        if(!s.sim) throw std::logic_error("아직 시작하지 않은 슬롯입니다.");
+        *count=s.sim->metrics().hard_brakes();
+    });
+}
+
 // 시각화 워커에서만 읽는다. 정책 입력 버퍼에는 넣지 않는다.
 CITY_API int city_vec_dashboard(Pool* pool,int index,double* data) {
     return city::call(pool,[&]{

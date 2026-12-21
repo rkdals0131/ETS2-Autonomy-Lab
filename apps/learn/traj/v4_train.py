@@ -220,6 +220,65 @@ def anchor_balance(meta):
     return torch.where(side < 0, ratio[0], torch.where(side > 0, ratio[1], 1.))/len(side)
 
 
+def branch_return(city):
+    """Eight-second preference labels. Never substitute a short rollout for GPS completion."""
+    _, q, _ = anchor_targets(city)
+    valid = city["prev_valid"][:, None, :4]
+    err = (city["actual_xy"][:, :, 4:20:5]-city["prev_plan"][:, None, :4, :2]).norm(dim=-1)
+    continuity = (err*valid).sum(-1)/valid.sum(-1).clamp_min(1)
+    end = city["arrived"].float()
+    complete = city["completed"].float()
+    motion = .45*q[..., 0]+.30*q[..., 2]+.25*q[..., 4]
+    # All costs are additive. A single violation cannot erase the preference
+    # for clearing a junction or for causing less braking in following traffic.
+    edge = (city["measured"]-.05).relu()
+    return (end + complete*motion - (1-complete)*(1-end)
+            - 3*city["collisions"] - 2*city["red"] - .4*city["hard_brakes"]
+            - .5*torch.log1p(edge/.05) - .10*city["jerk_p95"]
+            - .15*continuity - .2*city["emergencies"]
+            - .1*(city["distance"]-city["allowed_m"]).relu()).float()
+
+
+def fit_preferences(args, state, model, city):
+    reward = branch_return(city)
+    centered = reward-reward.mean(1, keepdim=True)
+    advantage = centered/reward.std(1, keepdim=True, correction=0).clamp_min(.2)
+    prior = city["prior"].float().clamp_min(1e-12).log()
+    reference = prior.log_softmax(-1)
+    targets = (reference+advantage).softmax(-1)
+    model.preference = v4.TrafficPreference()
+    model.preference.interaction_only = args.interaction_only
+    opt = torch.optim.AdamW(model.preference.parameters(), lr=args.lr)
+    args.out.mkdir(parents=True, exist_ok=False)
+    best = float("inf")
+    chosen = None
+    for step in range(args.steps+1):
+        shift, value = model.preference(city["features"], city["paths"], city["prev_plan"], city["prev_valid"])
+        policy = (prior+shift).log_softmax(-1)
+        kl = ((policy-reference)*policy.exp()).sum(-1).mean()
+        preference = F.kl_div(policy, targets, reduction="batchmean")
+        critic = F.smooth_l1_loss(value, reward)
+        loss = preference + .25*critic + kl
+        if step > 0 and kl.item() <= .03 and loss.item() < best:
+            best = loss.item()
+            chosen = {k: v.detach().clone() for k,v in model.preference.state_dict().items()}
+            stats = dict(step=step, kl=kl.item(), preference=preference.item(), value=critic.item())
+        if step == 0:
+            print("initial", len(reward), preference.item(), critic.item())
+        if step == args.steps:
+            break
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+    if chosen is None:
+        raise RuntimeError("No traffic update within the mean group KL budget")
+    model.preference.load_state_dict(chosen)
+    print("selected", stats)
+    state.update(model=model.state_dict(), stage="preference", steps=stats["step"], seed=args.seed,
+                 traffic_fit=stats, interaction_only=args.interaction_only)
+    torch.save(state, args.out/"best.pt")
+
+
 def fit_anchors(args):
     """Freeze the deployed generator. Only train the scorer on its own verified paths."""
     from .v4_empty import TRAIN
@@ -234,8 +293,10 @@ def fit_anchors(args):
         raise ValueError("Expected an empty-road intent proposal")
     fields = ("corridor", "corridor_meta", "paths", "features", "actual_xy", "allowed_m", "distance",
               "measured", "collisions", "red", "ride", "emergencies", "entered", "completed")
+    if args.stage == "preference":
+        fields += ("prev_plan", "prev_valid", "hard_brakes", "prior", "arrived", "jerk_p95")
     rows = []
-    for path in sorted(args.city.glob("train-*.npz")):
+    for path in sorted(f for folder in [args.city, *args.additional] for f in folder.glob("train-*.npz")):
         with np.load(path) as z:
             if str(z["strip"]) not in TRAIN or str(z["checkpoint"]) != digest:
                 raise ValueError(f"Wrong training split or proposal in {path}")
@@ -243,6 +304,8 @@ def fit_anchors(args):
     if not rows:
         raise ValueError("No on-policy training branches")
     city = {k: torch.stack([row[k] for row in rows]) for k in fields}
+    if args.stage == "preference":
+        return fit_preferences(args, state, model, city)
     complete = city["completed"]
     weights = anchor_balance(city["corridor_meta"])
     # DAgger visits may continue an already calibrated scorer. A legacy
@@ -542,7 +605,9 @@ def fit(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", choices=("world", "joint", "on-policy"), required=True)
+    p.add_argument("--stage", choices=("world", "joint", "on-policy", "preference"), required=True)
+    p.add_argument("--additional", type=Path, action="append", default=[])
+    p.add_argument("--interaction-only", action="store_true", help="scale updates by predicted gap risk")
     p.add_argument("--real", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--city", type=Path)
@@ -557,9 +622,9 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=421)
     p.add_argument("--lr", type=float, default=1e-4)
     args = p.parse_args()
-    if args.stage == "on-policy":
+    if args.stage in ("on-policy", "preference"):
         if not args.city or not args.resume or args.steps <= 0:
-            p.error("--stage on-policy requires --city, --resume and positive --steps")
+            p.error(f"--stage {args.stage} requires --city, --resume and positive --steps")
         fit_anchors(args)
         raise SystemExit(0)
     if not args.real:

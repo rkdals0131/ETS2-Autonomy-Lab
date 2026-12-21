@@ -503,6 +503,40 @@ def test_anchor_in_lane_clearance():
         assert terminal.abs().max() <= .35
 
 
+def test_branch_return_retains_progress_and_violation_size():
+    """같은 경계 위반에서도 전진을 구분하고 이탈량과 상대 급제동이 늘면 선호도를 낮춘다."""
+    from traj.v4_train import branch_return
+    ref = torch.zeros(1, 291, 16)
+    ref[..., 0] = ref[..., 4] = torch.arange(-30, 261)
+    ref[..., 2], ref[..., 5], ref[..., 15] = 1., 3.5, 10.
+    meta = torch.zeros(1, 7)
+    meta[:, 0] = 200.
+    xy = torch.zeros(1, 4, 80, 2)
+    xy[:, :3, :, 0] = torch.arange(1, 81)
+    zeros = torch.zeros(1, 4)
+    city = dict(corridor=ref, corridor_meta=meta, actual_xy=xy, features=torch.zeros(1, 4, 18),
+                ride=torch.zeros(1, 4, 4), collisions=zeros, red=zeros, emergencies=zeros,
+                measured=torch.tensor([[.06, .25, .06, .06]]), hard_brakes=torch.tensor([[0, 0, 1, 0]]),
+                completed=torch.ones_like(zeros, dtype=torch.bool), entered=zeros.bool(), distance=xy[..., -1, 0],
+                allowed_m=zeros+80., arrived=zeros, jerk_p95=zeros, prev_valid=torch.zeros(1, 16),
+                prev_plan=torch.zeros(1, 16, 5))
+    reward = branch_return(city)
+    assert (reward[:, :1] > reward[:, 1:]).all()
+
+
+def test_traffic_preference_gap():
+    """위험 구간으로 제한한 선호 보정은 모든 후보에서 차간거리가 충분할 때 점수를 바꾸지 않는다."""
+    net = v4.TrafficPreference()
+    net.interaction_only = True
+    with torch.no_grad():
+        net.net[-1].bias[0] = 1.
+    features = torch.zeros(2, 2, 18)
+    features[..., 17] = 1.
+    features[1, 1, 17] = .2
+    shift, _ = net(features, torch.zeros(2, 2, 80, 6), torch.zeros(2, 16, 5), torch.ones(2, 16))
+    assert not shift[0].any() and shift[1].abs().max() > 0
+
+
 def test_empty_oracle_and_value():
     """예측 이탈과 적색 위반을 피하고 실제 가치 로짓이 바뀌어도 마일스톤 1 선택은 같다."""
     f = torch.zeros(1, 4, 18)

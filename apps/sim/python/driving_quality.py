@@ -139,7 +139,7 @@ def measure(trace, data, end, alignment=None):
     return out
 
 
-TOTALS = ("collisions", "reds", "stopped_s", "emergencies", "ai_brakes", "all_zero", "edge_events_5cm",
+TOTALS = ("collisions", "reds", "stopped_s", "emergencies", "ai_brakes", "ai_brakes_over_3", "all_zero", "edge_events_5cm",
           "zero_segments", "zero_returns", "zero_s", "edge_segments", "edge_returns", "edge_s",
           "exits", "entered", "passed_exit", "observed_exit", "directed", "available", "selected",
           "required_frames", "available_frames", "selected_frames")
@@ -177,7 +177,7 @@ def table(groups):
     lines = ["", "## Driving quality", "", "Episode means, event totals and worst peaks. Missing data shown as –.", ""]
     for keys in (("runs", "arrived", "collisions", "reds", "edge_events_5cm", "edge_s", "edge_longest_s", "edge_returns"),
                  ("all_zero", "zero_s", "zero_longest_s", "zero_segments", "zero_returns", "stopped_s",
-                  "emergencies", "ai_brakes", "ai_max_decel"),
+                  "emergencies", "ai_brakes", "ai_brakes_over_3", "ai_max_decel"),
                  ("exits", "directed_pct", "available_pct", "selected_pct", "entered_pct", "margin_m", "passed_exit_pct"),
                  ("steer_tv_s", "lat_acc_p95", "lat_jerk_p95", "replan_p95_m", "steer_reversals_min"),
                  ("keep_p50_m", "keep_p95_m", "keep_outside_pct", "change_p50_m", "change_p95_m", "change_outside_pct"),

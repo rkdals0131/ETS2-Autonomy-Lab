@@ -405,6 +405,29 @@ class AnchorScorer(nn.Module):
         return torch.cat((safety, quality), -1), score
 
 
+class TrafficPreference(nn.Module):
+    """Score and estimate the eight-second return of a candidate in traffic."""
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(20, 32), nn.SiLU(), nn.Linear(32, 2))
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.zeros_(self.net[-1].bias)
+        self.interaction_only = False
+
+    def forward(self, f, paths, previous, valid):
+        dv = paths[..., 4, 3]-previous[:, None, 0, 4]
+        dv = dv.masked_fill(~valid[:, :1].bool(), 0.)
+        speed = paths[..., 29, 3]
+        x = torch.cat((f, dv[..., None], speed[..., None]), -1)
+        shift, value = self.net(x.asinh().to(self.net[0].weight.dtype)).float().unbind(-1)
+        shift = .35*shift.tanh()
+        if self.interaction_only:
+            # A visible actor outside every candidate's predicted gap should
+            # have no influence on the lane choice or cruise speed.
+            shift = shift*(1-f[..., 17].amin(1, keepdim=True))
+        return shift, value
+
+
 class V4(nn.Module):
     architecture = "v4"
 
@@ -416,10 +439,14 @@ class V4(nn.Module):
         self.scorer = V4Scorer()
         self.milestone_one = False
         self.oracle = False
+        self.preference = None
 
     @classmethod
     def from_checkpoint(cls, state):
         model = cls()
+        if "preference.net.0.weight" in state["model"]:
+            model.preference = TrafficPreference()
+            model.preference.interaction_only = state.get("interaction_only", False)
         if "scorer.cost" in state["model"]:
             model.scorer = AnchorScorer(separate="scorer.safety_bias" in state["model"])
         if "proposal.limits" in state["model"]:
@@ -469,6 +496,11 @@ class V4(nn.Module):
             scores = oracle_scores(features)
         elif self.milestone_one and not calibrated:
             scores = driving_score(heads[..., :4], heads[..., 4:8])
+        if self.preference is not None and not empty:
+            shift, value = self.preference(features, paths, o["prev_plan"], o["prev_valid"])
+            traffic = forecast["active"].any(-1, keepdim=True)
+            scores = scores*torch.where(traffic, shift.exp(), 1.)
+            forecast["branch_value"] = value
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1)
         return dict(knots=knots, paths=paths, controls=u, features=features, heads=heads, scores=scores,

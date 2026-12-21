@@ -579,6 +579,7 @@ def load(out, runs, route_root=None, timelines=None):
                      "emergencies": m.get("acc_emergencies"), "changes": (m.get("lateral") or {}).get("lane_changes"),
                      "lane_end_merges": lane_end_merges(d),
                      "ai_brakes": (m.get("ai_for_ego") or {}).get("over_2"),
+                     "ai_brakes_over_3": (m.get("ai_for_ego") or {}).get("over_3"),
                      "ai_max_decel": (m.get("ai_for_ego") or {}).get("max_decel_mps2"),
                      "route": route, "comfort": comfort(trace), "replanning": plans})
     return rows

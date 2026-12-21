@@ -145,6 +145,58 @@ def anchor_cases(folder, count, seed):
             yield key, strip, opts, tick
 
 
+def traffic_cases(rounds, seed):
+    """Use two converging lanes for a moving cut-in, with no actor teleportation."""
+    from .v3_traffic import road_start
+    from map_sanity import load
+    roads = {}
+    for name in ("s42-drive2-exit", "s42-drive4-rb", "s57-hannover"):
+        strip = strip_data(name)
+        roads[name] = strip, {lane["id"]: lane for lane in load(Path(strip["graph"]))["lanes"]}
+    rng = np.random.default_rng(seed)
+    for i in range(rounds):
+        for key in ("follow", "stopped", "cut_in", "change", "merge", "roundabout"):
+            name = "s42-drive2-exit"
+            lane, station, speed = "r:4cd14de497268b6b:f:1", 15., 45.
+            other, at, pace = lane, 63., 24.
+            if key == "stopped":
+                pace = 0.
+            elif key in ("cut_in", "merge"):
+                station, speed = 95., 52.
+                other = "j:4cd14de478a68b6c:3"
+                at, pace = (14., 28.) if key == "cut_in" else (6., 39.)
+            elif key == "change":
+                name = "s57-hannover"
+                lane, station = "r:456b66acf76c00dd:f:2", 50.
+                other, at, pace = lane, 95., 18.
+            elif key == "roundabout":
+                name, lane, station, speed = "s42-drive4-rb", "r:2f99e81866874ef5:f:0", 37., 29.
+                other, at, pace = "j:2f99e818b0074f4a:9", 5., 16.
+            strip, lanes = roads[name]
+            tick = int(rng.integers(3, 14))
+            pose = road_start(lanes[lane], station+rng.uniform(-5, 5))
+            opts = options(strip, pose, speed+rng.uniform(-4, 4), 80, 0., int(rng.integers(1, 2**30)), 11)
+            if pace:
+                pace += rng.uniform(-4, 4)
+            rule = f"speed={pace};initial={pace}" if pace else "stand=1"
+            opts.extend(["--inject", f"lane={other};s={at};at=0;{rule}",
+                         "--ai-style", "assertive" if i % 2 else "normal"])
+            checked("train", dict(args=opts, strip=name, name=name))
+            yield key, name, opts, tick
+
+
+def traffic_exits(folder, count, seed):
+    """Natural traffic at the same left/right training approaches as the empty planner."""
+    for key, name, opts, tick in anchor_cases(folder, count, seed):
+        if key not in ("left", "right"):
+            continue
+        opts.remove("--no-traffic")
+        opts.extend(["--density", "18", "--ai-style", "assertive" if tick else "normal"])
+        tick = max(tick, 4)
+        opts[opts.index("--seconds")+1] = str(9+tick/10)
+        yield key, name, opts, tick
+
+
 @torch.inference_mode()
 def collect_anchors(args):
     """Measure the deployed FP16 proposals, including all rejected alternatives."""
@@ -166,7 +218,10 @@ def collect_anchors(args):
     if not isinstance(policy.net.proposal, v4.IntentProposal):
         raise ValueError("Expected an intent checkpoint")
     driver = V3Driver(checkpoint, batch_size=v3.K)
-    cases = anchor_cases(args.anchors_from, args.count, args.seed)
+    if args.traffic and not args.anchors_from:
+        cases = traffic_cases(args.count, args.seed)
+    else:
+        cases = (traffic_exits if args.traffic else anchor_cases)(args.anchors_from, args.count, args.seed)
     with TemporaryDirectory(dir=args.out) as folder, CityVec(v3.K+1, threads=6) as pool:
         for i, (key, strip, opts, tick) in enumerate(cases):
             slot = v3.K
@@ -181,14 +236,23 @@ def collect_anchors(args):
                     continue
                 driver.pack(pool)
                 obs = views(policy.rows[0].copy())
+                scene = pool.scene(slot)
+                if args.traffic and not scene["objects"]:
+                    if args.anchors_from:
+                        print(i, key, "no observed traffic", flush=True)
+                        continue
+                    raise ValueError(f"No observed actor for {key} at tick {tick}")
                 paths, u, feat = (policy.result[k][0].float().cpu().numpy()
                                   for k in ("paths", "controls", "features"))
                 angle = v4.rollout(policy.obs, policy.result["controls"])[1][0].cpu().numpy()
                 violation = (feat[:, 6:8] > 0).any(1) | (feat[:, 15] > 0)
                 candidates = paths, u, angle, feat[:, 5], violation
-                row = teacher.execute(pool, driver, slot, range(slot), None, 0., pool.scene(slot),
-                                      pool.state(slot), candidates, measure_route=True)
+                row = teacher.execute(pool, driver, slot, range(slot), None, 0., scene,
+                                      pool.state(slot), candidates, measure_route=True, traffic=args.traffic)
                 row.pop("frames")
+                if args.traffic:
+                    row.update(prev_plan=obs["prev_plan"], prev_valid=obs["prev_valid"],
+                               prior=action.scores[0].copy(), actor_count=len(scene["objects"]))
                 with (args.out/f"train-{i}.npz").open("xb") as f:
                     np.savez_compressed(f, **row, paths=paths, features=feat, corridor=obs["corridor"],
                                         corridor_meta=obs["corridor_meta"], bucket=key, tick=tick, strip=strip,
@@ -488,6 +552,7 @@ if __name__ == "__main__":
     p.add_argument("--audit", action="store_true")
     p.add_argument("--approach", type=int)
     p.add_argument("--anchors-from", type=Path, help="training starts for 16-way on-policy branches")
+    p.add_argument("--traffic", action="store_true", help="collect injected training interactions")
     p.add_argument("--road-preview", type=float, help="reserve braking distance for this many seconds")
     p.add_argument("--lane-spread", type=float, help="in-lane offset in metres without an adjacent lane")
     p.add_argument("--exits", type=int)
@@ -500,7 +565,7 @@ if __name__ == "__main__":
         p.error("--road-preview requires --anchors-from and a nonnegative duration")
     if args.lane_spread is not None and not (args.anchors_from and 0 <= args.lane_spread <= .35):
         p.error("--lane-spread must be within the 0.35 m residual range and used with --anchors-from")
-    if args.anchors_from:
+    if args.traffic or args.anchors_from:
         if args.role != "train" or not args.count or args.count < 0:
             p.error("--anchors-from requires --role train --count per-bucket")
         collect_anchors(args)

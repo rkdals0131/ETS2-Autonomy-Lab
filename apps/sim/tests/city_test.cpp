@@ -2129,6 +2129,16 @@ void recorded_lane_choice(bool change) {
 void CityDirectKeepsTheTargetLane() {recorded_lane_choice(true);}
 void CityDirectDeclinesRuleLaneChange() {recorded_lane_choice(false);}
 
+void CityHardBrakes() {
+    city::CityMetrics metrics;
+    for(double decel:{2.99,3.,3.001,4.}) {
+        city::CityMetrics::ForEgo e;
+        e.max_decel=decel;
+        metrics.for_ego.push_back(e);
+    }
+    CHECK(metrics.hard_brakes()==2);
+}
+
 void CityAiStyleAssertiveIgnoresSweep() {
     const auto g=city::Graph::from_json(crossing());
     city::Signals signals;signals.reset(g,1);
@@ -2251,7 +2261,7 @@ void CityBranchesDivergeOnAction() {
 
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
-        {"CityAiStyleAssertiveIgnoresSweep",CityAiStyleAssertiveIgnoresSweep},{"CityAiStyleMixedDistribution",CityAiStyleMixedDistribution},
+        {"CityHardBrakes",CityHardBrakes},{"CityAiStyleAssertiveIgnoresSweep",CityAiStyleAssertiveIgnoresSweep},{"CityAiStyleMixedDistribution",CityAiStyleMixedDistribution},
         {"CitySnapshotBitExact",CitySnapshotBitExact},{"CityBranchesDivergeOnAction",CityBranchesDivergeOnAction},
         {"CityDirectKeepsTheTargetLane",CityDirectKeepsTheTargetLane},
         {"CityDirectDeclinesRuleLaneChange",CityDirectDeclinesRuleLaneChange},

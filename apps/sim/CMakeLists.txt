@@ -186,7 +186,7 @@ if(MSVC)
   endforeach()
 endif()
 foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress CityRouteExit CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityRedLineCountsOnce CityEgoStopsAtRedLight
-             CityAiStyleAssertiveIgnoresSweep CityAiStyleMixedDistribution CitySnapshotBitExact CityBranchesDivergeOnAction
+             CityHardBrakes CityAiStyleAssertiveIgnoresSweep CityAiStyleMixedDistribution CitySnapshotBitExact CityBranchesDivergeOnAction
              CityLongDriveUpdates CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
@@ -231,6 +231,7 @@ set_property(TEST CityStyleLaunch APPEND PROPERTY LABELS "운전 성향별 출�
 set_property(TEST CityDirectControl APPEND PROPERTY LABELS "직접 제어 입력의 보간과 유효 시간 확인")
 set_property(TEST CityRedLineCountsOnce APPEND PROPERTY LABELS "정지선에 닿은 뒤에도 위반 한 건만 집계" "통합 시험" REQ-ETS-RED)
 set_property(TEST CityAiStyleAssertiveIgnoresSweep APPEND PROPERTY LABELS "운전 성향별 예측 경로 양보와 감속" "단위 시험" REQ-ETS-TRAFFIC)
+set_property(TEST CityHardBrakes APPEND PROPERTY LABELS "반올림 전 감속이 3 m/s²를 초과한 상대 차량 제동만 집계" "단위 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityAiStyleMixedDistribution APPEND PROPERTY LABELS "차량의 운전 성향은 설정한 비율로 배정하고 관측 데이터에서는 제외" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CitySnapshotBitExact APPEND PROPERTY LABELS "분기 후 본 주행 보존과 정차 감속 및 접촉 판정" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityBranchesDivergeOnAction APPEND PROPERTY LABELS "합류와 양보에 따른 후속 차량 반응" "통합 시험" REQ-ETS-TRAFFIC)

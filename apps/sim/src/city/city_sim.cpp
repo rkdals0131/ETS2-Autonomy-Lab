@@ -2196,7 +2196,7 @@ void CitySim::finish() {
                             {"max_decel_mps2",round_to(e.max_decel,.01)},{"stopped",e.stopped},{"injected",e.injected}});
         }
         m["ai_for_ego"]={{"events",metrics_.for_ego.size()},{"stops",ai_stops},{"slows",int(metrics_.for_ego.size())-ai_stops},{"max_decel_mps2",round_to(decel,.01)},{"over_2",over2},
-                         {"injected",injected},{"list",list}};
+                         {"over_3",metrics_.hard_brakes()},{"injected",injected},{"list",list}};
         auto locks=nlohmann::json::array();
         // Resolved (how, CityMetrics::Deadlock::end) and never resolved (still open at the end).
         std::map<std::string,int> resolved;int never=0;
