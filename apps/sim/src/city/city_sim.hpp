@@ -70,6 +70,7 @@ struct CityConfig {
     double max_standing_s=0;
     // The planner's switches (all of the launcher's traffic rules switch).
     bool closed_tolls=false; // Development gates, initially closed.
+    double manual_toll_delay_s=4;
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
     // The lane end's and the stop point's virtual leads also only this close; 0: drive_speed's rules alone

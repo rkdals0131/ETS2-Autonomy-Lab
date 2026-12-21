@@ -8,6 +8,8 @@
 
 같은 출구로 이어지는 개방된 경로 중 트럭용 수동 또는 자동 부스를 우선한다. 닫힌 차단기 앞에서 정지하고 개방을 확인한 뒤 통과한다. 결제 기능이 켜져 있고 수동 부스의 정지 조건을 만족할 때만 Enter를 요청하며 트럭 이용이 금지된 부스에는 요청하지 않는다.
 
+지도에서 확인한 트럭용 수동 시간제 부스에서는 결제 응답이 없어도 7초 동안 개방을 기다린다. 그 뒤 정차 확인 시간까지 지나고 여전히 닫혀 있을 때만 재시도한다. 실제 정지·결제·재개방은 [부스 시험](../ros2/src/ets2_autonomy/test/barrier_destination_test.cpp)과 [지연 합류 계획](../apps/sim/python/reproduction_plan.py)으로 확인한다.
+
 [부스 선택](../bridge/map_lane_provider/Program.cs) · [지도 추종 시험](../bridge/map_lane_provider/FollowCheck.cs) · [차단기 상태](../apps/sim/src/city/signals.hpp) · [정지 판단](../ros2/src/ets2_autonomy/src/planning/barrier_stop.cpp) · [결제 조건](../ros2/src/ets2_autonomy/src/planning/toll_activate.hpp) · [도시 모의시험](../apps/sim/tests/city_test.cpp)
 
 ## 자동주차

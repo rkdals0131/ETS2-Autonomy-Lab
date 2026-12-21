@@ -713,8 +713,8 @@ void CityOpenRoadQuality() {
 }
 
 void CityTollPassage() {
-    enum Case {Automatic,Manual,Restricted,Queue,RunClosed};
-    for(const auto mode:{Automatic,Manual,Restricted,Queue,RunClosed}) {
+    enum Case {Automatic,Manual,Restricted,Queue,RunClosed,Delayed};
+    for(const auto mode:{Automatic,Manual,Restricted,Queue,RunClosed,Delayed}) {
         const bool manual=mode!=Automatic,usable=mode!=Restricted && mode!=RunClosed;
         const auto type=manual?"BarrierManualTimed":"BarrierAutomatic";
         json gate={{"type","toll_gate"},{"s",0.},{"prefab",prefab},{"semaphore",0},{"semaphore_type",type}};
@@ -725,6 +725,9 @@ void CityTollPassage() {
         graph["toll_booths"]=json::array({{{"prefab",prefab},{"semaphore",0},{"usable",usable}}});
         auto cfg=ego_config(folder(std::string(type)+std::to_string(mode)),graph.dump(),json::array({gate}));
         cfg.closed_tolls=true;
+        // 12/21 22:33:12.542 Enter to 22:33:19.440 opening. A stationary
+        // truck must wait for the same arm without paying a second time.
+        if(mode==Delayed) cfg.manual_toll_delay_s=7;
         // The independent world-space detector must catch a truck ignoring
         // a prohibited closed manual arm even when the planner does not stop.
         if(mode==RunClosed) cfg.barriers=false;
@@ -755,7 +758,7 @@ void CityTollPassage() {
         CHECK(sim.activate_presses()==uint32_t(manual && usable));
         const auto& b=sim.metrics().toll;
         if(usable) {
-            CHECK(b.open_s-b.request_s>=(manual?3.99:.99));
+            CHECK(b.open_s-b.request_s>=(manual?cfg.manual_toll_delay_s:1.)-.01);
             CHECK(b.passed_s>b.open_s && !b.unpaid_pass && !b.booth_contact);
             CHECK(b.reclosures==(mode==Queue?2:1));
             CHECK(b.ai_openings==(mode==Queue?1:0));

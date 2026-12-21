@@ -20,7 +20,7 @@
 //   - no vehicle between the front bumper and the barrier itself on the followed lane (the queue: the
 //     one at the booth pays for itself, and a press from behind would be spent where it does
 //     nothing), by traffic not older than traffic_stale_s (0.5 s);
-//   - fewer than max_presses (3) presses for this barrier, the last at least retry_s (5 s) ago;
+//   - fewer than max_presses (3) presses for this barrier, after the retry interval;
 //   - not paid: no player.tollgate.paid game event since this barrier became the one paid, and the
 //     barrier not seen open after a press of ours.
 // "This barrier": the key (prefab uid, number) of the last manual booth barrier the decision stopped
@@ -88,7 +88,17 @@ public:
         if(!manual) return false;
         if(!same) {current=true;prefab_uid=d.prefab_uid;number=d.number;tries=0;pressed=-INFINITY;paid=false;}
         if(paid) {status="paid, waiting for the barrier";return false;}
-        const bool due=w.t-pressed>=s.retry_s;
+        // At a mapped truck booth the 12/21 Enter-to-opening interval was
+        // 6.898 s without a paid event. Allow that interval plus a full
+        // stationary check before retrying. Remember it across map refreshes.
+        if(!same) mapped_timed_=false;
+        if(!mapped_timed_ && d.semaphore_type=="BarrierManualTimed")
+            for(const auto& b:w.barriers) if(b.prefab_uid==prefab_uid && b.number==number)
+                for(const auto& booth:b.booths)
+                    if(booth.number==number && booth.usable && booth.semaphore_type==d.semaphore_type)
+                        mapped_timed_=true;
+        const double retry=mapped_timed_?std::max(s.retry_s,7.+s.stopped_s):s.retry_s;
+        const bool due=w.t-pressed>=retry;
         if(tries>=s.max_presses) {
             status=due?"not paid after "+std::to_string(tries)+" presses: pay by hand":count_text(s);
             return false;
@@ -107,6 +117,7 @@ public:
         return false;
     }
 private:
+    bool mapped_timed_=false;
     double stopped_since_=NAN;
     std::string count_text(const TollActivateSettings& s) const {return "paying (press "+std::to_string(tries)+"/"+std::to_string(s.max_presses)+")";}
 };

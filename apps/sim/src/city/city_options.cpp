@@ -76,6 +76,11 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     if(opt.count("--goal")) {const auto v=numbers(opt["--goal"]);cfg.goal_x=v.at(0);cfg.goal_y=v.at(1);}
     cfg.goal_back_m=std::stod(get("--goal-back","60"));
     cfg.closed_tolls=opt.count("--closed-tolls");
+    if(opt.count("--manual-toll-delay-s")) {
+        cfg.manual_toll_delay_s=std::stod(opt.at("--manual-toll-delay-s"));
+        if(!cfg.closed_tolls || !std::isfinite(cfg.manual_toll_delay_s) || cfg.manual_toll_delay_s<0)
+            throw std::invalid_argument("--manual-toll-delay-s requires --closed-tolls and a nonnegative delay");
+    }
     cfg.traffic=!opt.count("--no-traffic");cfg.samples=!opt.count("--no-samples");cfg.route_goal=!opt.count("--no-goal");
     cfg.traffic_params.density_per_km=std::stod(get("--density","10"));
     cfg.traffic_params.spawn_per_hour_route=std::stod(get("--spawn-route","420"));

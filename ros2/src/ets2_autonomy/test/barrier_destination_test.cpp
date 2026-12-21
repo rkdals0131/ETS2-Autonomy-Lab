@@ -318,7 +318,21 @@ struct Booth {
 };
 } // namespace
 
-/// @brief 정차 1초 후 결제 요청을 시작해 5초 간격으로 세 번까지 시도
+/// @brief 트럭 부스의 개방이 7초 지연돼도 중복 결제하지 않고, 계속 닫힌 경우에만 재시도 [REQ-ETS-TOLL]
+TEST(TollActivate,WaitsForMappedTimedBoothToOpen) {
+    auto w=booth_world();
+    w.barriers[0].booths={{10,"BarrierManualTimed",true}};
+    Booth b;
+    EXPECT_EQ(b.run(w,0,50),(std::vector<int>{10}));
+    w.barriers[0].booths.clear();
+    EXPECT_TRUE(b.run(w,50,81).empty());
+    w.barriers[0].state=bs::opening;
+    EXPECT_TRUE(b.run(w,81,95).empty());
+    w.barriers[0].state=bs::closed;
+    EXPECT_TRUE(b.tick(w,95));
+}
+
+/// @brief 부스 목록이 없는 기존 경로에서 정차 1초 후 결제 요청을 시작해 5초 간격으로 세 번까지 시도
 TEST(TollActivate,PressesAfterOneSecondStoppedThenEveryFiveSecondsThreeTimes) {
     auto w=booth_world();Booth b;
     EXPECT_EQ(b.run(w,0,160),(std::vector<int>{10,60,110}));           // 1 s, 6 s, 11 s

@@ -1127,12 +1127,12 @@ void CitySim::update_tolls(bool pressed,bool emergency) {
                 else {++m.openings;m.open_s=t_;}
             }
         } else if(first && (!here || car>front)) {
-            gate.owner=first;gate.open_at=t_+(manual?4.:1.);
+            gate.owner=first;gate.open_at=t_+(manual?cfg_.manual_toll_delay_s:1.);
         } else if(here && front<=0 && b.usable && v_<.3 && decision.barrier && decision.stop &&
                   decision.usable && decision.state==Signals::BarrierClosed &&
                   decision.prefab_uid==b.prefab && decision.number==b.number &&
                   decision.distance_m<=planner_->c.toll_settings.within_m && (!manual || pressed)) {
-            gate.open_at=t_+(manual?4.:1.);
+            gate.open_at=t_+(manual?cfg_.manual_toll_delay_s:1.);
             m.request_s=t_;
         }
         if(here && front>=-ego_front && front<0 && !b.usable) m.wrong_booth=true;
@@ -2221,6 +2221,7 @@ void CitySim::finish() {
     if(cfg_.closed_tolls) {
         const auto& b=metrics_.toll;
         m["toll"]={{"booth",b.number},{"manual",b.manual},{"wrong_booth",b.wrong_booth},
+                   {"manual_delay_s",cfg_.manual_toll_delay_s},
                    {"press_mismatch",b.number>=0 && activate_presses()!=uint32_t(b.manual)},
                    {"unpaid_pass",b.unpaid_pass},{"booth_contact",b.booth_contact},{"toll_deadlock",b.toll_deadlock},
                    {"activate_presses",activate_presses()},{"post_toll_emergency",b.post_emergency},{"post_unconstrained",b.post_unconstrained},

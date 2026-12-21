@@ -93,8 +93,10 @@ def scenario(strip, name, rank, case, start, speed, injection=None):
                 policy="v3", model="apps/learn/runs/v3-stage5/v3/r0_s5/best.pt", mppi_args="--v3-hybrid")
 
 
-def cases(folder):
+def cases(folder, *, delayed_merge=False):
     for name, (uid, numbers) in PLAZAS.items():
+        if delayed_merge and name != "germany":
+            continue
         strip = read(folder/name/(name+".strip.json"))
         graph = read(strip["graph"])
         lanes = {lane["id"]: lane for lane in graph["lanes"]}
@@ -112,8 +114,18 @@ def cases(folder):
             queue = (f"lane={lane['id']};back={back};near={b['x']},{b['y']},45;"
                      "initial=0;speed=32;name=queue")
             merge = f"lane={adjacent['id']};s=6;at=toll_pass;delay=0.5;initial=8;speed=27;name=merge"
+            if delayed_merge:
+                # Dec 21 measured 6.898 s before opening. The second car
+                # follows the first through the same downstream merge.
+                row = scenario(strip, name, rank, "delayed-merge", start, 55, merge)
+                row["args"].extend(["--manual-toll-delay-s", "7", "--inject",
+                                    f"lane={adjacent['id']};s=6;at=toll_pass;delay=3.5;initial=8;speed=27;name=second"])
+                yield row
+                continue
             for case, injection in (("empty", None), ("queue", queue), ("merge", merge)):
                 yield scenario(strip, name, rank, case, start, 55, injection)
+    if delayed_merge:
+        return
     for name, (src, lane, station, speed, other, at, pace) in ROAD.items():
         root = folder/src if name == "corner" else strips.ROOT/"apps/sim/out"/("maps-"+src[:3])
         strip = read(root/(src+".strip.json"))
@@ -132,6 +144,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--maps", type=Path, required=True)
     parser.add_argument("--prepare", action="store_true", help="extract strips into a new directory")
+    parser.add_argument("--delayed-merge", action="store_true", help="only German 7 s payment and two merging cars")
     parser.add_argument("--game", default=strips.DEFAULT_GAME)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -141,6 +154,6 @@ if __name__ == "__main__":
         parser.error("Choose a new plan path")
     if args.prepare:
         prepare(args.maps.resolve(), args.game)
-    plan = list(cases(args.maps))
+    plan = list(cases(args.maps, delayed_merge=args.delayed_merge))
     with args.out.open("x", encoding="utf8") as output:
         json.dump({"runs": plan}, output, indent=1)
