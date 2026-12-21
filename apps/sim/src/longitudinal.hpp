@@ -63,7 +63,7 @@ struct Powertrain {
     }
 
     SdkAcceleration acceleration;
-    double mass=20300,rpm=550,torque=0,shift_s=0,braking=0,retarding=0,slip_s=0;
+    double mass=20300,rpm=550,torque=0,shift_s=0,braking=0,retarding=0,slip_s=0,release_s=0;
     bool trailer=true,lowered=false,launch=false,reverse=false;
     int gear=0,next_gear=0,launch_gear=4;
     Pedals applied;
@@ -100,14 +100,29 @@ struct Powertrain {
         const double rev=shaft_rpm(v,gear);
         // 첫 기록에서 단독 5단은 브레이크 0.11에도 공회전이 유지되고 약 0.15에서
         // 중립으로 빠진다. 트레일러를 단 3단은 약 0.11에서 클러치가 열린다.
-        if((v==0 && u.throttle==0) || (rev<650 && u.brake>=(trailer?.11:.14))) {
-            if(gear>0) select_launch_gear(gear);
-            gear=next_gear=0;shift_s=0;launch=false;
+        if((v==0 && u.throttle==0) || (rev<650 && u.brake>=(trailer?.11:.14)) ||
+           (release_s>0 && u.throttle==0)) {
+            // On the Dec 17/21 starts the clutch released before the SDK
+            // reported neutral (126-150 ms after the brake command).
+            if(gear>0) {
+                select_launch_gear(gear);
+                release_s+=dt;
+            }
+            if(gear<=0 || release_s>=.12) {gear=0;release_s=0;}
+            next_gear=0;shift_s=0;launch=false;
             return;
+        }
+        if(release_s>0) {
+            // A short brake tap interrupted take-up before reaching neutral.
+            release_s=0;shift_s=.18;launch=true;
         }
         if(shift_s>0) return;
         if(!gear) {
-            if(u.throttle>0) {gear=reverse?-1:launch_gear;shift_s=.18;launch=true;}
+            if(u.throttle>0) {
+                if(reverse) gear=-1;
+                else next_gear=launch_gear;
+                shift_s=.18;launch=true;
+            }
             return;
         }
         if(reverse || launch) return;
@@ -169,7 +184,7 @@ struct Powertrain {
         const double previous_throttle=applied.throttle;
         applied=u;
         // 변속이 끝나기 전 회전수를 맞추는 동안 엔진 토크는 이미 회복하기 시작한다.
-        const bool cut=shift_s>(next_gear?.15:0.);
+        const bool cut=shift_s>(next_gear && !launch?.15:0.);
         applied.throttle=cut?0:std::lerp(previous_throttle,u.throttle,1-std::exp(-dt/.035));
         constexpr double axis[]{300,440,1000,1300,1600,1900,2300,2500};
         constexpr double full[]{.1,.4,1,1,.82,.72,.4,.1};
@@ -192,7 +207,7 @@ struct Powertrain {
             std::min({demand,response,torque+dt*(torque>1800?2000:rise)});
         const double ratio=Powertrain::ratio(next_gear && !cut?next_gear:gear)*final_drive;
         const double resistance=(trailer?.0077:.0072)*mass*gravity+3*v*v;
-        const bool coupled=gear && !cut;
+        const bool coupled=gear && !cut && release_s==0;
         const bool locked=coupled && !launch;
         slip_s=coupled && launch?slip_s+dt:0.;
         double drive=0;

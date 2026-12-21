@@ -1843,9 +1843,15 @@ void CityPowertrain() {
         sim::Powertrain p;
         double v=0,a=0;
         p.reset(v,selected,selected==5?11967.:25756.,selected!=5,false,0,.02);
-        for(int i=0;i<25;++i) p.advance(v,a,{0,.2},0,.02);
+        // 제동 때 토크는 바로 끊겨도 기어가 중립이 되기까지 0.1초 이상 걸린다.
+        // 재출발 때에도 선택한 단이 실제로 맞물리기 전에는 중립이다.
+        p.advance(v,a,{0,.2},0,.02);
+        CHECK(p.gear==selected && v==0);
+        for(int i=1;i<25;++i) p.advance(v,a,{0,.2},0,.02);
         CHECK(p.gear==0 && v==0);
-        for(int i=0;i<30;++i) p.advance(v,a,{1},0,.02);
+        for(int i=0;i<5;++i) p.advance(v,a,{1},0,.02);
+        CHECK(p.gear==0 && v==0);
+        for(int i=5;i<30;++i) p.advance(v,a,{1},0,.02);
         CHECK(p.gear==selected && v>0);
     }
     const auto steady=[](double kmh,int gear,bool trailer,sim::Pedals u,double pitch=0.,double kg=0.) {
