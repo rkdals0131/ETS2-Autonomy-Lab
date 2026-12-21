@@ -123,7 +123,13 @@ using junction_path::Xy;
 
 // A junction event (contract C3): the followed path's span through a prefab, provider arc length,
 // and the prefab's uid (hex, for the log).
-struct Span {double s=0,s_end=0;std::string prefab;};
+struct Span {double s=0,s_end=0;std::string prefab;bool toll=false;};
+
+inline bool in_toll_plaza(const std::vector<Span>& spans,double front,double rear) {
+    return std::any_of(spans.begin(),spans.end(),[&](const Span& span) {
+        return span.toll && front>=span.s && rear<=span.s_end;
+    });
+}
 
 // A lane file event as a span (type junction with finite s <= s_end), else none.
 inline std::optional<Span> span_event(const nlohmann::json& e) {

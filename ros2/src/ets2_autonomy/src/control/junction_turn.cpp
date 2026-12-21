@@ -5,6 +5,14 @@ namespace junction_turn {
 std::vector<Span> span_events(const nlohmann::json& events) {
     std::vector<Span> out;
     if(events.is_array()) for(const auto& e:events) if(auto span=span_event(e)) out.push_back(*span);
+    if(events.is_array()) for(const auto& e:events) {
+        if(!e.is_object() || !e.contains("type") || e["type"]!="toll_gate" ||
+           !e.contains("semaphore_type") || (e["semaphore_type"]!="BarrierManualTimed" && e["semaphore_type"]!="BarrierAutomatic") ||
+           !e.contains("prefab") || !e.contains("s") || !e["s"].is_number()) continue;
+        const double at=e["s"].get<double>();
+        for(auto& span:out) if(!span.prefab.empty() && e["prefab"]==span.prefab && at>=span.s && at<=span.s_end)
+            span.toll=true;
+    }
     std::stable_sort(out.begin(),out.end(),[](const Span& a,const Span& b) {return a.s<b.s;});
     return out;
 }

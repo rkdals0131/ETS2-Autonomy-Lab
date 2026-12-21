@@ -65,6 +65,7 @@ struct DriveEpoch {
     autopilot::ArrivalAt arrival_at;
     MakeRoom make_room;
     std::optional<Maneuver> room,zone_drive;
+    bool toll_plaza=false;
     double zone_hold_s=NAN;
     uint32_t zone_up=0,zone_up_base=0,room_reverse=0,room_up=0,room_reverse_base=0,room_up_base=0;
     bool pilot_started=false,no_move_said=false;
@@ -320,11 +321,11 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
         zi.planner_hold_m=planner_hold_m;
         zi.actors=frame.actors;
         zi.driving=(zone_drive && zone_drive->controlling()) || (room && room->controlling());
-        zi.barrier_stop=stop_points.active() && stop_points.stop().reason==::stop_reason::barrier;
+        zi.barrier_stop=toll_plaza || (stop_points.active() && stop_points.stop().reason==::stop_reason::barrier);
         auto zo=frame.zone(rig,zi);
         for(const auto& l:zo.log) log<<l<<'\n';
         zone_hold_s=zo.hold_s;
-        if(zo.drive) {
+        if(zo.drive && !zi.barrier_stop) {
             control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
             zone_drive.emplace(rig,ms);
             if(const auto problem=zone_drive->set(*zo.drive);!problem.empty()) {log<<"Zone detour: trajectory refused: "<<problem<<'\n';zone_drive.reset();}
@@ -466,11 +467,16 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const auto junction_start=cost_time();
     auto& junction=result.junction;
     const bool cap_on=frame.cap_on,paths_on=frame.paths_on,conflicts_on=frame.conflicts_on;
-    if(lane && (cap_on || paths_on || conflicts_on)) {
+    toll_plaza=false;
+    if(lane && (cap_on || paths_on || conflicts_on || mppi_drive || frame.zone)) {
         if(frame.map && (session_t>=next_junction_read || lane->path_id!=junction_events_path)) {
             next_junction_read=session_t+.25;junction_events_path=lane->path_id;
             junction_events=frame.map->spans(lane_side,lane->path_id);
         }
+        const double at=junction_turns.provider_s(*lane,lane->progress);
+        toll_plaza=junction_turn::in_toll_plaza(junction_events,at+front_offset,at);
+    }
+    if(lane && (cap_on || paths_on || conflicts_on)) {
         junction_turn::Inputs in;
         in.t=frame.signal_t;in.front_m=frame.axles.front_x+settings->front_overhang_m-axles.rear_x;
         in.speed=frame.speed;in.deceleration=style.curve_deceleration_mps2;
@@ -867,6 +873,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     else {
         mppi::Frame f;
         // LCC search alone is normal, including the policy's all-zero stop.
+        f.toll_plaza=toll_plaza;
         f.no_lane=lost_policy_road;
         f.drive=true;f.make_room=room && room->controlling();
         f.zone_detour=zone_drive && zone_drive->controlling();

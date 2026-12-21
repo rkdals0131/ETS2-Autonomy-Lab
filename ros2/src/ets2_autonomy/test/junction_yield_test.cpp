@@ -69,6 +69,25 @@ YieldDecision decide(const planning::World& w,const YieldDecision& previous={}) 
 }
 } // namespace
 
+/// @brief 결제 후 먼 합류에 양보할 때 정지선이 범퍼와 함께 이동하지 않는다.
+TEST(JunctionYield,TollDepartureWaitsBeforeTheConflict) {
+    auto w=world(130);
+    w.speed=w.set_speed=4;
+    w.junctions={junction(100,230,98)};
+    w.conflicts={crossing(180,13,13)};
+    w.objects={crosser(7,180,65,7)};
+    planning::Barrier booth;
+    booth.s=120;booth.prefab_uid=junction_uid;booth.semaphore_type="BarrierManualTimed";
+    w.barriers.push_back(booth);
+    const auto first=decide(w);
+    ASSERT_TRUE(first.stop);
+    EXPECT_DOUBLE_EQ(first.s,177);
+    w.path_s=w.x=131;
+    const auto next=decide(w,first);
+    ASSERT_TRUE(next.stop);
+    EXPECT_DOUBLE_EQ(next.s,first.s);
+}
+
 /// @brief 지도에서 교차로 진입 구간과 충돌 지점 추출
 TEST(JunctionEvents,ParseTheProvidersEvents) {
     const auto events=nlohmann::json::parse(R"([

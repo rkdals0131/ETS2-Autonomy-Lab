@@ -484,6 +484,17 @@ TEST(JunctionTurn,TheLaneEndReasonSurvivesRevisions) {
     EXPECT_EQ(w.lane.end_reason,"site_entry");EXPECT_EQ(w.lane.revision,2);
 }
 
+/// @brief 부스가 있는 교차로 안에서만 차로 추종과 차단기 정지 규칙을 유지한다.
+TEST(JunctionTurn,TollSpanMatchesTheBoothPrefabAndPosition) {
+    const auto spans=jt::span_events(nlohmann::json::parse(R"([
+        {"type":"toll_gate","s":150,"prefab":"abc","semaphore_type":"BarrierManualTimed"},
+        {"type":"junction","s":100,"s_end":210,"prefab":"abc"},
+        {"type":"junction","s":300,"s_end":410,"prefab":"abc"}])"));
+    EXPECT_TRUE(jt::in_toll_plaza(spans,101,95));
+    EXPECT_TRUE(jt::in_toll_plaza(spans,215,209));
+    EXPECT_FALSE(jt::in_toll_plaza(spans,320,314));
+}
+
 /// @brief 차로와 장면 파일에서 회전 구간 이벤트 복원
 TEST(JunctionTurn,FileSourcesAndEvents) {
     const auto events=nlohmann::json::parse(R"([

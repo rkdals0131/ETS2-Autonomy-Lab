@@ -467,6 +467,13 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         for(const auto& c:w.conflicts)
             if(c.prefab_uid==j->prefab_uid && c.s>=j->s-s.match_m && c.s<=j->s_end+s.match_m && !yield_detail::on_ramp_merge(lane,*j,c,s))
                 zone_first=std::min(zone_first,c.s-c.radius_m/2);
+        // The entry line is behind a truck leaving a toll booth. Yield at
+        // the first remaining conflict, without chasing the bumper each tick.
+        const bool leaving_booth=zone_first>front && std::isfinite(zone_first) &&
+            std::any_of(w.barriers.begin(),w.barriers.end(),[&](const auto& b) {
+                return b.prefab_uid==j->prefab_uid && b.s>=j->s && b.s<=j->s_end && b.s<front &&
+                       (b.semaphore_type=="BarrierManualTimed" || b.semaphore_type=="BarrierAutomatic");
+            });
         const double braking=yield_detail::stopping_m(s,v);
         const bool stops_before_zone=front+braking<=std::max(stop,zone_first);
         if(front>commit_at && !stops_before_zone) continue;   // committed
@@ -627,6 +634,10 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         // stop_margin_m. A held one keeps its line; past the stop position, where the truck stops now if farther.
         const auto place_line=[&](YieldDecision& y,bool kept) {
             if(!stops_before_zone) return;
+            if(leaving_booth && front+braking+s.stop_margin_m<=zone_first) {
+                y.s=zone_first;y.distance_m=zone_first-front;
+                return;
+            }
             double line=stop;
             if(kept) {
                 if(std::isfinite(previous.s)) line=std::max(line,previous.s);
