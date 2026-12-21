@@ -166,7 +166,12 @@ TEST(MppiScene,PolicyReachRouteLine) {
     f.c.w.lane=north(0,400);
     const auto s=S::policy_settings();
     EXPECT_GE(s.route_ahead_m,260);EXPECT_GE(s.lane_radius_m,220);EXPECT_GE(s.object_radius_m,200);EXPECT_GE(s.curve_ahead_m,350);
-    const auto scene=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},s);
+    // A mapped road continuing to the last observed station must not acquire
+    // a false stopping boundary 40 m before the route horizon.
+    S::Lane road;road.id="main";road.width_m=4.5;road.pts={{100,50},{100,270},{100,310}};
+    const auto scene=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{road},{},{},s);
+    ASSERT_FALSE(scene.at("lanes").empty());
+    EXPECT_NEAR(scene.at("lanes")[0].at("pts").back()[0].get<double>(),260,1e-9);
     ASSERT_FALSE(scene.at("route").empty());
     EXPECT_NEAR(scene.at("route").front()[0].get<double>(),-20,1e-9);EXPECT_NEAR(scene.at("route").back()[0].get<double>(),260,1e-9);
     // The lane ends 150 m ahead: the line stops there (86 points).

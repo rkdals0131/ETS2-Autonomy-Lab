@@ -87,7 +87,7 @@ struct Settings {
 // are the training samples' reach.
 inline Settings policy_settings() {
     Settings s;
-    s.route_ahead_m=260;s.lane_radius_m=220;s.object_radius_m=200;s.junction_m=260;s.past_s=2;
+    s.route_ahead_m=260;s.lane_radius_m=s.route_ahead_m;s.object_radius_m=200;s.junction_m=260;s.past_s=2;
     s.curve_observation_mps2=1.5;  // Include bends relevant to v3 even with a faster game style.
     return s;
 }
