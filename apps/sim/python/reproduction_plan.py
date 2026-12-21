@@ -74,11 +74,11 @@ def prepare(folder, game):
                     "--junctions", str(junctions), "--maps", str(root), "--name", name])
 
 
-def scenario(strip, name, rank, case, start, speed, injection=None, *, applied=None):
-    seconds = 120 if name in PLAZAS else 90 if name == "corner" else 45
+def scenario(strip, name, rank, case, start, speed, injection=None, *, measured=False, seconds=None):
+    if seconds is None:
+        seconds = 120 if name in PLAZAS else 90 if name == "corner" else 45
     seed = 61221
-    pose = ["--start", ",".join(map(str, start))] if applied is None else [
-        "--start-base", ",".join(map(str, (*start, applied)))]
+    pose = ["--start-base" if measured else "--start", ",".join(map(str, start))]
     args = [*pose, "--map-name", name, "--start-speed", str(speed),
             "--set-speed", "90", "--seconds", str(seconds), "--seed", str(seed), "--no-traffic",
             "--no-samples", "--max-standing-s", "40", "--overtake", "auto", "--ets2-parity",
@@ -96,39 +96,54 @@ def scenario(strip, name, rank, case, start, speed, injection=None, *, applied=N
                 policy="v3", model="apps/learn/runs/v3-stage5/v3/r0_s5/best.pt", mppi_args="--v3-hybrid")
 
 
-def recorded_starts():
-    """Read the solo truck at approach, split, departure and rematch. Never feed later poses to the policy."""
+def recorded_starts(frame_ids, begin, end, *, towing=False):
+    """Join SDK state to poses at the same stamp. Never feed later poses to the policy."""
     from mcap.reader import make_reader
     from mcap_ros2.decoder import DecoderFactory
     from sil_replay import stamp, yaw
 
-    # The last aligned pose before the split separates control on approach
-    # from acquiring a lane after the truck has already crossed the divider.
-    frames = {142964: {}, 143265: {}, 143350: {}, 143405: {}, 143467: {}}
+    frames = {frame: {} for frame in frame_ids}
     poses = {}
     topics = ["vehicle/state", "drive/state", "vehicle/actuation", "vehicle/powertrain", "ground_truth/ego/pose"]
+    if towing:
+        topics.append("ground_truth/trailer/pose")
     with BAG.open("rb") as stream:
         reader = make_reader(stream, decoder_factories=[DecoderFactory()])
         t0 = reader.get_summary().statistics.message_start_time
         for _, ch, _, msg in reader.iter_decoded_messages(
-                topics=["/ets2/"+k for k in topics], starting_at=t0+1120*10**9, ending_before=t0+1134*10**9):
+                topics=["/ets2/"+k for k in topics], starting_at=t0+begin*10**9, ending_before=t0+end*10**9):
             key = ch.topic.removeprefix("/ets2/")
-            if key == "ground_truth/ego/pose":
-                poses[stamp(msg)] = msg.pose
+            if key.endswith("/pose"):
+                poses[key, stamp(msg)] = msg.pose
             elif msg.sdk_frame in frames:
                 frames[msg.sdk_frame][key] = msg
     for frame, data in frames.items():
         state = data["vehicle/state"]
         drive = data["drive/state"]
-        pose = poses[stamp(state)]
+        pose = poses["ground_truth/ego/pose", stamp(state)]
         if state.paused or not drive.active:
             raise ValueError(f"Missing active driving state for SDK frame {frame}")
-        start = [pose.position.x, pose.position.y, math.degrees(yaw(pose.orientation))]
+        angle = yaw(pose.orientation)
+        start = [pose.position.x, pose.position.y, math.degrees(angle), drive.steering_applied]
+        if towing:
+            trailer = poses["ground_truth/trailer/pose", stamp(state)]
+            start.append(math.degrees(math.remainder(angle-yaw(trailer.orientation), math.tau)))
         limit = data["vehicle/powertrain"].speed_limit_mps*3.6
-        yield frame, start, state.speed_mps*3.6, drive.steering_applied, data["vehicle/actuation"].engine_gear, limit
+        options = ["--start-gear", str(data["vehicle/actuation"].engine_gear), "--start-limit-kmh", str(limit),
+                   "--speed-offset-percent", "9"]
+        yield frame, start, state.speed_mps*3.6, options
 
 
-def cases(folder, *, delayed_merge=False, recorded_approach=False):
+def cases(folder, *, delayed_merge=False, recorded_approach=False, recorded_corner=False):
+    if recorded_corner:
+        strip = read(folder/"corner"/"corner.strip.json")
+        # 22:15:10.142, 8 s from the measured turn exit, 5,428.5 kg of cargo
+        # plus the tractor and box trailer in acc_mass_prior.hpp.
+        for frame, point, speed, options in recorded_starts([82534], 86, 89, towing=True):
+            row = scenario(strip, "corner", 0, f"sdk-{frame}", point, speed, measured=True, seconds=8)
+            row["args"].extend([*options, "--rig", "single-lowered", "--mass-kg", "25755.5"])
+            yield row
+        return
     for name, (uid, numbers) in PLAZAS.items():
         if (delayed_merge or recorded_approach) and name != "germany":
             continue
@@ -155,10 +170,11 @@ def cases(folder, *, delayed_merge=False, recorded_approach=False):
                 delayed = ["--manual-toll-delay-s", "7", "--inject",
                            f"lane={adjacent['id']};s=6;at=toll_pass;delay=3.5;initial=8;speed=27;name=second"]
                 if recorded_approach:
-                    for frame, point, speed, applied, gear, limit in recorded_starts():
-                        row = scenario(strip, name, rank, f"sdk-{frame}", point, speed, merge, applied=applied)
-                        row["args"].extend([*delayed, "--rig", "solo-lowered", "--start-gear", str(gear),
-                                            "--start-limit-kmh", str(limit), "--speed-offset-percent", "9"])
+                    # Aligned and displaced starts on either side of the split.
+                    frames = [142964, 143265, 143350, 143405, 143467]
+                    for frame, point, speed, options in recorded_starts(frames, 1120, 1134):
+                        row = scenario(strip, name, rank, f"sdk-{frame}", point, speed, merge, measured=True)
+                        row["args"].extend([*delayed, "--rig", "solo-lowered", *options])
                         yield row
                     return
                 row = scenario(strip, name, rank, "delayed-merge", start, 55, merge)
@@ -190,6 +206,7 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--delayed-merge", action="store_true", help="only German 7 s payment and two merging cars")
     group.add_argument("--recorded-approach", action="store_true", help="start from measured German booth approach poses")
+    group.add_argument("--recorded-corner", action="store_true", help="8 s from the laden truck's measured turn exit")
     parser.add_argument("--game", default=strips.DEFAULT_GAME)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -199,6 +216,7 @@ if __name__ == "__main__":
         parser.error("Choose a new plan path")
     if args.prepare:
         prepare(args.maps.resolve(), args.game)
-    plan = list(cases(args.maps, delayed_merge=args.delayed_merge, recorded_approach=args.recorded_approach))
+    plan = list(cases(args.maps, delayed_merge=args.delayed_merge, recorded_approach=args.recorded_approach,
+                      recorded_corner=args.recorded_corner))
     with args.out.open("x", encoding="utf8") as output:
         json.dump({"runs": plan}, output, indent=1)

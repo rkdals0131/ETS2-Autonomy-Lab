@@ -88,8 +88,12 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
         const auto v=numbers(opt.at("--start-base"));
         if(opt.count("--start") || opt.count("--start-offset-m") || get("--lateral","drive")!="drive")
             throw std::invalid_argument("--start-base needs lateral drive without --start or --start-offset-m");
-        if(v.size()!=4 || !std::all_of(v.begin(),v.end(),[](double n){return std::isfinite(n);}) || std::abs(v[3])>1)
-            throw std::invalid_argument("--start-base expects x,y,yaw_deg,steering_applied with steering in [-1,1]");
+        if((v.size()!=4 && v.size()!=5) || !std::all_of(v.begin(),v.end(),[](double n){return std::isfinite(n);}) || std::abs(v[3])>1)
+            throw std::invalid_argument("--start-base expects x,y,yaw_deg,steering_applied[,hitch_deg] with steering in [-1,1]");
+        if(v.size()==5) {
+            if(!cfg.trailer || std::abs(v[4])>180) throw std::invalid_argument("hitch_deg needs a trailer and a signed angle in [-180,180]");
+            cfg.start_hitch_deg=v[4];
+        }
         cfg.start_x=v[0];cfg.start_y=v[1];cfg.start_heading_deg=v[2];cfg.start_applied=v[3];
     }
     if(opt.count("--goal")) {const auto v=numbers(opt["--goal"]);cfg.goal_x=v.at(0);cfg.goal_y=v.at(1);}

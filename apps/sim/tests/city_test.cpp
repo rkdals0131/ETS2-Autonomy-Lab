@@ -2155,6 +2155,19 @@ void CityRecordedStart() {
         }
     } while(sim.step() && sim.time()<1);
     CHECK(initial && changed);
+
+    // 회전 출구에서 꺾인 트레일러를 직선으로 펴서 시작하면 첫 관측의
+    // 후방 점유와 조향 응답이 달라진다. 부호는 트럭 방향에서 트레일러 방향을 뺀 값이다.
+    const char* turn[]={"--graph",files.graph_file.c_str(),"--lane-file",files.static_lane_file.c_str(),
+                        "--no-traffic","--rig","single-lowered","--start-base","-200,0,0,-0.106,-21.5"};
+    city::CitySim articulated(city::parse_options(int(std::size(turn)),turn,true));
+    articulated.reset();
+    const double hitch=-21.5*std::numbers::pi/180;
+    CHECK_NEAR(articulated.ego().hitch,hitch,1e-6);
+    if(articulated.requested()) articulated.submit({{"branch","v3-raw"},{"choice",0},{"lever",0},
+        {"traj",{{0,0,0,0,8},{8,64,0,0,8}}},{"controls",{{"dt",.1},{"steer",{0.,0.}},{"accel",{0.}}}}});
+    CHECK(articulated.step());
+    CHECK_NEAR(articulated.ego().hitch,hitch,.02);
 }
 
 // 단독 트랙터가 사용 차로를 유지하면서 실제 진행 방향의 정차 차량 앞에 정지한다.

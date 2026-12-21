@@ -34,6 +34,7 @@ struct CityConfig {
     double start_offset_m=0;  // positive left of the snapped lane centre
     // --start-base uses measured base_link x/y, yaw and applied steering.
     std::optional<double> start_applied;
+    double start_hitch_deg=0; // tractor yaw minus trailer yaw
     std::optional<double> speed_offset_percent,start_limit_kmh;
     // Destination: NaN: goal_back_m before the end of the route file's polyline,
     // or the strip's route lanes when no polyline is supplied. route_goal off:

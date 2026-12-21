@@ -2,7 +2,7 @@
 //   sim_city --graph <C1 lane graph> [--junctions <provider --dump-junction JSON>] [--signals <plans>]
 //            --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
-//            [--start-base x,y,yaw_deg,steering_applied] [--start-limit-kmh km/h] [--speed-offset-percent 10]
+//            [--start-base x,y,yaw_deg,steering_applied[,hitch_deg]] [--start-limit-kmh km/h] [--speed-offset-percent 10]
 //            [--start-speed 30] [--start-offset-m 0] [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
 //            [--closed-tolls [--manual-toll-delay-s 4]]
 //            [--no-samples] [--no-goal] [--ai-speed 50|map] [--ai-style normal|yielding|assertive|mixed]

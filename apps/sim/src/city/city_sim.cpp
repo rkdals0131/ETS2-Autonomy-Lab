@@ -370,7 +370,7 @@ void CitySim::reset() {
         std::tie(P.drive.lane,P.drive.lane_side)=P.map->find(x_,y_,yaw_,P.drive.lane_problem);
         if(P.drive.lane) ++metrics_.lateral.lane_finds;
         else if(!cfg_.direct_control) throw std::runtime_error("No lane file at the start ("+P.drive.lane_problem+")");
-        plant_.x=x_;plant_.y=y_;plant_.yaw=yaw_;plant_.hitch=0;
+        plant_.x=x_;plant_.y=y_;plant_.yaw=yaw_;plant_.hitch=hitch_;
         if(P.drive.lane) {
             const auto p=P.drive.lane->track(x_,y_,yaw_);
             plant_.applied=std::clamp(std::atan(control_wheelbase*P.drive.lane->curvature(p.s,6))/plant_.wheel_per_unit,-1.0,1.0);
@@ -511,7 +511,7 @@ void CitySim::start_pose() {
         x_=p.x-cfg_.start_offset_m*std::sin(yaw_);
         y_=p.y+cfg_.start_offset_m*std::cos(yaw_);
     }
-    v_=cfg_.start_speed_kmh/3.6;a_=0;hitch_=0;
+    v_=cfg_.start_speed_kmh/3.6;a_=0;hitch_=cfg_.start_hitch_deg*std::numbers::pi/180;
 }
 
 void CitySim::provider_update() {
@@ -2423,6 +2423,7 @@ void CitySim::finish() {
     if(cfg_.start_applied)
         m["execution"]["start_base"]={{"x",cfg_.start_x},{"y",cfg_.start_y},{"yaw_deg",cfg_.start_heading_deg},
             {"steering_applied",*cfg_.start_applied},{"speed_kmh",cfg_.start_speed_kmh}};
+    if(cfg_.start_applied && cfg_.trailer) m["execution"]["start_base"]["hitch_deg"]=cfg_.start_hitch_deg;
     if(cfg_.speed_offset_percent) m["execution"]["speed_offset_percent"]=*cfg_.speed_offset_percent;
     if(cfg_.start_limit_kmh) m["execution"]["start_limit_kmh"]=*cfg_.start_limit_kmh;
     if(const auto& route=planner_->obs.nav_route) {
