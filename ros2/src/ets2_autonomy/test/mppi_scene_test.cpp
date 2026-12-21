@@ -38,6 +38,29 @@ struct Fixture {
 };
 } // namespace
 
+/// @brief 녹색 접근 때 황색 구간 안의 통과와 정지 가능 속도가 겹치게 한다. 남은 시간은 사용하지 않는다. [REQ-ETS-STOP]
+TEST(MppiScene,PrepareForAnAmberChangeWithoutTheCountdown) {
+    Fixture f;
+    auto& light=f.c.w.lights.front();
+    light.s=55.2+54.3;light.state=planning::signal_state::green;light.amber_s=3.;
+    f.c.w.semaphores_age_s=0;f.c.signals=true;f.ego.v=61.45/3.6;
+    const auto initial=f.build({},{});
+    const auto& ego=initial.at("ego");
+    ASSERT_TRUE(ego.contains("green_approach"));
+    const auto& guard=ego.at("green_approach");
+    const double v=guard.at("speed_mps"),d=guard.at("clear_m");
+    EXPECT_LT(v,f.ego.v);
+    EXPECT_GT(v,0.);
+    EXPECT_LE(stop_line_decel_after_reaction(v,d,2.,.6),3.2+1e-6);
+    EXPECT_LE(d+2.,v*light.amber_s);
+    light.time_remaining_s=.01;
+    EXPECT_EQ(f.build({},{}).at("ego").at("green_approach"),guard);
+    light.s=55.2+5.;
+    EXPECT_FALSE(f.build({},{}).at("ego").contains("green_approach"));
+    light.s=55.2+54.3;light.amber_s=NAN;
+    EXPECT_FALSE(f.build({},{}).at("ego").contains("green_approach"));
+}
+
 /// @brief 마지막 트레일러까지 장면과 경로에 포함
 TEST(MppiScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
     Fixture f;

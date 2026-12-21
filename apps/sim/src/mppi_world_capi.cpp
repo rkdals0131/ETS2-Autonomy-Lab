@@ -166,12 +166,13 @@ MPPI_API int v3_remember(v3::History* history,const char* json,char* error,size_
 
 MPPI_API int v3_observe(const v3::History* history,const char* json,float* dst,size_t width,int64_t* ids,char* error,size_t size) {
     try {
-        if(width!=sizeof(v3::Observation)/sizeof(float)) throw std::invalid_argument("V3 관측 버퍼 크기가 다릅니다.");
+        if(width!=v3::observation_width && width!=v3::driving_width) throw std::invalid_argument("V3 관측 버퍼 크기가 다릅니다.");
         auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst));
+        auto* cruise=width==v3::driving_width?dst+v3::observation_width:nullptr;
         v3::Details details{};
         const auto input=nlohmann::json::parse(json);
-        if(history) history->pack(input.at("scene"),*out,details,input.at("road_input"));
-        else v3::History::observe(input,*out,details);
+        if(history) history->pack(input.at("scene"),*out,details,input.at("road_input"),cruise);
+        else v3::History::observe(input,*out,details,cruise);
         std::copy_n(details.ids,details.count,ids);
         return int(details.count);
     } catch(const std::exception& e) {

@@ -20,6 +20,35 @@ CHECKPOINT = Path(__file__).parent/"runs/v3-stage5/v3/r0_s5/best.pt"
 
 
 class DriverInput(unittest.TestCase):
+    def test_cruise_preview_keeps_strict_caps(self):
+        """첫 매듭의 주행 설정은 평가 상한을 바꾸지 않고 구역과 정지선 앞에서 낮아진다.
+        [통합 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from traj.v3_obs import WIDTH
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=10., speed_limit=20., set_speed=25.,
+                            limit_rule=dict(tolerance=.1, margin_mps=.2),
+                            style=dict(curve_lateral_mps2=3., curve_deceleration_mps2=1.))
+        row = np.empty(WIDTH+2, np.float32)
+        def preview(**updates):
+            old = observe(dict(scene, **updates))[0]
+            current = observe(dict(scene, **updates), buffer=row)[0]
+            np.testing.assert_array_equal(current["corridor"], old["corridor"])
+            if not updates:
+                self.assertEqual(current["corridor"][30, 15], 20.)
+            return row[-2:]
+
+        np.testing.assert_allclose(preview(), 21.8)
+        np.testing.assert_allclose(preview(speed_limits=[[-1., 5., 1]]), 5.)
+        np.testing.assert_allclose(preview(junctions=[dict(d_m=-1., end_m=30., cap_mps=4.)]), 4.)
+        np.testing.assert_allclose(preview(curves=[[10., .03]])[1], 10.)
+        np.testing.assert_allclose(preview(stop=dict(reason=1, distance_m=10.))[1], 0.)
+        approach = dict(distance_m=45., clear_m=35., speed_mps=12.7)
+        current, ahead = preview(ego=dict(scene["ego"], green_approach=approach))
+        self.assertGreater(current, ahead)
+        self.assertLess(current, 21.8)
+        self.assertAlmostEqual(ahead, 12.7, places=5)
+
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA 필요")
     def test_coupled_cuda_trajectory(self):
         """곡선과 정지 장면에서 CUDA 추론이 학습용 추종기의 조향과 두 관절각을 유지한다."""

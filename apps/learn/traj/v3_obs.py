@@ -15,6 +15,9 @@ P0_SHAPES = dict(ego_hist=(5, 10), prev_plan=(16, 5), prev_valid=(16,), rig_bodi
 # Preserve the metre grid, including the rear overhang and the entire 260 m horizon.
 SHAPES = dict(P0_SHAPES, corridor=(291, 16), corridor_meta=(7,))
 WIDTH = sum(math.prod(shape) for shape in SHAPES.values())
+# Optional driver-only speeds at the current station and one second ahead.
+# The checkpoint, P0 data and archived observation layouts stay unchanged.
+DRIVING_WIDTH = WIDTH + 2
 
 
 def views(buffer):

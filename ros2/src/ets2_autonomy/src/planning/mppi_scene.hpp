@@ -205,10 +205,27 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     const auto stop=c.stop_in_force();
     scene["stop"]={{"reason",stop.reason},{"distance_m",std::isfinite(stop.distance_m)?round_to(stop.distance_m,.1):-1.0}};
     auto lights=nlohmann::json::array();
+    double nearest_green=INFINITY;
     for(const auto& l:w.lights) {
         const double d=l.s-front_s;
         if(!(d>=-5 && d<=250)) continue;
         lights.push_back({round_to(d,.1),l.known?int(l.state):-1,std::isfinite(l.time_remaining_s)?round_to(l.time_remaining_s,.1):-1.0});
+        // A transition just after this observation leaves one policy interval
+        // less than the full amber. At the crossover speed, both a stop after
+        // reaction and passage before red are possible with the same margin.
+        // Only the phase duration is used, never the remaining green time.
+        const auto& rule=c.signal_settings;
+        if(!c.signals || !l.known || l.state!=signal_state::green || !(w.semaphores_age_s<=rule.stale_s)
+           || !(d>0 && d<nearest_green) || !std::isfinite(l.amber_s)) continue;
+        constexpr double policy_period_s=.1;
+        const double seconds=l.amber_s-policy_period_s;
+        const double a=rule.red_decel_mps2*rig_brake_share(w.brake_factor);
+        const double b=a*(seconds-rule.reaction_s),margin=rule.stop_margin_m;
+        const double disc=b*b-4*a*margin;
+        if(!(b>0 && disc>=0) || d+margin<=ego.v*seconds) continue;
+        const double v=b+std::sqrt(disc);
+        scene["ego"]["green_approach"]={{"distance_m",d},{"speed_mps",v},{"clear_m",v*seconds-margin}};
+        nearest_green=d;
     }
     scene["lights"]=std::move(lights);
     // The followed path's speed limit events to the reach, from the last one the drive axle passed less than

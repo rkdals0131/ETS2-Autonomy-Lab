@@ -47,12 +47,13 @@ CITY_API int city_vec_step(Pool* pool,Request* rows,int* count,const uint8_t* ac
 CITY_API int city_vec_pack(Pool* pool,int count,int width,float* dst,v3::Details* details) {
     return city::call(pool,[&]{
         static_assert(std::is_standard_layout_v<v3::Observation>);
-        if(count!=int(pool->waiting.size()) || size_t(width)*sizeof(float)!=sizeof(v3::Observation))
+        if(count!=int(pool->waiting.size()) || (width!=v3::observation_width && width!=v3::driving_width))
             throw std::invalid_argument("V3 관측 버퍼 크기가 요청과 다릅니다.");
         pool->workers.run(pool->waiting.size(),[&](size_t i) {
             const auto& slot=pool->slots[pool->waiting[i]];
             auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst+i*width));
-            slot.observation->pack(slot.sim->requested()->data,*out,details[i]);
+            slot.observation->pack(slot.sim->requested()->data,*out,details[i],true,
+                                   width==v3::driving_width?dst+i*width+v3::observation_width:nullptr);
         });
     });
 }

@@ -479,6 +479,25 @@ inline std::vector<double> unwrap(const std::vector<double>& p) {
     return up;
 }
 
+// The scorer and the operator can use different lateral accelerations on
+// the same road. Both use this 10 m curvature and deceleration preview.
+inline std::vector<double> curve_speeds(const double* heading,std::size_t n,double v_cap,const Params& p) {
+    const auto h=unwrap(std::vector<double>(heading,heading+n));
+    const long span=long(std::nearbyint(5.0/p.station_m)),nl=long(n);
+    std::vector<double> v(n);
+    for(long k=0;k<nl;++k) {
+        const double kappa=span>0 && k>=span && k<nl-span ?
+            std::abs(h[std::size_t(k+span)]-h[std::size_t(k-span)])/(double(2*span)*p.station_m):0.;
+        v[std::size_t(k)]=std::fmin(v_cap,std::sqrt(p.lat_accel_max/std::max(kappa,1e-6)));
+    }
+    const double rise=2*p.preview_decel*p.station_m;
+    for(long k=nl-2;k>=0;--k) {
+        const double cap=std::sqrt(std::pow(v[std::size_t(k+1)],2.0)+rise);
+        if(cap<v[std::size_t(k)]) v[std::size_t(k)]=cap;
+    }
+    return v;
+}
+
 // q: the path frame's (s, d, cos, sin) at every dense lane point, rows of stride q_stride in the dense order.
 inline Stations build_stations(const Lanes& l,const std::vector<LaneInfo>& info,const double* pf_s,const double* pf_heading,std::size_t n,
                                const float* q,std::size_t q_stride,double set_speed,double speed_limit,const Params& p) {
@@ -605,19 +624,7 @@ inline Stations build_stations(const Lanes& l,const std::vector<LaneInfo>& info,
         st.edge_right[k]=(std::isfinite(st.right[k])?st.right[k]-half:-half)-room[k];
     }
     const double v_cap=speed_limit>0?(set_speed<=speed_limit?set_speed:speed_limit):set_speed;
-    const auto h=unwrap(std::vector<double>(pf_heading,pf_heading+n));
-    const long span=long(std::nearbyint(5.0/p.station_m));
-    std::vector<double> kappa(n,0.0);
-    if(nl>2*span)
-        for(long k=span;k<nl-span;++k) kappa[std::size_t(k)]=std::abs(h[std::size_t(k+span)]-h[std::size_t(k-span)])/(double(2*span)*p.station_m);
-    st.v_ref.resize(n);
-    for(std::size_t k=0;k<n;++k) st.v_ref[k]=std::fmin(v_cap,std::sqrt(p.lat_accel_max/std::max(kappa[k],1e-6)));
-    const double rise=2*p.preview_decel*p.station_m;
-    for(long k=nl-2;k>=0;--k) {
-        const double nx=st.v_ref[std::size_t(k+1)];
-        const double cap=std::sqrt(std::pow(nx,2.0)+rise);
-        if(cap<st.v_ref[std::size_t(k)]) st.v_ref[std::size_t(k)]=cap;
-    }
+    st.v_ref=curve_speeds(pf_heading,n,v_cap,p);
     st.own_on=on0;
     st.left_on=on_l;
     st.right_on=on_r;

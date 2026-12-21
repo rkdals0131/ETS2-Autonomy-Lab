@@ -190,7 +190,9 @@ struct Roads {
     std::vector<double> station;
     std::vector<std::vector<Pt>> lanes;
     std::vector<road::LaneInfo> info;
-    std::vector<std::pair<double,double>> limits,curves;
+    struct Limit {double d,v;bool zone;};
+    std::vector<Limit> limits;
+    std::vector<std::pair<double,double>> curves;
     std::vector<Junction> caps;
 
     explicit Roads(const Json& scene) {
@@ -211,8 +213,10 @@ struct Roads {
             for(const auto& p:points) pts.push_back({p[0],p[1]});
             info.push_back({positive(number(lane,"width_m"),3.5),flag(lane,"on_route"),field(lane,"kind")=="junction"});
         }
-        for(const auto& row:field(scene,"speed_limits")) limits.emplace_back(row[0],row[1]);
-        std::sort(limits.begin(),limits.end());
+        for(const auto& row:field(scene,"speed_limits")) limits.push_back({row[0],row[1],row.size()>2 && row[2]==1});
+        std::sort(limits.begin(),limits.end(),[](const auto& a,const auto& b){
+            return a.d<b.d || (a.d==b.d && a.v<b.v);
+        });
         for(const auto& row:field(scene,"curves")) if(zero(row[1])>0) curves.emplace_back(row[0],row[1]);
         for(const auto& j:field(scene,"junctions")) if(number(j,"cap_mps")>0) {
             const double d=j.at("d_m");
@@ -307,7 +311,7 @@ void tokens(const Json& scene,const Roads& data,Observation& out) {
             row[6]=std::min(100.f,std::sqrt(1.5f/std::max(.00015f,std::abs(dh)/ds[j])));
             row[8]=float(number(ego,"set_speed"));row[9]=info.on_route;
             const double s=along?data.nearest(row[0],row[1]):std::sqrt(row[0]*row[0]+row[1]*row[1]);
-            for(const auto& [d,v]:data.limits) if(s>=d) row[5]=float(std::max(0.,v));
+            for(const auto& l:data.limits) if(s>=l.d) row[5]=float(std::max(0.,l.v));
             for(const auto& [d,k]:data.curves) if(std::abs(s-d)<=2.5) row[6]=std::min(row[6],float(std::sqrt(1.5/k)));
             for(const auto& jct:data.caps) if(s>=jct.start && s<=jct.end) row[7]=float(jct.cap);
             // 진행 거리 배열은 경로에 투영하면 double, 직선거리이면 float32다.
@@ -402,7 +406,46 @@ double measured_edge(const Json& ego,const Projector& project,const road::Statio
     return edge;
 }
 
-void corridor(const Json& scene,const Roads& data,Observation& out,Details& details) {
+// First-second cruise request from the same scene as the driver. Keep the
+// posted limit and 1.5 m/s² curve profile in the scorer and its training data.
+void cruise_preview(const Json& ego,const Roads& data,double line,const double* heading,
+                    const std::vector<double>& s,road::Params params,float* out) {
+    const auto& rule=field(ego,"limit_rule");
+    const double tolerance=number(rule,"tolerance"),margin=number(rule,"margin_mps");
+    const double top=positive(number(rule,"max_mps"),kInf);
+    const double decel=positive(number(rule,"deceleration_mps2"),params.preview_decel);
+    const auto limit=[&](double v,bool zone) {
+        if(!(v>0)) return kInf;
+        return zone?v:std::clamp(v*(1+tolerance)-margin,0.,top);
+    };
+    params.lat_accel_max=positive(number(field(ego,"style"),"curve_lateral_mps2"),params.lat_accel_max);
+    const auto speeds=road::curve_speeds(heading,s.size(),number(ego,"set_speed"),params);
+    const auto& green=field(ego,"green_approach");
+    const double to_clear=number(green,"distance_m",kInf)-number(green,"clear_m");
+    const double crossing=number(green,"speed_mps",kInf);
+    for(int j=0;j<2;++j) {
+        const double x=j*std::max(0.,number(ego,"v"));
+        const auto i=std::min(size_t(std::nearbyint(x-s.front())),s.size()-1);
+        double target=speeds[i],current=limit(number(ego,"speed_limit"),false);
+        for(const auto& l:data.limits) {
+            const double v=limit(l.v,l.zone);
+            if(l.d<=x) current=v;
+            else target=std::min(target,std::sqrt(sq(v)+2*decel*(l.d-x)));
+        }
+        target=std::min(target,current);
+        for(const auto& [d,k]:data.curves) if(d>=x)
+            target=std::min(target,std::sqrt(params.lat_accel_max/k+2*params.preview_decel*(d-x)));
+        for(const auto& c:data.caps) if(c.end>=x)
+            target=std::min(target,std::sqrt(sq(c.cap)+2*params.preview_decel*std::max(0.,c.start-x)));
+        constexpr double brake=1.5,dv=brake*.4;
+        if(crossing>0 && std::isfinite(to_clear))
+            target=std::min(target,std::sqrt(sq(crossing)+2*brake*std::max(0.,to_clear-x)));
+        const double stop=std::sqrt(sq(dv)+2*brake*std::max(0.,line-x-2))-dv;
+        out[j]=float(std::min(target,stop));
+    }
+}
+
+void corridor(const Json& scene,const Roads& data,Observation& out,Details& details,float* cruise) {
     const auto& ego=scene.at("ego");
     const double speed=number(ego,"v"),set=number(ego,"set_speed");
     const bool route=field(scene,"route").size()>=2;
@@ -441,12 +484,13 @@ void corridor(const Json& scene,const Roads& data,Observation& out,Details& deta
     // v3_teacher.speed_profile의 제한을 적용한다. 과속에서 회복하는 동안에도
     // 완화 전 속도 상한을 별도 열에 남겨 진행도 점수가 달라지지 않게 한다.
     const auto& s=pf.s;
+    if(cruise) cruise_preview(ego,data,line,pf.h.data(),s,params,cruise);
     auto cap=st.v_ref;
     double posted=number(ego,"speed_limit",-1.);
     double end=0.;
     size_t limit=0;
     for(size_t i=0;i<s.size();++i) {
-        while(limit<data.limits.size() && data.limits[limit].first-2<=s[i]) posted=data.limits[limit++].second;
+        while(limit<data.limits.size() && data.limits[limit].d-2<=s[i]) posted=data.limits[limit++].v;
         cap[i]=std::min({set,positive(posted,kInf),cap[i]});
         if(st.covered[i]) end=std::max(end,s[i]);
     }
@@ -502,15 +546,15 @@ void History::remember(const Json& scene,const Json& path) {
     set_plan(scene,path);
 }
 
-void History::observe(const Json& input,Observation& out,Details& details) {
+void History::observe(const Json& input,Observation& out,Details& details,float* cruise) {
     History history;
     for(const auto& old:input.at("previous")) history.frames_.push_back(tracked(old));
     const auto& plan=input.at("plan");
     if(!plan.is_null()) history.set_plan(plan.at(0),plan.at(1));
-    history.pack(input.at("scene"),out,details,input.at("road_input"));
+    history.pack(input.at("scene"),out,details,input.at("road_input"),cruise);
 }
 
-void History::pack(const Json& scene,Observation& out,Details& details,bool road_input) const {
+void History::pack(const Json& scene,Observation& out,Details& details,bool road_input,float* cruise) const {
     const auto now=frame(scene);
     const Local local{now};
     const Frame* history[5]={nullptr,nullptr,nullptr,nullptr,&now};
@@ -532,7 +576,8 @@ void History::pack(const Json& scene,Observation& out,Details& details,bool road
     }
     rig(scene.at("ego"),out);
     const Roads data(scene);
-    if(road_input) corridor(scene,data,out,details);
+    if(road_input) corridor(scene,data,out,details,cruise);
+    else if(cruise) cruise[0]=cruise[1]=0;
     neighbours(scene,local,history,out,details,road_input);
     tokens(scene,data,out);
     signals(scene,data,out);

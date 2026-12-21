@@ -15,6 +15,10 @@ struct Observation {
     float agents[32][5][11],agent_attr[32][12],poses[157][3];
     float corridor[291][16],corridor_meta[7];
 };
+// The optional two floats are planner inputs, outside the checkpoint ABI.
+// Old datasets, callers and observations keep their original row width.
+inline constexpr size_t observation_width=sizeof(Observation)/sizeof(float);
+inline constexpr size_t driving_width=observation_width+2;
 struct Details {
     int64_t ids[32];
     int64_t count;
@@ -37,7 +41,7 @@ class History {
 public:
     double previous_time() const {return frames_.empty()?-1.:frames_.back().t;}
     void remember(const nlohmann::json& scene,const nlohmann::json& path);
-    void pack(const nlohmann::json& scene,Observation& out,Details& details,bool road_input=true) const;
-    static void observe(const nlohmann::json& input,Observation& out,Details& details);
+    void pack(const nlohmann::json& scene,Observation& out,Details& details,bool road_input=true,float* cruise=nullptr) const;
+    static void observe(const nlohmann::json& input,Observation& out,Details& details,float* cruise=nullptr);
 };
 } // namespace v3
