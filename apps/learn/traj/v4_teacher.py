@@ -175,7 +175,7 @@ def verify(pool, driver, source, slots, seed, out, min_distance, *, case=None, r
     return result
 
 
-def execute(pool, driver, source, slots, out, min_distance, start, initial, candidates):
+def execute(pool, driver, source, slots, out, min_distance, start, initial, candidates, *, measure_route=False):
     path, u, angle, edge, violation = candidates
     plans = {}
     traces = {s: [] for s in slots}
@@ -186,7 +186,10 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
     indices = {s: i for i, s in enumerate(slots)}
     response = np.zeros((len(slots), 81, 4), np.float32)
     need = (start.get("exit_need") or {}).get("delta", 0) if not out else 0
-    if need:
+    if measure_route:
+        actual = np.zeros((len(slots), 81, 2), np.float32)
+        caps = np.zeros((len(slots), 81), np.float32)
+    if need or measure_route:
         # Follow the original adjacent centre even after the reference switches lanes.
         origin = views(driver.rows[0])["corridor"].copy()
         yaw = initial["yaw"]
@@ -216,9 +219,13 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
             final_offset[index] = line[:, 0]*line[:, 3]-line[:, 1]*line[:, 2]
             if need:
                 indicated[index] |= driver.state[:len(active), 2] == np.sign(need)
-                if step % 2 == 0:
-                    states = [pool.state(s) for s in active]
-                    xy = np.array([[r["x"]-initial["x"], r["y"]-initial["y"]] for r in states]) @ rotation
+            if measure_route or (need and step % 2 == 0):
+                states = [pool.state(s) for s in active]
+                xy = np.array([[r["x"]-initial["x"], r["y"]-initial["y"]] for r in states]) @ rotation
+                if measure_route:
+                    actual[index, step] = xy
+                    caps[index, step] = line[:, 15]
+                if need and step % 2 == 0:
                     at = origin[((xy[:, None]-origin[None, :, :2])**2).sum(-1).argmin(1)]
                     dx, dy = (xy-at[:, :2]).T
                     off = dy*at[:, 2]-dx*at[:, 3]
@@ -250,6 +257,10 @@ def execute(pool, driver, source, slots, out, min_distance, start, initial, cand
                   frames=traces[slots[winner]] if winner >= 0 else [], **events)
     if not out:
         result.update(indicated=indicated, entered=entered)
+        if measure_route:
+            # Candidate order is the snapshot target order, even after individual slots finish.
+            result.pop("intent")
+            result.update(actual_xy=actual[:, 1:], allowed_m=caps[:, 1:].sum(1)*v3.CFG.dt)
         v, a, yaw_rate, steer = response.transpose(2, 0, 1)
         result["ride"] = np.stack(((a[:, 1:]**2).mean(1), abs(v*yaw_rate).max(1),
                                    ((np.diff(a)/v3.CFG.dt)**2).mean(1),

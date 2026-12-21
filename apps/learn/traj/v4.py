@@ -145,6 +145,7 @@ class IntentProposal(v3.Proposal):
         super().__init__()
         # Each longitudinal profile has its own keep and adjacent-lane queries.
         self.register_buffer("duration", torch.tensor([3., 5., 3., 5., 5.]).repeat_interleave(3))
+        self.register_buffer("lane_spread", None)
         nn.init.normal_(self.knots.weight, std=.003)
         nn.init.zeros_(self.knots.bias)
 
@@ -157,7 +158,15 @@ class IntentProposal(v3.Proposal):
         duration = torch.cat((self.duration, self.duration.new_ones(1)*3))
         t = (seconds / duration[:, None]).clamp_max(1.)
         blend = t.square()*(3-2*t)
-        lateral = start + (target-start)*blend + .35*residual.tanh()
+        correction = .35*residual.tanh()
+        if self.lane_spread is not None:
+            # When no adjacent lane exists, retain three distinct in-lane
+            # clearances for the trailer instead of collapsing to one path.
+            spread = self.lane_spread.float().clamp_max((at[..., 5]/2-1.275).relu())
+            target = torch.where(adjacent == 0, side*spread, target)
+            correction = torch.where((adjacent == 0) | (side == 0),
+                                     (.35-spread)*residual.tanh(), correction)
+        lateral = start + (target-start)*blend + correction
         dense = F.interpolate(torch.cat((start.expand(-1, K, -1), lateral), -1),
                               size=81, mode="linear", align_corners=True)
         return lateral, dense
@@ -185,6 +194,48 @@ class IntentProposal(v3.Proposal):
 
     def simulate(self, o, controls, articulated):
         return rollout(o, controls)
+
+
+class RoadIntentProposal(IntentProposal):
+    """Cruise and merge at the road speed, reserving braking distance at the horizon."""
+    def __init__(self, preview_s=None):
+        super().__init__()
+        self.register_buffer("limits", torch.tensor([CFG.accel_max, .6, 0., -CFG.stop_decel, CFG.accel_max]))
+        self.register_buffer("preview_s", preview_s)
+
+    def requests(self, o, residual):
+        v = o["ego_hist"][:, -1, 3:4].float()
+        ref = o["corridor"]
+        end, line = o["corridor_meta"][:, :2].float().split(1, -1)
+        agents = o["agents"][:, :, -1]
+        gap = agents[..., 0]-o["agent_attr"][..., 0]/2-v3.scorer.EGO_FRONT_M
+        leads = (agents[..., 6] > 0) & (agents[..., 2] > .7) & (gap > 0) & (agents[..., 1].abs() < 2.2)
+        distance, index = gap.masked_fill(~leads, torch.inf).min(1, keepdim=True)
+        follow = (agents[..., 4].gather(1, index).square()-v.square())/(2*(distance-CFG.lead_gap_m).clamp_min(.5))
+        limits = self.limits.float().expand(len(v), -1)
+        limits = torch.cat((limits[:, :-1], torch.where(leads.any(1, keepdim=True),
+                            follow.minimum(limits[:, -1:]), limits[:, -1:])), 1).repeat_interleave(3, 1)
+        # Recompute the speed error at the reached station each second. Without
+        # this preview accelerating plans exhaust the visible road at high speed.
+        speed, s = v, torch.zeros_like(v)
+        preview = CFG.accel_lag_s if self.preview_s is None else self.preview_s.float()
+        commands = []
+        for j in range(8):
+            ahead = s + speed
+            cap = v3.interpolate(ref[..., 15], v3.station(ref, ahead))
+            room = (end-ahead-v3.scorer.EGO_FRONT_M-preview*speed).relu()
+            terminal = (2*CFG.stop_decel*room).sqrt()
+            correction = .4*residual[:, :-1, j, 1].tanh()
+            acc = torch.minimum(limits+correction, cap-speed)
+            acc = torch.minimum(acc, terminal-speed).clamp(CFG.accel_min, CFG.accel_max)
+            commands.append(acc)
+            new = (speed+acc).relu()
+            s = s + (new+speed)/2
+            speed = new
+        gap = (line-CFG.accel_lag_s*v-CFG.stop_margin_m).clamp_min(.1)
+        stop = torch.minimum(-v.square()/(2*gap), -v/4)
+        brake = (stop+.4*residual[:, -1, :, 1].tanh()).clamp(CFG.accel_min, 0.)
+        return torch.cat((torch.stack(commands, -1), brake[:, None]), 1)
 
 
 class V4World(nn.Module):
@@ -284,6 +335,76 @@ class V4Scorer(v3.Scorer):
         self.courtesy_active.fill_(True)
 
 
+def required_exit(meta):
+    delta, remaining = meta[:, 5:7].unbind(-1)
+    return ((delta != 0) & (remaining >= 0) & (remaining <= 250))[:, None]
+
+
+class AnchorScorer(nn.Module):
+    """Candidate-wise calibration of the measured empty-road outcomes."""
+    def __init__(self, separate=True):
+        super().__init__()
+        self.safety_bias = nn.Parameter(torch.full((4,), -5.)) if separate else None
+        self.calibrate = nn.Sequential(nn.Linear(14, 32), nn.SiLU(), nn.Linear(32, 5 if separate else 9))
+        nn.init.zeros_(self.calibrate[-1].weight)
+        nn.init.zeros_(self.calibrate[-1].bias)
+        self.cost = nn.Parameter(torch.zeros(4))
+        self.mix = nn.Parameter(torch.zeros(5))
+        self.register_buffer("rates", torch.tensor([6., 1., 4., .2]))
+
+    def inputs(self, o, paths, f):
+        # All quantities are available before execution. Use the same sign
+        # convention for either side and keep lane indices out of the network.
+        ref, meta = o["corridor"], o["corridor_meta"]
+        along, offset = v3.project(ref, paths[..., :2])
+        idx = v3.station(ref, along)
+        at = take(ref, idx.round().long())
+        target = torch.where(meta[:, None, 5:6] < 0, at[..., 8], at[..., 9])
+        inside = (target != 0) & (along < meta[:, None, 6:7])
+        error = (offset-target).abs()/at[..., 5].clamp_min(1.)
+        approach = torch.where(inside, (1-2*error).relu(), 0.)[..., :50].amax(-1)
+        required = required_exit(meta).expand_as(approach)
+        cap = v3.interpolate(ref[..., 15], idx)
+        # Reward near-term motion separately from eight-second route progress.
+        n = 30 if self.safety_bias is not None else paths.size(-2)
+        efficiency = (paths[..., :n, 3].sum(-1)/cap[..., :n].sum(-1).clamp_min(1.)).clamp(0., 1.)
+        q = physical_quality(f, f[..., 9], False)
+        return torch.stack((f[..., 0], f[..., 5]/.05, f[..., 6]+f[..., 7], f[..., 8],
+                            f[..., 9], q[..., 1], efficiency, q[..., 3], approach*required,
+                            required.float(), f[..., 10], f[..., 11], f[..., 12], f[..., 15]), -1)
+
+    @staticmethod
+    def utility(quality, required):
+        progress, comfort, speed, continuity, entry = quality.unbind(-1)
+        # Keep progress and speed supervision even on a missed exit.
+        travel = .5*progress + .3*speed + .15*comfort + .05*continuity
+        return torch.where(required, (travel+entry)/2, travel)
+
+    def forward(self, x, hybrid=False, contact=None):
+        delta = self.calibrate(x.asinh().to(self.cost.dtype)).float()
+        risk, edge, stop, excess = x[..., :4].unbind(-1)
+        # The eighth second may still be on the road without enough road left
+        # to stop. Use the predicted shortfall in braking distance continuously.
+        severity = torch.stack((risk, (edge-1).relu()+x[..., 13].sqrt(), stop, excess), -1)
+        # Keep the physical hazard contribution nonnegative.
+        scale = self.cost.float().tanh().exp()
+        hazard = severity * scale * self.rates.float()
+        bias = delta[..., :4]-5 if self.safety_bias is None else self.safety_bias.float()
+        safety = (-hazard-F.softplus(bias)).clamp_min(-14).exp()
+        if hybrid:
+            clear = torch.ones_like(risk) if contact is None else (~contact).float()
+            road = torch.where(edge > 1., (-.15*edge).exp(), 1.)*(x[..., 13] <= 0)
+            safety = safety.minimum(torch.stack((clear, road, (stop == 0).float(), (-.2*excess).exp()), -1))
+        quality = (x[..., 4:9]+.15*delta[..., -5:].tanh()).clamp(0., 1.)
+        weights = self.mix.float()
+        travel = (quality[..., :4]*weights[:4].softmax(0)).sum(-1)
+        utility = torch.where(x[..., 9].bool(), (quality*weights.softmax(0)).sum(-1), travel)
+        # Only direct outcome labels calibrate safety. Ranking errors must
+        # not turn a less comfortable acceleration into a signal violation.
+        score = safety.detach().prod(-1)*(.1+.9*utility)
+        return torch.cat((safety, quality), -1), score
+
+
 class V4(nn.Module):
     architecture = "v4"
 
@@ -299,8 +420,14 @@ class V4(nn.Module):
     @classmethod
     def from_checkpoint(cls, state):
         model = cls()
-        if "proposal.duration" in state["model"]:
+        if "scorer.cost" in state["model"]:
+            model.scorer = AnchorScorer(separate="scorer.safety_bias" in state["model"])
+        if "proposal.limits" in state["model"]:
+            model.proposal = RoadIntentProposal(state["model"].get("proposal.preview_s"))
+        elif "proposal.duration" in state["model"]:
             model.proposal = IntentProposal()
+        if "proposal.lane_spread" in state["model"]:
+            model.proposal.lane_spread = state["model"]["proposal.lane_spread"]
         model.milestone_one = state.get("milestone") == 1
         model.world.legacy_motion = "motion_version" not in state
         if "proposal.local_steering.weight" in state["model"]:
@@ -331,11 +458,16 @@ class V4(nn.Module):
                                   features[..., 3:]), -1)
             forecast = dict(ids=ids, active=world[2], future=world[0][:, :K],
                             logits=world[1][:, :K], prior=world[1][:, -1])
-        heads, scores = self.scorer(paths, u[..., 1], enc, features, hybrid, value_weight,
-                                    v3.terminal_features(o, paths), v3.slow_contact(o, paths) if hybrid else None)
+        contact = v3.slow_contact(o, paths) if hybrid else None
+        calibrated = isinstance(self.scorer, AnchorScorer)
+        if calibrated:
+            heads, scores = self.scorer(self.scorer.inputs(o, paths, features), hybrid, contact)
+        else:
+            heads, scores = self.scorer(paths, u[..., 1], enc, features, hybrid, value_weight,
+                                        v3.terminal_features(o, paths), contact)
         if self.oracle:
             scores = oracle_scores(features)
-        elif self.milestone_one:
+        elif self.milestone_one and not calibrated:
             scores = driving_score(heads[..., :4], heads[..., 4:8])
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1)

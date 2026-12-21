@@ -428,6 +428,81 @@ def test_intent_targets():
     assert (following[:, -1] <= 0).all()
 
 
+def test_anchor_outcome_order():
+    """빈 도로에서 안전한 진행을 정지보다 우선하고, 좌우 출구 진입·적색 위반·제동 여유를 실측으로 구분한다.
+    [구성요소 시험](../../docs/requirements.md#req-ets-progress)
+    """
+    from traj.v4_train import anchor_targets, anchor_balance
+    ref = torch.zeros(3, 291, 16)
+    ref[..., 0] = ref[..., 4] = torch.arange(-30, 261)
+    ref[..., 2], ref[..., 5], ref[..., 8], ref[..., 9], ref[..., 15] = 1., 3.5, 3.5, -3.5, 10.
+    meta = torch.zeros(3, 7)
+    meta[:, 0], meta[:, 5], meta[:, 6] = 200., torch.tensor([-2., 2., 2.]), 160.
+    xy = torch.zeros(3, 4, 80, 2)
+    xy[:, :3, :, 0] = torch.arange(1, 81)
+    xy[:, :2, :, 1] = -meta[:, 5:6, None].sign()*3.5
+    zeros = torch.zeros(3, 4)
+    city = dict(corridor=ref, corridor_meta=meta, actual_xy=xy, features=torch.zeros(3, 4, 18),
+                ride=torch.zeros(3, 4, 4), collisions=zeros, measured=zeros, emergencies=zeros,
+                completed=torch.ones_like(zeros, dtype=torch.bool), distance=xy[..., -1, 0],
+                allowed_m=zeros+80., entered=xy[..., -1, 1] != 0, red=zeros.clone())
+    city["red"][:, 1] = 1
+    _, quality, score = anchor_targets(city)
+    torch.testing.assert_close(quality[:, 0, 0], torch.ones(3))
+    assert (score[:, 0] > score[:, 2]).all() and (score[:, 2] > score[:, 3]).all()
+    assert (score[:, 1] < score[:, 3]).all()
+    weights = anchor_balance(meta)
+    torch.testing.assert_close(weights[0], weights[1:].sum())
+    meta[:, 0] = 90
+    assert (anchor_targets(city)[0][:, 0, 1] == 0).all()
+
+
+def test_anchor_following_and_launch():
+    """빈 도로의 추종 후보도 출발하며 실제 선행차가 가까우면 같은 후보가 감속한다."""
+    proposal = v4.RoadIntentProposal()
+    o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+    o["corridor"][..., 15] = 20
+    o["corridor_meta"][:, :2] = 220
+    o["agents"].zero_()
+    residual = torch.zeros(1, v4.K, 8, 2)
+    o["ego_hist"][:, -1, 3] = 0
+    launch = proposal.requests(o, residual)
+    o["ego_hist"][:, -1, 3] = 12
+    free = proposal.requests(o, residual)
+    o["agents"][0, 0, -1, [0, 2, 4, 6]] = torch.tensor([30., 1., 6., 1.])
+    slow = proposal.requests(o, residual)
+    follows = slow[..., 0] < free[..., 0]
+    assert follows.any() and (slow[..., 0][follows] < 0).all()
+    assert (launch[..., 0][follows] > 0).all()
+
+
+def test_anchor_signal_independence():
+    """정지선 위험이 같은 두 후보의 신호 안전도는 가속·저크와 순위 학습으로 달라지지 않는다."""
+    net = v4.AnchorScorer()
+    x = torch.zeros(1, 2, 14)
+    x[0, 1, 10:13] = torch.tensor([1., .3, 3.])
+    x[0, 1, 4:7] = torch.tensor([.9, .5, .95])
+    heads, scores = net(x)
+    torch.testing.assert_close(heads[0, 0, 2], heads[0, 1, 2])
+    (scores[0, 0]-scores[0, 1]).backward()
+    assert net.safety_bias.grad is None and net.cost.grad is None
+    assert net.mix.grad.abs().sum() > 0
+
+
+def test_anchor_in_lane_clearance():
+    """옆 차로가 없는 굽은 도로에서도 잔차가 한쪽으로 포화될 때 양쪽 차체 여유를 탐색한다."""
+    proposal = v4.RoadIntentProposal()
+    proposal.lane_spread = torch.tensor(.25)
+    ref = torch.zeros(1, 291, 16)
+    ref[..., 0] = ref[..., 4] = torch.arange(-30, 261)
+    ref[..., 2], ref[..., 5] = 1., 3.5
+    for bias in (-10., 10.):
+        offsets, _ = proposal.lateral_profile(ref, ref[:, None, :8], torch.full((1, v4.K, 8), bias))
+        terminal = offsets[0, :, -1]
+        assert terminal.min() < 0 < terminal.max()
+        assert terminal.abs().max() <= .35
+
+
 def test_empty_oracle_and_value():
     """예측 이탈과 적색 위반을 피하고 실제 가치 로짓이 바뀌어도 마일스톤 1 선택은 같다."""
     f = torch.zeros(1, 4, 18)

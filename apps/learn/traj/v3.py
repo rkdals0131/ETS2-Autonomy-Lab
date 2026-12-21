@@ -540,6 +540,13 @@ def road_features(o, paths, corners):
     allowed = interpolate(ref[..., 13], idx)
     excess = (paths[..., 3]-allowed).relu().sum(-1)*CFG.dt
     over, stop = signal_features(o, progress.amax(-1), paths[..., -1, 3], progress[..., -1])
+    route = route_efficiency(o, progress, d, idx)
+    return edge, over, stop, excess, route, tail
+
+
+def route_efficiency(o, progress, d, idx):
+    """Distance credited by the route divided by the integrated speed profile."""
+    ref = o["corridor"]
     at = take(ref, idx.round().long())
     branch = ((at[..., 8:10]-d[..., None]).abs()
               .masked_fill((at[..., 8:10] == 0) | (at[..., 11:13] == 0), torch.inf).amin(-1))
@@ -562,8 +569,7 @@ def road_features(o, paths, corners):
     ds = torch.diff(progress, dim=-1, prepend=torch.zeros_like(progress[..., :1]))
     earned = (credit * ds).sum(-1)
     target = interpolate(ref[..., 15], idx).sum(-1)*CFG.dt
-    route = (earned/target.clamp_min(10.)).clamp(0., 1.)
-    return edge, over, stop, excess, route, tail
+    return (earned/target.clamp_min(10.)).clamp(0., 1.)
 
 
 def physics(o, paths, controls, ids=None, world=None):

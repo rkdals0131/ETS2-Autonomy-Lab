@@ -1,5 +1,6 @@
 """Chronological World pretraining and verified CityVec joint supervision."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -158,6 +159,110 @@ def losses(model, real, city):
         if not short:
             terms["world"] = .95*terms["world"]+.05*forecast_loss(model, city)
     return terms
+
+
+def anchor_targets(city):
+    """Measured outcomes in the source lane frame, kept separate from model inputs."""
+    ref = city["corridor"]
+    along, lateral = v3.project(ref, city["actual_xy"])
+    route = v3.route_efficiency(city, along, lateral, v3.station(ref, along))
+    step = torch.diff(city["actual_xy"][..., :30, :], dim=-2,
+                      prepend=torch.zeros_like(city["actual_xy"][..., :1, :]))
+    cap = v3.interpolate(ref[..., 15], v3.station(ref, along[..., :30]))
+    efficiency = step.norm(dim=-1).sum(-1)/(cap.sum(-1)*v3.CFG.dt).clamp_min(.1)
+    end_speed = (city["actual_xy"][..., -1, :]-city["actual_xy"][..., -2, :]).norm(dim=-1)/v3.CFG.dt
+    room = city["corridor_meta"][:, :1]-along[..., -1]-v3.scorer.EGO_FRONT_M
+    tail = end_speed.square()/(2*v3.CFG.stop_decel) > room
+    drivable = (city["measured"] <= .05) & ~(tail & city["completed"])
+    overspeed = (city["distance"]-city["allowed_m"]).relu()
+    safety = torch.stack((city["collisions"] == 0, drivable,
+                          city["red"] == 0, (-.2*overspeed).exp()), -1).float()
+    f = city["features"].clone()
+    f[..., 10:14] = city["ride"]
+    q = v4.physical_quality(f, route, city["emergencies"] > 0)
+    need = v4.required_exit(city["corridor_meta"])
+    entry = city["entered"] & need
+    quality = torch.stack((route, q[..., 1], efficiency.clamp(0., 1.), q[..., 3], entry.float()), -1)
+    # A missed entry still teaches longitudinal progress. Compare safe branches
+    # by utility and teach each observed violation separately.
+    utility = v4.AnchorScorer.utility(quality, need)
+    target = (.1+.9*utility)*safety.prod(-1)
+    return safety, quality, target
+
+
+def anchor_loss(scorer, inputs, labels, complete, weights):
+    safety, quality, target = labels
+    heads, scores = scorer(inputs)
+    known = complete[..., None] | (safety == 0)
+    bce = F.binary_cross_entropy(heads[..., :4], safety, reduction="none")
+    observed = complete | (safety[..., :3] == 0).any(-1)
+    pairs = (observed[:, :, None] & observed[:, None, :]).triu(1)
+    error = scores-target
+    gap = error[:, :, None]-error[:, None, :]
+    rank = F.smooth_l1_loss(gap, torch.zeros_like(gap), beta=.1, reduction="none")
+
+    def average(loss, mask):
+        per_scene = (loss*mask).flatten(1).sum(-1)/mask.flatten(1).sum(-1).clamp_min(1)
+        return (per_scene*weights).sum()
+
+    return dict(safety=average(bce, known),
+                quality=average((heads[..., 4:]-quality).square().mean(-1), complete),
+                preference=average(rank, pairs))
+
+
+def anchor_balance(meta):
+    """Allocate equal total training weight to left and right requests."""
+    side = meta[:, 5].sign()*v4.required_exit(meta).squeeze(1)
+    counts = torch.stack([(side == k).sum() for k in (-1, 1)])
+    if not counts.all():
+        raise ValueError("Both exit directions are required")
+    ratio = counts.sum()/(2*counts)
+    return torch.where(side < 0, ratio[0], torch.where(side > 0, ratio[1], 1.))/len(side)
+
+
+def fit_anchors(args):
+    """Freeze the deployed generator. Only train the scorer on its own verified paths."""
+    from .v4_empty import TRAIN
+    torch.set_num_threads(1)
+    torch.manual_seed(args.seed)
+    with args.resume.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()[:12]
+        stream.seek(0)
+        state = torch.load(stream, weights_only=True, map_location="cpu")
+    model = v4.V4.from_checkpoint(state)
+    if not isinstance(model.proposal, v4.IntentProposal) or not model.milestone_one:
+        raise ValueError("Expected an empty-road intent proposal")
+    fields = ("corridor", "corridor_meta", "paths", "features", "actual_xy", "allowed_m", "distance",
+              "measured", "collisions", "red", "ride", "emergencies", "entered", "completed")
+    rows = []
+    for path in sorted(args.city.glob("train-*.npz")):
+        with np.load(path) as z:
+            if str(z["strip"]) not in TRAIN or str(z["checkpoint"]) != digest:
+                raise ValueError(f"Wrong training split or proposal in {path}")
+            rows.append({k: torch.from_numpy(z[k]) for k in fields})
+    if not rows:
+        raise ValueError("No on-policy training branches")
+    city = {k: torch.stack([row[k] for row in rows]) for k in fields}
+    complete = city["completed"]
+    weights = anchor_balance(city["corridor_meta"])
+    # DAgger visits may continue an already calibrated scorer. A legacy
+    # teacher-query head has no compatible outcome calibration.
+    if not isinstance(model.scorer, v4.AnchorScorer) or model.scorer.safety_bias is None:
+        model.scorer = v4.AnchorScorer()
+    inputs = model.scorer.inputs(city, city["paths"], city["features"])
+    labels = anchor_targets(city)
+    opt = torch.optim.AdamW(model.scorer.parameters(), lr=args.lr)
+    args.out.mkdir(parents=True, exist_ok=False)
+    for step in range(args.steps):
+        losses = anchor_loss(model.scorer, inputs, labels, complete, weights)
+        opt.zero_grad(set_to_none=True)
+        sum(losses.values()).backward()
+        opt.step()
+        if step == 0 or step+1 == args.steps:
+            print(len(rows), step+1, {k: float(v.detach()) for k,v in losses.items()})
+    state.update(model=model.state_dict(), stage="on-policy", steps=args.steps, seed=args.seed,
+                 proposal_checkpoint=digest)
+    torch.save(state, args.out/"last.pt")
 
 
 def load(files, role=None, *, short=False):
@@ -325,6 +430,8 @@ def fit(args):
         if not state.get("motion_version"):
             raise ValueError("현재 속도 기준으로 학습한 World 체크포인트가 필요합니다.")
         model = v4.V4.from_checkpoint(state)
+        if isinstance(model.scorer, v4.AnchorScorer):
+            raise ValueError("Use --stage on-policy with branches from this checkpoint")
         model.world.temperature.fill_(1.)
     else:
         model = v4.V4()
@@ -435,9 +542,9 @@ def fit(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", choices=("world", "joint"), required=True)
-    for key in ("real", "out"):
-        p.add_argument("--"+key, type=Path, required=True)
+    p.add_argument("--stage", choices=("world", "joint", "on-policy"), required=True)
+    p.add_argument("--real", type=Path)
+    p.add_argument("--out", type=Path, required=True)
     p.add_argument("--city", type=Path)
     p.add_argument("--short", action="store_true", help="8 s teacher without terminal returns")
     proposal = p.add_mutually_exclusive_group()
@@ -450,6 +557,13 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=421)
     p.add_argument("--lr", type=float, default=1e-4)
     args = p.parse_args()
+    if args.stage == "on-policy":
+        if not args.city or not args.resume or args.steps <= 0:
+            p.error("--stage on-policy requires --city, --resume and positive --steps")
+        fit_anchors(args)
+        raise SystemExit(0)
+    if not args.real:
+        p.error("--real is required for World training")
     if args.stage == "joint" and not args.city:
         p.error("--stage joint requires --city")
     if args.anchors and args.stage != "joint":

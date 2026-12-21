@@ -117,6 +117,85 @@ def branch(pool, driver, candidates):
     return result
 
 
+def anchor_cases(folder, count, seed):
+    """Reuse only starting poses. Alternate initial and policy-visited snapshots."""
+    rng = np.random.default_rng(seed)
+    groups = {k: [] for k in (*QUOTA, "left", "right")}
+    for path in sorted(folder.glob("train-*.npz")):
+        with np.load(path) as z:
+            strip = str(z["strip"])
+            if strip not in TRAIN:
+                raise ValueError(strip)
+            key = str(z["bucket"])
+            if key == "exit":
+                key = "left" if z["corridor_meta"][5] < 0 else "right"
+            groups[key].append((strip, json.loads(str(z["args"]))))
+    for key, items in groups.items():
+        if len(items) < count:
+            raise ValueError(f"{key} has only {len(items)} training starts")
+        rng.shuffle(items)
+    for i in range(count):
+        for key, items in groups.items():
+            strip, opts = items[i]
+            checked("train", dict(args=opts, strip=strip, name=strip))
+            if "--no-traffic" not in opts:
+                raise ValueError("Expected empty training road")
+            tick = int(rng.integers(10, 41)) if i % 2 else 0
+            opts[opts.index("--seconds")+1] = str(9+tick/10)
+            yield key, strip, opts, tick
+
+
+@torch.inference_mode()
+def collect_anchors(args):
+    """Measure the deployed FP16 proposals, including all rejected alternatives."""
+    torch.set_num_threads(1)
+    args.out.mkdir(parents=True, exist_ok=False)
+    checkpoint = args.model
+    if args.road_preview is not None or args.lane_spread is not None:
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        if "proposal.duration" not in state["model"]:
+            raise ValueError("Expected an intent checkpoint")
+        if args.road_preview is not None:
+            state["model"]["proposal.limits"] = v4.RoadIntentProposal().limits
+            state["model"]["proposal.preview_s"] = torch.tensor(args.road_preview)
+        if args.lane_spread is not None:
+            state["model"]["proposal.lane_spread"] = torch.tensor(args.lane_spread)
+        checkpoint = args.out/"proposal.pt"
+        torch.save(state, checkpoint)
+    policy = V3Driver(checkpoint, value_weight=0.)
+    if not isinstance(policy.net.proposal, v4.IntentProposal):
+        raise ValueError("Expected an intent checkpoint")
+    driver = V3Driver(checkpoint, batch_size=v3.K)
+    cases = anchor_cases(args.anchors_from, args.count, args.seed)
+    with TemporaryDirectory(dir=args.out) as folder, CityVec(v3.K+1, threads=6) as pool:
+        for i, (key, strip, opts, tick) in enumerate(cases):
+            slot = v3.K
+            pool.configure(slot, [*opts, "--out", str(Path(folder)/str(i))], hybrid=False)
+            for step in range(tick+1):
+                if not pool.step_until_policy(slots=[slot]):
+                    break
+                policy.enqueue_pool(pool)
+                action = policy.collect()
+                if step < tick:
+                    action.submit(pool)
+                    continue
+                driver.pack(pool)
+                obs = views(policy.rows[0].copy())
+                paths, u, feat = (policy.result[k][0].float().cpu().numpy()
+                                  for k in ("paths", "controls", "features"))
+                angle = v4.rollout(policy.obs, policy.result["controls"])[1][0].cpu().numpy()
+                violation = (feat[:, 6:8] > 0).any(1) | (feat[:, 15] > 0)
+                candidates = paths, u, angle, feat[:, 5], violation
+                row = teacher.execute(pool, driver, slot, range(slot), None, 0., pool.scene(slot),
+                                      pool.state(slot), candidates, measure_route=True)
+                row.pop("frames")
+                with (args.out/f"train-{i}.npz").open("xb") as f:
+                    np.savez_compressed(f, **row, paths=paths, features=feat, corridor=obs["corridor"],
+                                        corridor_meta=obs["corridor_meta"], bucket=key, tick=tick, strip=strip,
+                                        args=json.dumps(opts), checkpoint=policy.checkpoint_id["sha256"])
+                print(i, key, tick, int(row["completed"].sum()), int(row["entered"].sum()), flush=True)
+
+
 def exit_starts(pool, driver, names, folder):
     """Probe extracted multi-lane roads. The simulator determines the actual rank gap."""
     from map_sanity import load
@@ -408,12 +487,24 @@ if __name__ == "__main__":
     p.add_argument("--diagnose", type=Path)
     p.add_argument("--audit", action="store_true")
     p.add_argument("--approach", type=int)
+    p.add_argument("--anchors-from", type=Path, help="training starts for 16-way on-policy branches")
+    p.add_argument("--road-preview", type=float, help="reserve braking distance for this many seconds")
+    p.add_argument("--lane-spread", type=float, help="in-lane offset in metres without an adjacent lane")
     p.add_argument("--exits", type=int)
     p.add_argument("--extra-exits", action="store_true", help="sample the additional validation roads")
     args = p.parse_args()
     if args.extra_exits and not (args.exits and args.role == "val"):
         p.error("--extra-exits requires --role val --exits N")
-    if args.exits and args.role:
+    if args.road_preview is not None and not (args.anchors_from and math.isfinite(args.road_preview)
+                                               and args.road_preview >= 0):
+        p.error("--road-preview requires --anchors-from and a nonnegative duration")
+    if args.lane_spread is not None and not (args.anchors_from and 0 <= args.lane_spread <= .35):
+        p.error("--lane-spread must be within the 0.35 m residual range and used with --anchors-from")
+    if args.anchors_from:
+        if args.role != "train" or not args.count or args.count < 0:
+            p.error("--anchors-from requires --role train --count per-bucket")
+        collect_anchors(args)
+    elif args.exits and args.role:
         collect_exits(args)
     elif args.approach:
         approaches(args)
