@@ -16,7 +16,9 @@ from .v3_stage5_data import checked
 TRAIN = ("s42-de-city-2500", "s42-de-start", "s42-drive2-exit", "s42-drive3-city",
          "s42-drive4-rb", "s42-drive4-road1", "s42-drive4-road2", "s42-drive4-road3",
          "s42-drive4-town", "s42-sd-koln", "s57-hannover", "s51-han-10R")
-VAL = ("s42-drive5-city", "s51-mon-01L", "s56-bremen")
+BASE_VAL = ("s42-drive5-city", "s51-mon-01L", "s56-bremen")
+EXIT_VAL = ("s51-mon-02R", "s51-han-12S", "s56-lille", "s57-montpellier", "s68-frankfurt", "s47-sd-origin")
+VAL = BASE_VAL + EXIT_VAL
 INDEPENDENT = ("s56-berlin", "s56-bordeaux", "s68-dresden")
 QUOTA = dict(start=15, straight=15, curve=20, turn=15, recovery=20, stop=15)
 
@@ -147,7 +149,9 @@ def collect_exits(args):
     """Balance observed rank gaps and retain measured alternatives for ranking."""
     from .v3_driver import lane_lever
     torch.set_num_threads(1)
-    names = TRAIN if args.role == "train" else VAL
+    names = TRAIN if args.role == "train" else BASE_VAL
+    if args.extra_exits:
+        names = EXIT_VAL
     rng = np.random.default_rng(args.seed)
     driver = V3Driver(args.model, batch_size=v3.K)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -196,7 +200,7 @@ def collect_exits(args):
 
 def collect(args):
     torch.set_num_threads(1)
-    names = TRAIN if args.role == "train" else VAL
+    names = TRAIN if args.role == "train" else BASE_VAL
     rng = np.random.default_rng(args.seed)
     driver = V3Driver(args.model, batch_size=v3.K)
     out = args.out
@@ -405,7 +409,10 @@ if __name__ == "__main__":
     p.add_argument("--audit", action="store_true")
     p.add_argument("--approach", type=int)
     p.add_argument("--exits", type=int)
+    p.add_argument("--extra-exits", action="store_true", help="sample the additional validation roads")
     args = p.parse_args()
+    if args.extra_exits and not (args.exits and args.role == "val"):
+        p.error("--extra-exits requires --role val --exits N")
     if args.exits and args.role:
         collect_exits(args)
     elif args.approach:
