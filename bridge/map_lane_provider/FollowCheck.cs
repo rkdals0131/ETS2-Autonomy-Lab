@@ -45,6 +45,17 @@ static class FollowCheck
               (rear[0][0].GetDouble()-erfurt.X)*Math.Cos(erfurt.Yaw)+(rear[0][1].GetDouble()-erfurt.Y)*Math.Sin(erfurt.Yaw) < -13 &&
               Math.Abs(firstPoint[0].GetDouble()-erfurt.X) < .2 && Math.Abs(firstPoint[1].GetDouble()-erfurt.Y) < .2,
               "Erfurt: road under the trailer survives a path reset without moving the path origin");
+        // Kassel: the ramp crosses the approach more than 300 m later.
+        // A jump to the second pass used to trim the road under the truck.
+        var ramp = resetLane.Fork(world);
+        ramp.Points.Clear();
+        ramp.Points.AddRange([(-100, 0, 0), (20, 0, 120), (100, 0, 200),
+                              (100, -80, 280), (0, -80, 380), (0, 50, 510)]);
+        var approach = ramp.Project(0, .25, (1, 0));
+        var crossing = ramp.Project(0, .25, (0, 1));
+        ramp.Trim(approach.s - 300);
+        Check(Math.Abs(approach.s - 100) < .01 && ramp.Project(-13, 0).distance < .01 &&
+              Math.Abs(crossing.s - 460.25) < .01, "Kassel: keep the approach and trailer at a grade-separated crossing");
         // The surface selftest's development plaza. Follow each truck approach
         // and check the selected arm or the request to change entry lanes.
         const ulong plaza = 0x04df141890370001UL;

@@ -256,7 +256,8 @@ sealed class FollowState(World world, string output, double distance, double sce
         {
             world.Swap();
             var (x, y) = ((double)placement.position.X, -(double)placement.position.Z);
-            if (rolling is not null) projection = rolling.Project(x, y);
+            var heading = ((double)placement.forward.X, -(double)placement.forward.Z);
+            if (rolling is not null) projection = rolling.Project(x, y, heading);
             // A new revision of the route file: the published lane was walked with the route it had
             // then, and a lane that does not go on (loop, road end) was never walked again. Every cycle
             // reads a changed file.
@@ -286,20 +287,20 @@ sealed class FollowState(World world, string output, double distance, double sce
                 // lane started at the truck is that lane and goes the same way.
                 if (RollingLane.SideTaken(sides.Select(s => s.Lane), next, x, y) is {} taken)
                 {
-                    MapLog.Error.WriteLine($"path {taken.PathId}: the side lane the truck is on ({taken.Project(x, y).distance:F2} m) goes on as the main lane");
+                    MapLog.Error.WriteLine($"path {taken.PathId}: the side lane the truck is on ({taken.Project(x, y, heading).distance:F2} m) goes on as the main lane");
                     foreach (var side in sides) side.Release(taken);
                     if (!routeChanged) former = previous;
                     rolling = taken;
                 }
                 else {rolling = next;++pathId;}
-                projection = rolling.Project(x, y);
+                projection = rolling.Project(x, y, heading);
                 updated = reset = true;
             }
             else if (rewalked is not null)
             {
                 // The new route changes the way ahead: the lane walked again from the truck replaces it.
                 rolling = rewalked;++pathId;
-                projection = rolling.Project(x, y);
+                projection = rolling.Project(x, y, heading);
                 updated = reset = true;
             }
             else if (rolling.Extendable && rolling.EndS - projection.s < extendBelow)
@@ -2498,7 +2499,7 @@ sealed class Neighbour(int side, string file, Action<string, object?>? publish =
         bool beside = false;
         if (Lane is not null && !reset)
         {
-            var p = Lane.Project(sx, sy);
+            var p = Lane.Project(sx, sy, (hx, hy));
             beside = p.distance <= Lane.Width / 2 && Lane.EndS - p.s > 50;
             if (beside && mainUpdated && Lane.Extendable) {Lane.Fill(p.s + distance);Lane.Trim(p.s - keepBehind);++revision;unwritten = true;}
         }
@@ -2512,7 +2513,7 @@ sealed class Neighbour(int side, string file, Action<string, object?>? publish =
             var candidate = RollingLane.Start(world, new Vector3((float)sx, height, -(float)sy), new Vector3((float)hx, 0, -(float)hy), pathId + 1, main.SpeedStateAt(truckS));
             candidate.Fill(distance);
             // Not the followed lane again (no lane on this side) and beside it here.
-            var p = candidate.Project(sx, sy);
+            var p = candidate.Project(sx, sy, (hx, hy));
             // Points first: a side lane cut at a wall right at its start has one point, and At needs two (the cycle
             // failed with "Index was out of range", a follow replay r040).
             if (candidate.Points.Count >= 2 && main.Project(candidate.At(p.s).x, candidate.At(p.s).y).distance > main.Width / 2 && p.distance <= candidate.Width / 2)
@@ -2985,10 +2986,13 @@ sealed class RollingLane
         double turn = Lane.Turn(new Vector2((float)ax, (float)ay), new Vector2((float)bx, (float)by));
         return turn >= Lane.HoldTurn ? (Pieces[at].Uid, turn) : null;
     }
-    // Nearest point on the polyline: arc length and distance.
-    public (double s, double distance) Project(double x, double y)
+    // At a crossing the later stretch can be closer in XY. Prefer the
+    // stretch along the truck only when it actually contains the truck.
+    // A jump here could trim the current road before the next publication.
+    public (double s, double distance) Project(double x, double y, (double X, double Y) forward = default)
     {
         (double s, double distance) best = (0, double.PositiveInfinity);
+        var aligned = best;
         for (int i = 0; i + 1 < Points.Count; ++i)
         {
             var (ax, ay, aS) = Points[i];var (bx, by, bS) = Points[i + 1];
@@ -2996,8 +3000,10 @@ sealed class RollingLane
             double t = Math.Clamp(((x - ax) * dx + (y - ay) * dy) / length2, 0, 1);
             double distance = Math.Sqrt(Math.Pow(x - ax - t * dx, 2) + Math.Pow(y - ay - t * dy, 2));
             if (distance < best.distance) best = (aS + t * (bS - aS), distance);
+            if (distance < aligned.distance && dx * forward.X + dy * forward.Y > Math.Abs(dx * forward.Y - dy * forward.X))
+                aligned = (aS + t * (bS - aS), distance);
         }
-        return best;
+        return aligned.distance <= Width / 2 ? aligned : best;
     }
     // How candidate, a lane started at this lane's point truckS or beside it, compares with this lane ahead. Begins:
     // its first 20 m stay within 0.5 m of this lane (Detail: where it leaves otherwise). Change: null when it stays
@@ -3066,7 +3072,7 @@ sealed class RollingLane
         foreach (var side in sides)
         {
             if (side is not {Points.Count: >= 2}) continue;
-            var at = side.Project(x, y);
+            var at = side.Project(x, y, next.Direction(next.StartS));
             if (at.distance <= side.Width / 2 && side.Compare(at.s, next) is {Begins: true, Change: null}) return side;
         }
         return null;
