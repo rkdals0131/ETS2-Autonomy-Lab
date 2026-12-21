@@ -88,9 +88,14 @@ struct Replay {
         in.settings.engage="autopilot";in.settings.speed_offset_percent=9;
         in.map=&lanes;
         in.signal_t=in.zone_t=t;
-        in.zone=[this](const control::RigModel& rig,const planning::ZoneRunnerInput& input) {
+        // The MPPI gate says zone_detour for both a protective hold and a manoeuvre.
+        Json detour;
+        in.zone=[this,&detour](const control::RigModel& rig,const planning::ZoneRunnerInput& input) {
             zone.set_model(rig);
             auto result=zone.step(input);
+            if(result.call!=planning::ZoneCall::None || result.drive)
+                detour={{"call",planning::to_string(result.call)},{"barrier_stop",input.barrier_stop},
+                        {"trajectory_ready",result.drive.has_value()}};
             // bag에는 작업자 완료 시각이 없다. 다음 tick에서 결과를 받을 수 있게 여기서 기다린다.
             zone.wait_for_pending();
             return result;
@@ -140,7 +145,7 @@ struct Replay {
                 {"plan",o.junction.plan},{"prediction",prediction},{"progress",o.debug.provider_s},
                 {"set",o.pilot.mps},{"mode",o.acc.mode},{"a_des",o.acc.a_des_mps2},{"grade",o.grade},
                 {"steer",u.steering},{"throttle",u.throttle},{"brake",u.brake},{"ret",u.retarder_step},{"motor",u.engine_brake},
-                {"zone",o.debug.zone_hold_m},{"obstacle",core.stop_points.active() && core.stop_points.stop().reason==stop_reason::obstacle},
+                {"zone",o.debug.zone_hold_m},{"detour",detour},{"obstacle",core.stop_points.active() && core.stop_points.stop().reason==stop_reason::obstacle},
                 {"release",o.release},{"marker",answer},{"delivery_diff",r.at("delivered")!=r.at("logged")}};
     }
 };
