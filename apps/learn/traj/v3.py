@@ -290,6 +290,22 @@ class Proposal(nn.Module):
                               size=81, mode="linear", align_corners=True)
         return lateral, dense
 
+    def requests(self, o, residual):
+        cfg = CFG
+        state = o["ego_hist"][:, -1]
+        b = len(state)
+        v = state[:, 3:4]
+        gap = (o["corridor_meta"][:, 1:2]-cfg.accel_lag_s*v-cfg.stop_margin_m).clamp_min(.1)
+        brake = torch.where(o["corridor_meta"][:, 1:2] < 1e4, -v.square()/(2*gap), -v/4)
+        accel = torch.cat((self.accel.expand(b, -1), brake), 1)
+        request = (accel[..., None]+residual[..., 1]).clamp(cfg.accel_min, cfg.accel_max)
+        # The hold anchor may brake or stand still, never request positive acceleration.
+        request = torch.cat((request[:, :-1], request[:, -1:].clamp_max(0)), 1)
+        return request
+
+    def simulate(self, o, controls, articulated):
+        return rollout(o, controls, articulated)
+
     def forward(self, o, enc, articulated=True):
         scene, mask = enc
         b = len(scene)
@@ -302,13 +318,7 @@ class Proposal(nn.Module):
         residual = self.knots(h).float().view(b, K, 8, 2)
         cfg = CFG
         state = o["ego_hist"][:, -1]
-        v = state[:, 3:4]
-        gap = (o["corridor_meta"][:, 1:2]-cfg.accel_lag_s*v-cfg.stop_margin_m).clamp_min(.1)
-        brake = torch.where(o["corridor_meta"][:, 1:2] < 1e4, -v.square()/(2*gap), -v/4)
-        accel = torch.cat((self.accel.expand(b, -1), brake), 1)
-        request = (accel[..., None]+residual[..., 1]).clamp(cfg.accel_min, cfg.accel_max)
-        # The hold anchor may brake or stand still, never request positive acceleration.
-        request = torch.cat((request[:, :-1], request[:, -1:].clamp_max(0)), 1)
+        request = self.requests(o, residual)
         req = F.interpolate(torch.cat((request[..., :1], request), -1), size=81,
                             mode="linear", align_corners=True)[..., 1:].flatten(0, 1)
         # Same lag and steering law as tracker_seed, with a batched current-lane reference.
@@ -319,7 +329,7 @@ class Proposal(nn.Module):
         lateral, dense = self.lateral_profile(ref, at, residual[..., 0])
         knots = torch.stack((lateral, request), -1)
         ref_xy = ref[..., :2]
-        x = y = yaw = torch.zeros_like(accel)
+        x = y = yaw = torch.zeros_like(request[..., 0])
         delta = state[:, 6:7].expand(-1, K)
         rates = []
         for j in range(0, 80, P.TRACKER_STEPS):
@@ -346,7 +356,7 @@ class Proposal(nn.Module):
             yaw = yaw+dyaw
         rate = torch.stack(rates, -1).flatten(0, 1).repeat_interleave(P.TRACKER_STEPS, -1)
         controls = torch.stack((rate, req), -1).view(b, K, 80, 2)
-        paths, angle = rollout(o, controls, articulated)
+        paths, angle = self.simulate(o, controls, articulated)
         return knots, paths, controls, angle
 
 

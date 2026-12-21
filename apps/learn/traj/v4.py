@@ -139,6 +139,54 @@ class V4Proposal(nn.Module):
         return knots, paths, u, angle
 
 
+class IntentProposal(v3.Proposal):
+    """Track lane-relative intents with bounded corrections in metres and m/s²."""
+    def __init__(self):
+        super().__init__()
+        # Each longitudinal profile has its own keep and adjacent-lane queries.
+        self.register_buffer("duration", torch.tensor([3., 5., 3., 5., 5.]).repeat_interleave(3))
+        nn.init.normal_(self.knots.weight, std=.003)
+        nn.init.zeros_(self.knots.bias)
+
+    def lateral_profile(self, ref, at, residual):
+        start = v3.project(ref, ref.new_zeros(len(ref), 1, 2))[1][..., None]
+        side = self.side[None, :, None]
+        adjacent = torch.where(side > 0, at[..., 8], at[..., 9])
+        target = torch.where(side == 0, 0., adjacent)
+        seconds = torch.arange(1, 9, device=ref.device)
+        duration = torch.cat((self.duration, self.duration.new_ones(1)*3))
+        t = (seconds / duration[:, None]).clamp_max(1.)
+        blend = t.square()*(3-2*t)
+        lateral = start + (target-start)*blend + .35*residual.tanh()
+        dense = F.interpolate(torch.cat((start.expand(-1, K, -1), lateral), -1),
+                              size=81, mode="linear", align_corners=True)
+        return lateral, dense
+
+    def requests(self, o, residual):
+        v = o["ego_hist"][:, -1, 3:4].float()
+        ref = o["corridor"]
+        seconds = torch.arange(1, 9, device=v.device)
+        cap = take(ref, v3.station(ref, v*seconds).round().long())[..., 15]
+        cruise = ((cap-v)/seconds).clamp(CFG.accel_min, CFG.accel_max)
+        agents = o["agents"][:, :, -1]
+        gap = agents[..., 0]-o["agent_attr"][..., 0]/2-v3.scorer.EGO_FRONT_M
+        lead = (agents[..., 6] > 0) & (agents[..., 2] > .7) & (gap > 0) & (agents[..., 1].abs() < 2.2)
+        distance, index = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
+        closing = (agents[..., 4].gather(1, index).square()-v.square())/(2*(distance-CFG.lead_gap_m).clamp_min(.5))
+        follow = torch.where(lead.any(1, keepdim=True), torch.minimum(cruise, closing), cruise.clamp_max(0))
+        line = o["corridor_meta"][:, 1:2]
+        stop = -v.square()/(2*(line-CFG.accel_lag_s*v-CFG.stop_margin_m).clamp_min(.1))
+        brake = torch.where(line < 1e4, stop, -v/4)
+        profiles = torch.stack((cruise, cruise.clamp_max(.5), cruise.clamp_max(-.6),
+                                cruise.clamp_max(-1.5), follow), 1)
+        base = torch.cat((profiles.repeat_interleave(3, 1), brake[:, None].expand(-1, 1, 8)), 1)
+        command = (base+.4*residual[..., 1].tanh()).clamp(CFG.accel_min, CFG.accel_max)
+        return torch.cat((command[:, :-1], command[:, -1:].clamp_max(0)), 1)
+
+    def simulate(self, o, controls, articulated):
+        return rollout(o, controls)
+
+
 class V4World(nn.Module):
     """One set of scene trajectories per actor. Ego plans modulate intent probabilities."""
     def __init__(self):
@@ -251,6 +299,8 @@ class V4(nn.Module):
     @classmethod
     def from_checkpoint(cls, state):
         model = cls()
+        if "proposal.duration" in state["model"]:
+            model.proposal = IntentProposal()
         model.milestone_one = state.get("milestone") == 1
         model.world.legacy_motion = "motion_version" not in state
         if "proposal.local_steering.weight" in state["model"]:

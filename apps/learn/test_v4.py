@@ -335,7 +335,7 @@ def test_teacher_route_seeds():
 
 
 def test_path_supervision():
-    """다른 제어가 같아도 1·4·8초의 위치·속도 오차를 학습하고 각도 한 바퀴는 같은 방향이다."""
+    """다른 제어가 같아도 1·3·5·8초의 위치·속도 오차를 학습하고 각도 한 바퀴는 같은 방향이다."""
     from traj.v4_train import coverage_loss
     controls = torch.zeros(1, 1, 80, 2)
     passed = torch.ones(1, 1, dtype=torch.bool)
@@ -343,10 +343,10 @@ def test_path_supervision():
     path = target.clone()
     path[..., 2] = 2*torch.pi
     assert coverage_loss(controls, controls, passed, path, target) < 1e-10
-    path[:, :, [9, 39, 79], :] += .1
+    path[:, :, [9, 29, 49, 79], :] += .1
     path.requires_grad_()
     coverage_loss(controls, controls, passed, path, target).backward()
-    assert (path.grad[:, :, [9, 39, 79], :] > 0).all()
+    assert (path.grad[:, :, [9, 29, 49, 79], :] > 0).all()
 
 
 def test_local_control_projection():
@@ -401,6 +401,31 @@ def test_verified_braking_alternative():
     accepted = coverage_loss(u, u, expert, paths, paths, safe)
     rejected = coverage_loss(u, u, expert, paths, paths, expert)
     assert accepted < rejected
+    order = torch.randperm(v4.K)
+    permuted = coverage_loss(u, u[:, order], expert[:, order], paths, paths[:, order], safe[:, order])
+    torch.testing.assert_close(permuted, accepted)
+
+
+def test_intent_targets():
+    """3초와 5초에 옆 차로 중심까지 이동하며, 선행차 감속에 반응하고 정지 요청을 유지한다."""
+    proposal = v4.IntentProposal()
+    o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+    ref = o["corridor"]
+    ref[..., 0], ref[..., 1], ref[..., 2], ref[..., 3] = ref[..., 4], 0., 1., 0.
+    ref[..., 8], ref[..., 9], ref[..., 15] = 3.5, -3.5, 20.
+    residual = torch.zeros(1, v4.K, 8, 2)
+    lateral, _ = proposal.lateral_profile(ref, ref[:, None, :8], residual[..., 0])
+    for side in (-1, 1):
+        shifts = side*lateral[0, proposal.side == side]
+        assert shifts[:, 2].max() == 3.5 and shifts[:, 2].min() < 3.5
+        assert (shifts[:, 4] == 3.5).all()
+    o["ego_hist"][:, -1, 3] = 12.
+    o["agents"].zero_()
+    free = proposal.requests(o, residual)
+    o["agents"][0, 0, -1, [0, 2, 4, 6]] = torch.tensor([30., 1., 6., 1.])
+    following = proposal.requests(o, residual)
+    assert (following < free).any()
+    assert (following[:, -1] <= 0).all()
 
 
 def test_empty_oracle_and_value():

@@ -50,24 +50,18 @@ def control_features(u):
 
 
 def coverage_loss(proposed, targets, passed, predicted_paths=None, paths=None, alternatives=None):
-    """Assign distinct queries, with equal normalized actuator ranges and 3x launch weight."""
+    """Match verified trajectories, using normalized actuator error only as an auxiliary cost."""
     cost = torch.cdist(control_features(proposed), control_features(targets)).square()
     cost = cost/(2*(targets.size(-2)+2*min(10, targets.size(-2))))
     if paths is not None:
-        # Compare matching horizons at 1, 4 and 8 s. Wrap headings across the branch cut.
-        pred = predicted_paths[:, :, None, (9, 39, 79), :4]
-        ref = paths[:, None, :, (9, 39, 79), :4]
+        # Compare matching horizons at 1, 3, 5 and 8 s. Wrap headings across the branch cut.
+        pred = predicted_paths[:, :, None, (9, 29, 49, 79), :4]
+        ref = paths[:, None, :, (9, 29, 49, 79), :4]
         dx, dy, yaw, dv = (pred-ref).unbind(-1)
-        seconds = dx.new_tensor([1., 4., 8.])
+        seconds = dx.new_tensor([1., 3., 5., 8.])
         residual = torch.stack((dx/seconds, dy/seconds, 2*(yaw*.5).sin(), dv), -1)
-        cost = cost + .1*F.smooth_l1_loss(residual, torch.zeros_like(residual),
+        cost = .02*cost + F.smooth_l1_loss(residual, torch.zeros_like(residual),
                                          reduction="none").mean((-1, -2))
-    if alternatives is not None:
-        # Preserve the two teacher braking seeds and the left/right approach
-        # when the measured branch passed. A failed intent gets no assignment.
-        passed = passed.clone()
-        for slot in (11, 13, 14, 15):
-            passed[:, slot] |= alternatives[:, slot]
     remaining = cost.detach().masked_fill(~passed[:, None], torch.inf)
     loss = cost.new_zeros(())
     for _ in range(targets.size(1)):
@@ -147,8 +141,12 @@ def losses(model, real, city):
     bce = F.binary_cross_entropy(heads[..., :4], safety, reduction="none")
     complete = city["completed"]
     value, preference = ranking(out["scores"], safety, quality, city, heads[..., 8])
+    anchored = isinstance(model.proposal, v4.IntentProposal)
+    if short and anchored:
+        # Eight-second measured progress, not a continuation return.
+        value = ((heads[..., 8]-quality[..., 0]).square()*complete).sum()/complete.sum().clamp_min(1)
     # Use the same expert-only validation objective for both experiments.
-    alternatives = city["passed"] if model.training and model.proposal.lane_response is not None else None
+    alternatives = city["passed"] if model.training and (anchored or model.proposal.lane_response is not None) else None
     terms = dict(
                 proposal=coverage_loss(proposed, u, city.get("expert", city["passed"]), predicted_paths, paths,
                                        alternatives),
@@ -330,8 +328,13 @@ def fit(args):
         model.world.temperature.fill_(1.)
     else:
         model = v4.V4()
-    if joint and args.short and model.proposal.local_steering is None:
+    if args.anchors and not isinstance(model.proposal, v4.IntentProposal):
+        model.proposal = v4.IntentProposal()
+    anchored = isinstance(model.proposal, v4.IntentProposal)
+    if joint and args.short and not anchored and model.proposal.local_steering is None:
         initialize_controls(model.proposal, city, args.seed)
+    if args.modes and anchored:
+        raise ValueError("--modes requires a free-knot checkpoint")
     if args.modes:
         initialize_modes(model.proposal, city)
     model.cuda()
@@ -341,10 +344,11 @@ def fit(args):
     if joint and args.short:
         model.milestone_one = True
         model.scorer.value_weight.fill_(0.)
-        groups.pop("value_head")
-        model.scorer.value_head.requires_grad_(False)
+        if not anchored:
+            groups.pop("value_head")
+            model.scorer.value_head.requires_grad_(False)
     if joint and args.resume:
-        if state["stage"] == "world":
+        if state["stage"] == "world" and not anchored:
             # The pretraining stage did not optimize the randomly initialized action head.
             torch.nn.init.normal_(model.proposal.actions.weight, std=.003)
             torch.nn.init.zeros_(model.proposal.actions.bias)
@@ -436,7 +440,9 @@ if __name__ == "__main__":
         p.add_argument("--"+key, type=Path, required=True)
     p.add_argument("--city", type=Path)
     p.add_argument("--short", action="store_true", help="8 s teacher without terminal returns")
-    p.add_argument("--modes", action="store_true", help="learn adjacent-lane and braking alternatives")
+    proposal = p.add_mutually_exclusive_group()
+    proposal.add_argument("--anchors", action="store_true", help="coupled intent decoder with bounded residuals")
+    proposal.add_argument("--modes", action="store_true", help="learn adjacent-lane and braking alternatives")
     p.add_argument("--resume", type=Path)
     p.add_argument("--epochs", type=int, default=16)
     p.add_argument("--steps", type=int, default=100)
@@ -446,6 +452,8 @@ if __name__ == "__main__":
     args = p.parse_args()
     if args.stage == "joint" and not args.city:
         p.error("--stage joint requires --city")
+    if args.anchors and args.stage != "joint":
+        p.error("--anchors requires joint training")
     if args.modes and not (args.stage == "joint" and args.short):
         p.error("--modes requires --stage joint --short")
     fit(args)
