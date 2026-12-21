@@ -100,6 +100,28 @@ class VectorCity(unittest.TestCase):
                 self.assertEqual(x, y)
         print("독립 실행과 교차 대조", sum(map(len, solo)), "표본")
 
+    def test_service_branch(self):
+        """[가상 시계](../src/city/policy_clock.hpp)의 분기는 같은 지연부터 재개하고 원본의 대기열을 바꾸지 않는다."""
+        with CityVec(2) as vec:
+            vec.configure(0, [*options("open", 850001, 1), "--policy-service-us", "[160000,180000,40000]"])
+            self.assertEqual(vec.step_until_policy(), [0])
+            vec.submit_actions(*fixed(1))
+            self.assertEqual(vec.step_until_policy(), [0])
+            self.assertAlmostEqual(vec.rows[0].t, .1)
+            vec.snapshot_copy(0, 1)
+            # 두 번째 작업 중 0.2초 장면이 0.3초 장면으로 교체된다.
+            for slot in (1, 0):
+                self.assertEqual(vec.step_until_policy(slots=[slot]), [slot])
+                vec.submit_actions(*fixed(1))
+                self.assertEqual(vec.step_until_policy(slots=[slot]), [slot])
+                self.assertAlmostEqual(vec.rows[0].t, .3)
+                self.assertAlmostEqual(vec.state(slot)["t"], .34)
+            # 입력이 끝난 뒤 고정 지연으로 돌아가면 서로 다른 조건이 섞인다.
+            vec.submit_actions(*fixed(1))
+            self.assertEqual(vec.step_until_policy(slots=[0]), [0])
+            with self.assertRaises(RuntimeError):
+                vec.submit_actions(*fixed(1))
+
     def test_snapshot_branch(self):
         """분기에서 지연과 레버 이력을 보존하고 전 후보가 탈락한 슬롯만 방향 지시를 취소하고 제동한다."""
         with CityVec(2) as vec:

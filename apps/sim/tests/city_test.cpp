@@ -2075,8 +2075,13 @@ void CityPolicyClock() {
         CHECK(delivered==std::vector<int64_t>({0,100000000}));
         CHECK(clock.request() && clock.request()->stamp==200000000 && clock.dropped==0);
     }
-    for(int latency:{0,48,350}) {
+    // 녹화에서는 연속 두 응답이 각각 300 ms 안에 도착해도 다음 응답을
+    // 기다리며 이전 장면이 만료됐다. 대기 중 교체된 장면에는 처리 시간을 쓰지 않는다.
+    const char* argv[]={"--graph","clock","--policy-service-us","[160000,180000,40000]"};
+    auto service=parse_options(int(std::size(argv)),argv,true).policy_service_ns;
+    const auto run=[&](int latency,bool recorded=false) {
         PolicyClock clock;clock.latency=latency*1000000LL;
+        if(recorded) clock.service_ns=service;
         std::vector<int> stamps,ages;
         mppi::State state;
         mppi::DirectDrive direct;
@@ -2085,23 +2090,29 @@ void CityPolicyClock() {
             stamps.push_back(int(a.stamp/1000000));
             mppi::receive_policy(state,a.reply,a.pose,a.stamp);
         };
-        for(int t=0;t<=720;t+=20) {
+        for(int t=0;t<=(recorded?380:720);t+=20) {
             const int64_t ns=t*1000000LL;
             clock.advance(ns,solve,deliver);
             if(t%100==0) {clock.offer(scene(t));clock.advance(ns,solve,deliver);}
             mppi::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
             const auto why=direct.select(f,state,ns,{});
             if(!state.answer) CHECK(why==mppi::Why::NoAnswer);
-            else if(latency==350) CHECK(why==mppi::Why::Stale && !direct.now);
+            else if(latency==350 || (recorded && t==320)) CHECK(why==mppi::Why::Stale && !direct.now);
             else {
                 CHECK(why==mppi::Why::Drives);
                 if(ages.size()<5) ages.push_back(int(std::lround(1000*f.answer_age_s)));
             }
         }
-        if(latency==350) {CHECK(stamps==std::vector<int>({0,300}));CHECK(clock.dropped==4);}
+        if(recorded) {
+            CHECK(stamps==std::vector<int>({0,100,300}));
+            CHECK(clock.dropped==1 && clock.consumed==3);
+        }
+        else if(latency==350) {CHECK(stamps==std::vector<int>({0,300}));CHECK(clock.dropped==4);}
         else if(latency==48) CHECK(ages==std::vector<int>({60,80,100,120,140}));
         else CHECK(ages==std::vector<int>({0,20,40,60,80}));
-    }
+    };
+    for(int latency:{0,48,350}) run(latency);
+    run(48,true);
 }
 
 // 같은 입력에서 한 프레임의 조향 지연, 단독 차량의 관절각, 태그축 상태별 회전 응답을 비교한다.

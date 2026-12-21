@@ -333,6 +333,7 @@ void CitySim::reset() {
     road_grade_.reset();grade_=0;
     powertrain_.reset(v_,cfg_.start_gear,cfg_.rig_mass_kg,cfg_.trailer,cfg_.tag_down,cfg_.actuation_delay_ms/1000,control_dt);
     policy_clock_={};policy_clock_.latency=std::llround(cfg_.policy_latency_ms*1e6);
+    policy_clock_.service_ns=cfg_.policy_service_ns;
     policy_.reset();stack_turn_=false;
     if(!cfg_.in_process && !cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
@@ -2420,6 +2421,11 @@ void CitySim::finish() {
     m["execution"]={{"control",cfg_.control_mode()},{"ets2_parity",cfg_.ets2_parity},
                     {"policy_latency_ms",cfg_.policy_latency_ms},{"actuation_delay_ms",cfg_.actuation_delay_ms},
                     {"sample_every_s",cfg_.sample_every_s},{"driver_taps",false},{"rig",m["rig"]}};
+    if(cfg_.policy_service_ns) {
+        m["execution"]["policy_latency_ms"]=nullptr;
+        m["execution"]["policy_service_samples"]=cfg_.policy_service_ns->size();
+        m["execution"]["policy_service_used"]=policy_clock_.consumed;
+    }
     if(cfg_.start_applied)
         m["execution"]["start_base"]={{"x",cfg_.start_x},{"y",cfg_.start_y},{"yaw_deg",cfg_.start_heading_deg},
             {"steering_applied",*cfg_.start_applied},{"speed_kmh",cfg_.start_speed_kmh}};
@@ -2439,7 +2445,7 @@ void CitySim::finish() {
     }
     m["actuation_delay_ms"]=cfg_.actuation_delay_ms;
     if(has_policy()) {
-        m["policy"]["latency_ms"]=cfg_.policy_latency_ms;
+        m["policy"]["latency_ms"]=m["execution"]["policy_latency_ms"];
         m["policy"]["dropped"]=policy_clock_.dropped;
         for(const auto& [age,count]:planner_->age_ms) m["policy"]["age_ms"][std::to_string(age)]=count;
     }
@@ -2503,7 +2509,11 @@ void CitySim::write_samples_meta() const {
     nlohmann::json m;
     m["rig"]={{"trailer",cfg_.trailer},{"tag_down",cfg_.tag_down},{"mass_kg",cfg_.rig_mass_kg},
               {"front_m",ego_front},{"wheelbase_m",control_wheelbase},{"hitch_m",hitch_m_},{"l2_m",trailer_axle_m_}};
-    m["actuation_delay_ms"]=cfg_.actuation_delay_ms;m["policy_latency_ms"]=cfg_.policy_latency_ms;
+    m["actuation_delay_ms"]=cfg_.actuation_delay_ms;
+    if(cfg_.policy_service_ns) {
+        m["policy_latency_ms"]=nullptr;
+        m["policy_service_samples"]=cfg_.policy_service_ns->size();
+    } else m["policy_latency_ms"]=cfg_.policy_latency_ms;
     m["format"]="ets2-scene-samples";m["version"]=2;
     m["map"]=cfg_.map_name.empty()?std::filesystem::path(cfg_.graph_file).stem().string():cfg_.map_name;
     m["seed"]=cfg_.seed;m["commit"]=commit;m["commit_dirty"]=dirty;

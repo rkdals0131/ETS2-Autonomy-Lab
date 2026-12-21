@@ -287,13 +287,30 @@ def regression(plant_exe, drive_exe):
                 raise AssertionError((source, normal))
 
 
-def policy_receipts(bag, policy):
+def service_us(stamp_ns, answer_ns, previous_ns):
+    """The virtual worker already queues behind the previous answer."""
+    duration = answer_ns-max(stamp_ns, previous_ns)
+    if duration < 0:
+        raise ValueError("Policy timestamps are out of order")
+    return round(duration/1000)
+
+
+def policy_audit(bag, policy):
     """Join each decision once to the last drive state at receipt, not to a future actuator command."""
     import gzip
 
     states = {}
+    times = []
+    fines = None
     latest = None
-    for t, topic, msg in messages(bag, "drive/state planning/mppi"):
+    for t, topic, msg in messages(bag, "drive/state planning/mppi game/events"):
+        if topic == "game/events":
+            event = json.loads(msg.data)
+            if fines is None:
+                fines = set()
+            if event.get("id") == "player.fined":
+                fines.add((event["frame_id"], event["seq"]))
+            continue
         if topic == "drive/state":
             latest = t, msg.armed, msg.active
             continue
@@ -305,7 +322,10 @@ def policy_receipts(bag, policy):
         if latest and t-latest[0] <= .1:
             status = ("active" if latest[2] else "armed") if latest[1] else "disarmed"
         step = answer["policy_step"]
-        states.setdefault(step, (status, answer["branch"], answer["choice"]))
+        if step not in states:
+            states[step] = status, answer["branch"], answer["choice"]
+            if "answer_ns" in answer and "stamp_ns" in answer:
+                times.append((step, answer["stamp_ns"], answer["answer_ns"]))
     if not states:
         raise ValueError(f"No /ets2/planning/mppi answers for {policy.name}")
     counts = collections.defaultdict(lambda: dict(answers=0, all_zero=0, drivable_all=0, drivable_above_90_kmh=0))
@@ -324,7 +344,18 @@ def policy_receipts(bag, policy):
                     count["drivable_above_90_kmh"] += row["corridor_meta"][3]*3.6 > 90
     if states:
         raise ValueError("Missing policy decisions in log")
-    return dict(counts)
+    timing = None
+    if times:
+        # A missing answer must not make the entire wait look like processing time.
+        times.sort()
+        service = [service_us(s, end, previous)/1000
+                   for (i, _, previous), (j, s, end) in zip(times, times[1:]) if i+1 == j]
+        elapsed = np.array([(end-s)*1e-6 for _, s, end in times])
+        timing = dict(answers=len(times), latency_p99_ms=float(np.percentile(elapsed, 99)),
+                      over_300_ms=int((elapsed > 300).sum()), consecutive_pairs=len(service),
+                      service_p99_ms=float(np.percentile(service, 99)) if service else None)
+    return dict(policy_at_receipt=dict(counts), policy_timing=timing,
+                game_fine=None if fines is None else len(fines))
 
 
 def event_comparison(logs, episodes, policy=()):
@@ -357,6 +388,7 @@ def event_comparison(logs, episodes, policy=()):
         game[why] = sum("MPPI does not drive: "+why in s for s in drive)
     sil = collections.Counter()
     runs = 0
+    terminations = 0
     for path in episodes:
         with path.open(encoding="utf8") as stream:
             for line in stream:
@@ -365,13 +397,22 @@ def event_comparison(logs, episodes, policy=()):
                     raise ValueError(f"{path} predates drive_events; replay before comparison")
                 sil.update(episode["drive_events"])
                 sil["activate_presses"] += episode.get("toll", {}).get("activate_presses", 0)
+                if episode.get("end_reason"):
+                    terminations += 1
+                    sil["left_strip"] += episode["end_reason"] == "left_strip"
                 runs += 1
     if not runs:
         raise ValueError("No simulation episodes")
     result = dict(runs=runs, game=game, sil={key: sil[key] for key in game},
                   missing_in_sil=[key for key, value in game.items() if value and not sil[key]])
+    # A strip ending is a simulator outcome. Fines are issued only by the game.
+    result["sil"]["left_strip"] = sil["left_strip"] if terminations == runs else None
+    game.update(left_strip=None, game_fine=None)
+    result["sil"]["game_fine"] = None
     if policy:
-        result["policy_at_receipt"] = policy_receipts(*policy)
+        audit = policy_audit(*policy)
+        game["game_fine"] = audit.pop("game_fine")
+        result.update(audit)
     return result
 
 

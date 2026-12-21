@@ -21,12 +21,15 @@ import bag_parity as bp
 class BagParityTest(unittest.TestCase):
     def test_receipt_state(self):
         """정책 로그와 bag을 단계 번호로 연결해 중복 수신, 해제 상태와 상태 유실을 구분한다.
+        앞 응답을 기다린 시간이 다음 처리 시간에 중복되지 않아야 한다.
         [수신 시점 집계](sil_replay.py)
         """
         import gzip
 
         def answer(step):
+            stamp = (step-1)*100_000_000
             return SimpleNamespace(data=json.dumps(dict(kind="answer", policy_step=step, policy_log="p.gz",
+                                                        stamp_ns=stamp, answer_ns=step*160_000_000,
                                                         branch="v3-hybrid", choice=-1)))
 
         rows = [(0., "drive/state", SimpleNamespace(armed=False, active=False)),
@@ -39,7 +42,10 @@ class BagParityTest(unittest.TestCase):
                 for step, mask in [(2, [1, 4]), (1, [6, 2]), (3, [1, 1]), (4, [4, 4])]:
                     print(json.dumps(dict(policy_step=step, branch="v3-hybrid", choice=-1, zero_mask=mask,
                                           corridor_meta=[220., 10000., 10000., 32.])), file=stream)
-            counted = bp.sil_replay.policy_receipts(Path(tmp), path)
+            audit = bp.sil_replay.policy_audit(Path(tmp), path)
+            counted = audit["policy_at_receipt"]
+        self.assertAlmostEqual(audit["policy_timing"]["service_p99_ms"], 160.)
+        self.assertIsNone(audit["game_fine"])
         self.assertEqual(counted["disarmed"]["drivable_all"], 1)
         self.assertEqual(counted["active"]["drivable_all"], 0)
         self.assertEqual(counted["active"]["all_zero"], 1)

@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace city {
 
@@ -13,6 +15,10 @@ public:
     struct Scene {int64_t stamp; nlohmann::json data;};
     struct Answer {int64_t stamp,ready; nlohmann::json pose,reply;double speed;};
     int64_t latency=0;
+    // Branches share the recording but advance independently. A superseded
+    // scene has not run on the worker and consumes no service time.
+    std::shared_ptr<const std::vector<int64_t>> service_ns;
+    size_t consumed=0;
     int dropped=0;
 
     void offer(Scene scene) {
@@ -27,7 +33,12 @@ public:
     void submit(nlohmann::json reply) {
         const auto& s=*request();
         const auto start=std::max(free_at_,s.stamp);
-        running_=Answer{s.stamp,start+latency,s.data.at("pose"),std::move(reply),s.data.at("ego").at("v")};
+        if(service_ns && consumed>=service_ns->size())
+            throw std::runtime_error("Policy service time recording ended before the episode");
+        const int64_t duration=service_ns?(*service_ns)[consumed]:latency;
+        if(start>INT64_MAX-duration) throw std::overflow_error("Policy response time overflow");
+        running_=Answer{s.stamp,start+duration,s.data.at("pose"),std::move(reply),s.data.at("ego").at("v")};
+        if(service_ns) ++consumed;
         started_.reset();
     }
 

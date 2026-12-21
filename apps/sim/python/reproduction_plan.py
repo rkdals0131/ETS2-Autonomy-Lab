@@ -134,6 +134,35 @@ def recorded_starts(frame_ids, begin, end, *, towing=False):
         yield frame, start, state.speed_mps*3.6, options
 
 
+def apply_recorded_latency(runs):
+    """Replay worker service times from the first Dec 21 stale burst, without replaying the decisions."""
+    from sil_replay import messages, service_us
+
+    # Start ten 10 Hz requests before the first expired scene (step 1059).
+    first = 1049
+    seconds = max(int(r["args"][r["args"].index("--seconds")+1]) for r in runs)
+    service = []
+    previous = None
+    for _, _, msg in messages(BAG, "planning/mppi"):
+        item = json.loads(msg.data)
+        if item.get("kind") != "answer" or item.get("policy_log") != "mppi-20261221-221339.jsonl.gz":
+            continue
+        step = item["policy_step"]
+        if step >= first:
+            if previous is None or step != first+len(service):
+                raise ValueError("Missing policy timing in the Dec 21 recording")
+            service.append(service_us(item["stamp_ns"], item["answer_ns"], previous))
+            if len(service) == 10*seconds+1:
+                break
+        previous = item["answer_ns"]
+    else:
+        raise ValueError("Recording does not cover the requested duration")
+    timings = json.dumps(service, separators=(",", ":"))
+    for row in runs:
+        row["args"].extend(["--policy-service-us", timings])
+        row["name"] += "-latency"
+
+
 def cases(folder, *, delayed_merge=False, recorded_approach=False, recorded_corner=False):
     if recorded_corner:
         strip = read(folder/"corner"/"corner.strip.json")
@@ -207,6 +236,7 @@ if __name__ == "__main__":
     group.add_argument("--delayed-merge", action="store_true", help="only German 7 s payment and two merging cars")
     group.add_argument("--recorded-approach", action="store_true", help="start from measured German booth approach poses")
     group.add_argument("--recorded-corner", action="store_true", help="8 s from the laden truck's measured turn exit")
+    parser.add_argument("--recorded-latency", action="store_true", help="apply Dec 21 service times to policy runs")
     parser.add_argument("--game", default=strips.DEFAULT_GAME)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -218,5 +248,7 @@ if __name__ == "__main__":
         prepare(args.maps.resolve(), args.game)
     plan = list(cases(args.maps, delayed_merge=args.delayed_merge, recorded_approach=args.recorded_approach,
                       recorded_corner=args.recorded_corner))
+    if args.recorded_latency:
+        apply_recorded_latency(plan)
     with args.out.open("x", encoding="utf8") as output:
         json.dump({"runs": plan}, output, indent=1)

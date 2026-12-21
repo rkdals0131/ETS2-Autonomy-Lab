@@ -194,13 +194,13 @@ def record_run(history, args, run, started, code, failed=False):
     for key in ("all_zero", "edge_events_5cm", "speed_samples"):
         if key in m.get("policy", {}):
             metrics[key] = m["policy"][key]
-    if getattr(args, "summary_only", False):
-        with (args.summary_root.parent / "episodes.jsonl").open("a", encoding="utf8") as summary:
-            summary.write(json.dumps(dict(name=run["name"], **metrics), ensure_ascii=False)+"\n")
     if 'gate_frames' in m.get('policy', {}):
         metrics['gate_frames'] = m['policy']['gate_frames']
         metrics['age_ms'] = m['policy'].get('age_ms', {})
         metrics['dropped'] = m['policy'].get('dropped', 0)
+    if getattr(args, "summary_only", False):
+        with (args.summary_root.parent / "episodes.jsonl").open("a", encoding="utf8") as summary:
+            summary.write(json.dumps(dict(name=run["name"], **metrics), ensure_ascii=False)+"\n")
     error = ''
     if code or failed or not metrics.get('end_reason') or m.get('end_reason','').startswith(('policy_error:', 'provider_error:')):
         error = m.get('end_reason') or f'exit {code}'

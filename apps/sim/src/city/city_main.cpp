@@ -10,6 +10,7 @@
 //            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
 //            [--rig solo|solo-lowered|single|single-lowered] [--mass-kg kg] [--start-gear SDK] [--actuation-delay-ms 0] [--policy-latency-ms 0]
+//            [--policy-service-us <JSON array of measured worker times>]
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
 //             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
@@ -45,8 +46,10 @@ int main(int argc,char** argv) {
         const auto cfg=city::parse_options(argc-1,argv+1);
         const auto rig=cfg.trailer?(cfg.tag_down?"single-lowered":"single"):(cfg.tag_down?"solo-lowered":"solo");
         city::CitySim sim(cfg);
-        std::cout<<"제어 "<<cfg.control_mode()<<" / 주기 "<<cfg.sample_every_s<<" s / 정책 지연 "<<cfg.policy_latency_ms
-                 <<" ms / 명령 지연 "<<cfg.actuation_delay_ms<<" ms / 차량 "<<rig<<" / 운전자 가속 입력 꺼짐"<<std::endl;
+        std::cout<<"제어 "<<cfg.control_mode()<<" / 주기 "<<cfg.sample_every_s<<" s / 정책 지연 ";
+        if(cfg.policy_service_ns) std::cout<<"처리 시간 "<<cfg.policy_service_ns->size()<<"건";
+        else std::cout<<cfg.policy_latency_ms<<" ms";
+        std::cout<<" / 명령 지연 "<<cfg.actuation_delay_ms<<" ms / 차량 "<<rig<<" / 운전자 가속 입력 꺼짐"<<std::endl;
         std::cout<<"Graph: "<<sim.graph().lanes.size()<<" lanes, "<<sim.graph().conflicts.size()<<" conflicts ("<<sim.graph().dump_prefabs<<" prefabs from the dump, "
                  <<sim.graph().geometric_conflicts<<" geometric), "<<sim.graph().signals.size()<<" signals"<<std::endl;
         sim.reset();

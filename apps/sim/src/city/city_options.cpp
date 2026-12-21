@@ -168,6 +168,20 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     cfg.map_name=get("--map-name");cfg.commit=get("--commit");cfg.commit_dirty=get("--commit-dirty","0")=="1";
     cfg.provider_pipe=get("--provider-pipe");
     cfg.traj_policy=get("--traj-policy");cfg.direct_control=opt.count("--direct-control")>0;
+    if(opt.count("--policy-service-us")) {
+        const auto values=nlohmann::json::parse(opt.at("--policy-service-us"));
+        if(cfg.traj_policy.empty() || !values.is_array() || values.empty())
+            throw std::invalid_argument("--policy-service-us needs a trajectory policy and a nonempty JSON array");
+        std::vector<int64_t> ns;
+        ns.reserve(values.size());
+        for(const auto& v:values) {
+            if(!v.is_number_unsigned() || v.get<uint64_t>()>uint64_t(INT64_MAX/1000))
+                throw std::invalid_argument("Policy service times must be nonnegative whole microseconds");
+            ns.push_back(v.get<int64_t>()*1000);
+        }
+        cfg.policy_service_ns=std::make_shared<const std::vector<int64_t>>(std::move(ns));
+        cfg.ets2_parity=false; // Retain the 10 Hz cadence and 18 ms command delay, mark the different timing.
+    }
     // The provider runs as a child process: absolute paths.
     for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
         if(!path->empty()) *path=std::filesystem::absolute(*path).string();

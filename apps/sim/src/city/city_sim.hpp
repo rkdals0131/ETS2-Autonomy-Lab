@@ -47,6 +47,7 @@ struct CityConfig {
     bool trailer=true,tag_down=false;
     int start_gear=0;
     double actuation_delay_ms=0,policy_latency_ms=0;
+    std::shared_ptr<const std::vector<int64_t>> policy_service_ns;
     double episode_s=900;
     uint64_t seed=1;
     bool traffic=true;TrafficParams traffic_params;

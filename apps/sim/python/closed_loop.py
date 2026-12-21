@@ -740,8 +740,10 @@ def summary(args):
             continue
         rig = cfg["rig"]
         vehicle = ("single" if rig["trailer"] else "solo") + ("-lowered" if rig["tag_down"] else "")
+        latency = (f"시계열 {cfg['policy_service_used']}건" if "policy_service_used" in cfg
+                   else cfg["policy_latency_ms"])
         lines.append(f"| {row['name']} | {cfg.get('branch', row['policy'])} | {cfg['control']} | {cfg['sample_every_s']} | "
-                     f"{cfg['policy_latency_ms']} / {cfg['actuation_delay_ms']} | {vehicle} {rig['mass_kg']} kg | "
+                     f"{latency} / {cfg['actuation_delay_ms']} | {vehicle} {rig['mass_kg']} kg | "
                      f"{'켜짐' if cfg['driver_taps'] else '꺼짐'} |")
     lines[:0] = quality.table(scorecard)
     if prefixes:
