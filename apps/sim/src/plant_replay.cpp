@@ -59,8 +59,11 @@ struct Rollout {
         tractor.applied=f.applied;tractor.x=f.x;tractor.y=f.y;tractor.yaw=f.yaw;tractor.hitch=f.hitch;
         power.reset(v,f.gear,f.mass,f.trailer,f.lowered,0,.02);
         power.gear=f.gear;power.reverse=(f.gear?f.gear:f.display)<0;
+        if(!f.gear) power.select_launch_gear(f.display);
         reverse_presses=f.reverse_presses;up_presses=f.up_presses;
         power.launch=f.clutch>.8 && f.gear!=0 && f.gas>0 && sim::Powertrain::shaft_rpm(v,f.gear)<f.rpm;
+        // A replay window starting in motion is already past initial clutch take-up.
+        if(power.launch && v>.1) power.slip_s=.4;
         power.rpm=f.rpm;power.torque=f.torque;
         power.applied={f.gas,f.brake,f.ret};
         power.braking=power.service(v,f.brake);

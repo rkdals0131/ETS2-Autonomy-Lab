@@ -63,15 +63,22 @@ struct Powertrain {
     }
 
     SdkAcceleration acceleration;
-    double mass=20300,rpm=550,torque=0,shift_s=0,braking=0,retarding=0;
+    double mass=20300,rpm=550,torque=0,shift_s=0,braking=0,retarding=0,slip_s=0;
     bool trailer=true,lowered=false,launch=false,reverse=false;
-    int gear=0,next_gear=0;
+    int gear=0,next_gear=0,launch_gear=4;
     Pedals applied;
     CommandDelay<Pedals> delay;
 
+    // The SDK engine gear can be neutral while the display retains the selected
+    // launch ratio. Never carry a cruising gear or reverse into a forward start.
+    void select_launch_gear(int selected) {
+        const int automatic=trailer?4:5;
+        launch_gear=selected>=2 && selected<=automatic?selected:automatic;
+    }
     void reset(double v,int initial,double kg,bool towing,bool tag_down,double delay_s,double dt) {
         *this=Powertrain{};
         trailer=towing;lowered=tag_down;mass=kg;
+        select_launch_gear(initial);
         gear=initial;reverse=gear<0;
         if(!gear && v>0) {
             gear=4;
@@ -94,12 +101,13 @@ struct Powertrain {
         // 첫 기록에서 단독 5단은 브레이크 0.11에도 공회전이 유지되고 약 0.15에서
         // 중립으로 빠진다. 트레일러를 단 3단은 약 0.11에서 클러치가 열린다.
         if((v==0 && u.throttle==0) || (rev<650 && u.brake>=(trailer?.11:.14))) {
+            if(gear>0) select_launch_gear(gear);
             gear=next_gear=0;shift_s=0;launch=false;
             return;
         }
         if(shift_s>0) return;
         if(!gear) {
-            if(u.throttle>0) {gear=reverse?-1:trailer?4:5;shift_s=.18;launch=true;}
+            if(u.throttle>0) {gear=reverse?-1:launch_gear;shift_s=.18;launch=true;}
             return;
         }
         if(reverse || launch) return;
@@ -153,7 +161,8 @@ struct Powertrain {
         // 출발 중에는 엔진이 먼저 회전하고 클러치는 천천히 맞물린다.
         if(rev>=rpm || (rev>=500 && u.throttle==0)) launch=false;
         const double free_rpm=550+900*std::min(.5,u.throttle);
-        if(launch) rpm=std::lerp(rpm,free_rpm,1-std::exp(-dt/.15));
+        if(launch && !reverse && shift_s>0) rpm=550;
+        else if(launch) rpm=std::lerp(rpm,free_rpm,1-std::exp(-dt/.15));
         // 공회전 목표는 550 rpm이다. 제동 부하로 실제 엔진 회전수가 내려가는 폭은 별도로 추정하지 않는다.
         else if(next_gear) rpm=std::max(550.,std::lerp(rev,shaft_rpm(v,next_gear),1.-shift_s/.45));
         else rpm=std::max(550.,rev);
@@ -166,7 +175,9 @@ struct Powertrain {
         constexpr double full[]{.1,.4,1,1,.82,.72,.4,.1};
         const double friction=215.1+.0512*rpm;
         const double gas=applied.throttle;
-        const double maximum=2700*table(rpm,axis,full);
+        // Full-pedal launch with a slipping clutch peaked at 2977-2979 Nm
+        // on both Dec 17 and Dec 21. Keep the measured locked-gear curve.
+        const double maximum=(launch && !reverse?2980.:2700.)*table(rpm,axis,full);
         // 033429 저속 정속 구간에서는 794 rpm, 스로틀 0.043에서 약 +30 Nm다.
         // 1,000 rpm 아래의 작은 입력에 보조 토크가 붙고 부하가 커지면 전부하 표로 수렴한다.
         const double assist=14*std::max(0.,1000-rpm)*std::min(gas,.1)*std::clamp((.4-gas)/.3,0.,1.);
@@ -174,11 +185,16 @@ struct Powertrain {
         const double rise=std::lerp(1700.,3600.,std::clamp((rpm-800)/450,0.,1.));
         // 가속 페달 상승 응답과 토크 상승률 한계를 분리한다 (acc/results/actuator_lag.json).
         const double response=std::lerp(torque,demand,1-std::exp(-dt/.12));
-        torque=std::min({demand,response,torque+dt*(torque>1800?2000:rise)});
+        // With the clutch slipping at launch, engine torque responds to
+        // the filtered pedal before torque reaches the wheels. A locked
+        // driveline's rise limit here would delay clutch take-up twice.
+        torque=launch && !reverse && !cut ? demand :
+            std::min({demand,response,torque+dt*(torque>1800?2000:rise)});
         const double ratio=Powertrain::ratio(next_gear && !cut?next_gear:gear)*final_drive;
         const double resistance=(trailer?.0077:.0072)*mass*gravity+3*v*v;
         const bool coupled=gear && !cut;
         const bool locked=coupled && !launch;
+        slip_s=coupled && launch?slip_s+dt:0.;
         double drive=0;
         if(locked) {
             // 회전수가 공회전보다 낮아지면 조속기가 토크를 올린다. 제동에서도 같은 식을 쓴다.
@@ -188,7 +204,11 @@ struct Powertrain {
         } else if(coupled) {
             // 두 기록에서 클러치가 열려 있는 저속 출발의 구동력은, 전진 시 완전히
             // 연결했을 때의 약 0.3~0.6배다. R1은 높은 감속비로 더 적게 전달한다.
-            const double transfer=std::lerp(.30,.55,std::clamp(rev/rpm,0.,1.))*(reverse?.5:1.);
+            // In both recorded launches almost no wheel torque is available
+            // for the first 0.1 s after engine torque returns. The clutch
+            // starts to transmit over the next 0.3 s.
+            const double fill=reverse?.5:std::clamp((slip_s-.10)/.30,0.,1.);
+            const double transfer=std::lerp(.30,.55,std::clamp(rev/rpm,0.,1.))*fill;
             // R1 launches against the idle governor. Without this torque the
             // slipping clutch can stall forever at small positive pedal inputs.
             const double idle=reverse && gas>0 ? std::clamp(15*(550.-rev),0.,800.) : 0.;
@@ -207,6 +227,7 @@ struct Powertrain {
         const double drag=std::max(0.,-drive)/effective_mass;
         const double overlap=trailer?low*drag*std::min(u.brake/.1,1.):0.;
         const double service_target=std::max(0.,service(v,u.brake)-overlap);
+        if(v==0 && launch && u.brake==0 && !reverse) braking=0;
         braking=std::lerp(braking,service_target,1-std::exp(-dt/.30));
         const double decel=std::max(eb,braking)+retarding;
         const double force=(drive-resistance)/effective_mass-decel-gravity*std::sin(pitch);

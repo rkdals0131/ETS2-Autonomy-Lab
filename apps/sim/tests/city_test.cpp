@@ -1834,6 +1834,17 @@ void CityStripMatch() {
 // 실측 기준은 docs/vehicle/31_plant_parameters.md의 공차 타력, 리타더, 서비스 제동이다.
 // 고정 속도에서 응답이 안정된 뒤의 값과 감속 중 구간 평균을 구분한다.
 void CityPowertrain() {
+    // 녹화 12/17과 12/21에서 제동 직후 중립으로 빠져도 선택한 출발 단은 유지된다.
+    // 3단 재출발을 전부 4단으로 바꾸면 짧은 두 번째 페달에서 구동력이 부족하다.
+    for(int selected:{3,4,5}) {
+        sim::Powertrain p;
+        double v=0,a=0;
+        p.reset(v,selected,selected==5?11967.:25756.,selected!=5,false,0,.02);
+        for(int i=0;i<25;++i) p.advance(v,a,{0,.2},0,.02);
+        CHECK(p.gear==0 && v==0);
+        for(int i=0;i<30;++i) p.advance(v,a,{1},0,.02);
+        CHECK(p.gear==selected && v>0);
+    }
     const auto steady=[](double kmh,int gear,bool trailer,sim::Pedals u,double pitch=0.,double kg=0.) {
         sim::Powertrain p;
         p.reset(kmh/3.6,gear,kg?kg:trailer?20300.:11967.,trailer,false,0,.02);
