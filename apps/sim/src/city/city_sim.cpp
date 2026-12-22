@@ -1482,7 +1482,7 @@ bool CitySim::step() {
 
 // The injections whose time has come (CityConfig::injections): triggered at their time or by the
 // front bumper within near_m of their point, put on delay_s later; tried every frame until there is room
-// (20 s at most), the outcome kept for metrics.json.
+// (wait_s at most), the outcome kept for metrics.json.
 void CitySim::inject_due() {
     if(injecting_.empty()) return;
     const double fx=x_+ego_front*std::cos(yaw_),fy=y_+ego_front*std::sin(yaw_);
@@ -1499,7 +1499,7 @@ void CitySim::inject_due() {
         if(!movers) movers=ego_movers();
         std::string error;
         const bool put=traffic_.inject(s,in.id,*movers,&error);
-        if(!put && t_-in.due<20 && error.rfind("no lane",0)!=0) {in.last_error=error;continue;}
+        if(!put && t_-in.due<s.wait_s && error.rfind("no lane",0)!=0) {in.last_error=error;continue;}
         in.done=true;
         nlohmann::json r{{"name",s.name},{"id",in.id},{"trigger_t",round_to(in.trigger_t,.01)},{"t",put?nlohmann::json(round_to(t_,.01)):nlohmann::json()}};
         if(put) {

@@ -106,7 +106,7 @@ def prepare_dense(folder, game):
     raise ValueError("Missing the recorded Dec 22 route")
 
 
-def dense_cases(folder, density, seeds):
+def dense_cases(folder, density, seeds, spacing):
     """Congested approaches: a left change beside a slow column, a signal queue and a busy priority road."""
     traffic = ["--density", str(density), "--spawn-route", "1200", "--spawn-branch", "700", "--ai-speed", "map"]
     for name in DENSE:
@@ -128,10 +128,12 @@ def dense_cases(folder, density, seeds):
             start, speed = [p[0], p[1], math.degrees(yaw)], 45
             column = []
             for k in (-2, -1, 0, 1, 4, 5, 6, 7):
-                lane, s = left, 10+20*k
-                while s < 0:
-                    lane = next(l for l in lanes.values() if lane["id"] in l["next"])
-                    s += lane["length_m"]
+                lane, s = left, 10+spacing*k
+                while s < 0 and lane:
+                    lane = next((l for l in lanes.values() if lane["id"] in l["next"]), None)
+                    s += lane["length_m"] if lane else 0
+                if not lane:
+                    continue  # upstream of the extracted road
                 while s > lane["length_m"]:
                     s -= lane["length_m"]
                     lane = lanes[lane["next"][0]]
@@ -142,7 +144,7 @@ def dense_cases(folder, density, seeds):
                     if not lane["route_item"] or lane["kind"] != "road" or not any(uid in n for n in lane["next"]):
                         continue
                     x, y = lane["points"][-1][:2]
-                    queue.extend(f"lane={lane['id']};back={3+8*k};near={x},{y},220;initial=0;speed=60;"
+                    queue.extend(f"lane={lane['id']};back={3+8*k};near={x},{y},220;initial=0;speed=60;wait=2;"
                                  f"name=queue-{lane['rank']}-{k}" for k in range(3))
             cases = {"blocked": column, "queue": column+queue}
             extra = []
@@ -323,6 +325,7 @@ if __name__ == "__main__":
     group.add_argument("--recorded-corner", action="store_true", help="8 s from the laden truck's measured turn exit")
     group.add_argument("--dense", action="store_true", help="Dec 22 congested exit and yield approaches")
     parser.add_argument("--density", type=float, default=15, help="vehicles per lane km for --dense")
+    parser.add_argument("--column-spacing", type=float, default=20, help="metres between the column's vehicles for --dense")
     parser.add_argument("--seeds", type=int, nargs="+", default=[61222, 61223, 61224, 61225], help="seeds for --dense")
     parser.add_argument("--recorded-latency", action="store_true", help="apply Dec 21 service times to policy runs")
     parser.add_argument("--game", default=strips.DEFAULT_GAME)
@@ -335,7 +338,7 @@ if __name__ == "__main__":
     if args.prepare:
         (prepare_dense if args.dense else prepare)(args.maps.resolve(), args.game)
     if args.dense:
-        plan = list(dense_cases(args.maps, args.density, args.seeds))
+        plan = list(dense_cases(args.maps, args.density, args.seeds, args.column_spacing))
     else:
         plan = list(cases(args.maps, delayed_merge=args.delayed_merge, recorded_approach=args.recorded_approach,
                           recorded_corner=args.recorded_corner))

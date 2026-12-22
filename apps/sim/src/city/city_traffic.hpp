@@ -152,10 +152,11 @@ struct Injection {
     std::string lane;double back_m=NAN,s=NAN;
     double x=NAN,y=NAN,heading_deg=NAN;
     double at_s=NAN,near_x=NAN,near_y=NAN,near_m=NAN,delay_s=0;
+    double wait_s=20;        // how long it waits for room at its place
     double speed_kmh=40;int kind=0;double length_m=NAN;bool standing=false;
     double initial_kmh=NAN;  // measured initial state, independent of the desired speed
 };
-// "lane=<id>;back=<m>|s=<m>|pos=<x>,<y>,<heading_deg>;at=<s>|near=<x>,<y>,<m>;delay=<s>;speed=<km/h>;kind=car|van|bus;
+// "lane=<id>;back=<m>|s=<m>|pos=<x>,<y>,<heading_deg>;at=<s>|near=<x>,<y>,<m>;delay=<s>;wait=<s>;speed=<km/h>;kind=car|van|bus;
 // length=<m>;initial=<km/h>;stand=1;name=<text>"; throws on a bad key or value.
 Injection parse_injection(const std::string& text);
 

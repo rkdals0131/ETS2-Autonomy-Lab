@@ -878,6 +878,7 @@ Injection parse_injection(const std::string& text) {
             else if(k=="at") in.at_s=std::stod(v);
             else if(k=="near") {const auto n=numbers(v);if(n.size()!=3) throw std::runtime_error("near needs x,y,m");in.near_x=n[0];in.near_y=n[1];in.near_m=n[2];}
             else if(k=="delay") in.delay_s=std::stod(v);
+            else if(k=="wait") in.wait_s=std::stod(v);
             else if(k=="speed") in.speed_kmh=std::stod(v);
             else if(k=="initial") {
                 in.initial_kmh=std::stod(v);
