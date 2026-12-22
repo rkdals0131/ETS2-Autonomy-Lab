@@ -104,6 +104,23 @@ inline AccMpc::Output actuators(AccMpc::Output out,bool enabled,bool auxiliary) 
     return out;
 }
 
+// The request's rise is limited, its fall never is: braking harder always passes at once.
+// The jerk ACC systems keep to (ISO 15622): 5 m/s^3 up to 5 m/s, 2.5 m/s^3 from 20 m/s.
+class RequestRise {
+public:
+    static double jerk_mps3(double speed) {return 5-2.5*std::clamp((std::abs(speed)-5)/15,0.,1.);}
+    double update(double request,double speed,double dt) {
+        if(!std::isfinite(request)) {reset();return request;}
+        // From a standstill the brake hold ends at once.
+        if(std::abs(speed)<AccMpc::standstill_mps && last_<0) last_=0;
+        if(std::isfinite(last_) && std::isfinite(dt)) request=std::min(request,last_+jerk_mps3(speed)*std::max(0.,dt));
+        return last_=request;
+    }
+    void reset() {last_=NAN;}
+private:
+    double last_=NAN;
+};
+
 struct Adjustments {
     bool vehicle_brake=false,arrival_hold=false,curve_floor=false;
 };

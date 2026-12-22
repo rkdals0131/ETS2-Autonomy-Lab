@@ -537,6 +537,30 @@ TEST(MppiDrive,ClosingOnAMovingLeadInsideTheStandstillGap) {
     EXPECT_LT(apply(1.17),0.);
 }
 
+/// @brief 정책 요청이 급제동과 가속을 오갈 때 제동은 즉시 전달하고 가속 복귀만 완만하게 한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(MppiDrive,BrakingPassesAtOnceAndAccelerationReturnsGradually) {
+    mppi::RequestRise rise;
+    EXPECT_DOUBLE_EQ(rise.update(.03,23.8,.02),.03);
+    EXPECT_DOUBLE_EQ(rise.update(-4.,23.8,.02),-4.);
+    // At 2.5 m/s^3 the 4.8 m/s^2 back to 0.8 takes 1.92 s.
+    double a=0;int frames=0;
+    while(a<.8-1e-9 && frames<200) {a=rise.update(.8,23.,.02);++frames;}
+    EXPECT_NEAR(frames*.02,1.92,.021);
+    // The bend at 22 s past 22:13: requests of 1.2 and -0.4 on alternate answers.
+    double top=-9;
+    for(int k=0;k<100;++k) {
+        const double want=(k/5)%2?1.2:-.4;
+        const double got=rise.update(want,19.9,.02);
+        if(want<0) EXPECT_DOUBLE_EQ(got,want);
+        if(k>=5) top=std::max(top,got);
+    }
+    EXPECT_LT(top,0.);
+    // A stopped truck leaves its brake hold with the first positive request.
+    rise.update(-1.,0.,.02);
+    EXPECT_GT(rise.update(1.,0.,.02),0.);
+}
+
 /// 회전 중 대기선이 갑자기 앞차보다 가까워지면 기존 가속을 제동으로 바꾸고, 대기 해제 뒤 출발을 허용한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
 TEST(MppiDrive,TurnWaitTakesPrecedenceOverAcceleration) {
