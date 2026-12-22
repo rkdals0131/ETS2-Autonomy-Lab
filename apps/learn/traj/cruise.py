@@ -96,9 +96,18 @@ class RoadDemand:
         occupied &= (other_lane.abs() >= lane[..., 5:6]*.5) & (cosine[..., None] > 0) & (actors[..., 6:7] > 0)
         self.gap_cost = (cost[..., None]*occupied).amax(1)
 
+        # From the adjacent lane, every centreline candidate returns to the
+        # reference. Without a signal, hold the present lane until its gap opens.
+        inside = ((offset.abs() <= (lane[..., 5]+o["agent_attr"][..., 1])*.5)
+                  & (cosine > 0) & (actors[..., 6] > 0))
+        closed = (cost*inside).amax(1, keepdim=True) > 0
+        away = position.abs() > ref[:, 30, 5:6]*.5
+        self.hold = torch.where(away & closed & (lever*position <= 0), position.sign(), 0.)
+
         closing = (offset+2*lateral).abs() < lane[..., 5]*.5
         lead = ((actors[..., 6] > 0) & (cosine > .7) & (gap > 0)
-                & ((offset.abs() < lane[..., 5]*.52) | closing))
+                & ((offset.abs() < lane[..., 5]*.52) | closing
+                   | ((self.hold != 0) & ((offset-position).abs() < lane[..., 5]*.52))))
         distance, j = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
         vl = (actors[..., 4]*cosine).gather(1, j)
         dv = (v-vl).relu()
@@ -125,11 +134,15 @@ class RoadDemand:
 
         self.change = torch.where(self.crossing, lever, side)
 
+    def sides(self, side):
+        return torch.where(self.hold[..., None] != 0, self.hold[..., None], side)
+
     def allows_lane(self, side):
         """Lateral offsets are positive left, while the lever is positive right."""
         passing = self.passing & (self.line > self.distance+6*self.speed)
         allowed = torch.where(self.change[..., None] != 0, side*self.change[..., None] < 0, passing[..., None])
-        return allowed & ~self.settling[..., None]
+        return torch.where(self.hold[..., None] != 0, side*self.hold[..., None] > 0,
+                           allowed & ~self.settling[..., None])
 
     def passing_poses(self, o, passing, time, xy, angle):
         """Follow a confirmed adjacent lane for the one-second side contact test."""

@@ -153,6 +153,8 @@ class IntentProposal(v3.Proposal):
     def lateral_profile(self, ref, at, residual, demand=None):
         start = v3.project(ref, ref.new_zeros(len(ref), 1, 2))[1][..., None]
         side = self.side[None, :, None]
+        if demand is not None:
+            side = demand.sides(side)
         adjacent = torch.where(side > 0, at[..., 8], at[..., 9])
         if demand is not None:
             adjacent = torch.where(demand.allows_lane(side), adjacent, 0.)

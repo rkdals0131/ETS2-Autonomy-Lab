@@ -157,6 +157,38 @@ class DriverInput(unittest.TestCase):
         _, paths = proposal.lateral_profile(ref, at, torch.zeros_like(at[..., 0]), RoadDemand(o))
         torch.testing.assert_close(paths[0, right, -1], at[0, right, -1, 9])
 
+    def test_occupied_reference_lane(self):
+        """점등 없이 왼쪽 차로에 있고 기준 차로의 차가 나란하면 모든 후보가 왼쪽에 머문다. 비거나 점등하면 돌아온다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-gap)
+        [현재 차로 유지](traj/cruise.py)
+        """
+        from traj import v3, v4
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[0, :, 0] = torch.arange(-30., 261.)
+        ref[..., 1], ref[..., 2], ref[..., 3], ref[..., 4] = -4.5, 1., 0., ref[..., 0]
+        ref[..., 5], ref[..., 8], ref[..., 9], ref[..., 14], ref[..., 15] = 4.5, 4.5, 0., 1., 50/3.6
+        o["corridor_meta"][:, 1], o["corridor_meta"][:, 5] = 80., 0.
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([13.1, 0.])
+        o["ego_hist"][:, -1, 8] = 0.
+        o["agents"].zero_()
+        # The vehicle alongside in the Erfurt collision, one second before the move.
+        o["agents"][0, 0, -1, :7] = torch.tensor([.7, -4.5, 1., 0., 12.8, 0., 1.])
+        o["agent_attr"][0, 0, :2] = torch.tensor([4.5, 2.])
+
+        def ends(proposal):
+            at = ref[:, None, 30:38].expand(-1, v3.K, -1, -1)
+            return proposal.lateral_profile(ref, at, torch.zeros_like(at[..., 0]), RoadDemand(o))[0][0, :, -1]
+        for proposal in (v3.Proposal(), v4.RoadIntentProposal()):
+            self.assertGreater(float(ends(proposal).amin()), 4.5/2+1.275)
+            o["ego_hist"][:, -1, 8] = 1.
+            self.assertLess(float(ends(proposal).amin()), 1.)
+            o["ego_hist"][:, -1, 8] = 0.
+            o["agents"][0, 0, -1, 6] = 0.
+            self.assertLess(float(ends(proposal).amin()), 1.)
+            o["agents"][0, 0, -1, 6] = 1.
+
     def test_early_required_change(self):
         """제한 60 km/h 도로에서 출구 639 m 전의 빈 옆 차로를 요청하고, 간격을 기다리는 동안 점등을 유지한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)

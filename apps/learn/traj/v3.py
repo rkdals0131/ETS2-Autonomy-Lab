@@ -283,6 +283,8 @@ class Proposal(nn.Module):
         u = (seconds/4).clamp_max(1.)
         left, right = at[..., 8], at[..., 9]
         side = self.side[None, :, None]
+        if demand is not None:
+            side = demand.sides(side)
         lane = torch.where(side > 0, left, right)
         _, d0 = project(ref, ref.new_zeros(b, 1, 2))
         d0 = d0[:, :, None]
