@@ -61,6 +61,21 @@ TEST(MppiScene,PrepareForAnAmberChangeWithoutTheCountdown) {
     EXPECT_FALSE(f.build({},{}).at("ego").contains("green_approach"));
 }
 
+/// @brief 관측 범위 밖의 저속 구역도 시작 거리와 속도를 전하고, 제한속도 목록에는 넣지 않음
+TEST(MppiScene,ALowSpeedZonePastTheReachIsAnnounced) {
+    Fixture f;
+    f.c.zone_settings.speed_mps=30/3.6;f.c.zone_settings.approach_decel_mps2=.44;
+    f.c.zones.spans={{planning::ZoneKind::barrier,355.2,555.2,"toll"}};
+    const auto scene=f.build({},{});
+    const auto& zone=scene.at("ego").at("zone_approach");
+    EXPECT_NEAR(zone.at("distance_m").get<double>(),300,1e-9);
+    EXPECT_NEAR(zone.at("speed_mps").get<double>(),8.333,1e-9);
+    EXPECT_NEAR(zone.at("deceleration_mps2").get<double>(),.44,1e-9);
+    EXPECT_TRUE(scene.at("speed_limits").empty());
+    f.c.zones.spans={{planning::ZoneKind::barrier,20,120,"toll"}};
+    EXPECT_FALSE(f.build({},{}).at("ego").contains("zone_approach"));
+}
+
 /// @brief 마지막 트레일러까지 장면과 경로에 포함
 TEST(MppiScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
     Fixture f;

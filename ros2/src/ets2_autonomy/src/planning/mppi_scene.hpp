@@ -269,6 +269,12 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     auto limits=nlohmann::json::array();
     for(const auto& r:limit_rows) limits.push_back({round_to(r[0],.1),round_to(r[1],.001),int(r[2])});
     scene["speed_limits"]=std::move(limits);
+    // The approach to a low-speed zone starts before the reach above: the next span on the followed lane (m from
+    // the front bumper to its start), its speed and the deceleration of the planner's own cap (zone_speed_cap).
+    for(const auto& z:spans) if(const double d=z[0]-front_s;d>0) {
+        scene["ego"]["zone_approach"]={{"distance_m",round_to(d,.1)},{"speed_mps",round_to(zone_mps,.001)},{"deceleration_mps2",c.zone_settings.approach_decel_mps2}};
+        break;
+    }
     // The junctions on the followed path within junction_m (the one the truck is in too): the entry's
     // distance from the drive axle, the turn (30 degrees either way), the signs and the conflict points
     // (the highest priority of their other flows; none of a motorway merge, yield_detail::on_ramp_merge, which the yield

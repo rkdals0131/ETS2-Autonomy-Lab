@@ -420,6 +420,8 @@ void cruise_preview(const Json& ego,const Roads& data,double line,const double* 
     };
     params.lat_accel_max=positive(number(field(ego,"style"),"curve_lateral_mps2"),params.lat_accel_max);
     const auto speeds=road::curve_speeds(heading,s.size(),number(ego,"set_speed"),params);
+    const auto& zone=field(ego,"zone_approach");
+    const double zone_start=number(zone,"distance_m",kInf),zone_speed=number(zone,"speed_mps"),zone_decel=number(zone,"deceleration_mps2");
     const auto& green=field(ego,"green_approach");
     const double to_clear=number(green,"distance_m",kInf)-number(green,"clear_m");
     const double crossing=number(green,"speed_mps",kInf);
@@ -433,6 +435,7 @@ void cruise_preview(const Json& ego,const Roads& data,double line,const double* 
             else target=std::min(target,std::sqrt(sq(v)+2*decel*(l.d-x)));
         }
         target=std::min(target,current);
+        if(std::isfinite(zone_start)) target=std::min(target,std::sqrt(sq(zone_speed)+2*zone_decel*std::max(0.,zone_start-x)));
         for(const auto& [d,k]:data.curves) if(d>=x)
             target=std::min(target,std::sqrt(params.lat_accel_max/k+2*params.preview_decel*(d-x)));
         for(const auto& c:data.caps) if(c.end>=x)

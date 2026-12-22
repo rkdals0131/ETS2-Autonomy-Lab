@@ -56,6 +56,9 @@ class DriverInput(unittest.TestCase):
         self.assertGreater(current, ahead)
         self.assertLess(current, 21.8)
         self.assertAlmostEqual(ahead, 12.7, places=5)
+        # A 30 km/h zone 300 m ahead, past the observed road, at 0.44 m/s².
+        zone = dict(distance_m=300., speed_mps=30/3.6, deceleration_mps2=.44)
+        np.testing.assert_allclose(preview(ego=dict(scene["ego"], zone_approach=zone)), [18.260, 18.018], atol=.002)
         # The driver-only extension is also independent of stack decisions.
         preview(ego=dict(scene["ego"], lane_change=dict(state="wait_gap", side=1), following_time_s=1.8))
         before = row.copy()
