@@ -18,6 +18,17 @@
 
 inline constexpr double stale_throttle_hold_s=.2;
 
+// The ages (s) of the inputs of one control frame. The truck's own state may be late for up to 1 s; the
+// ground truth of the pose and the other vehicles, which move on unseen, for up to 0.5 s.
+struct InputAges {double drive=0,vehicle=0,pose=0,traffic=0;};
+enum class InputState {Current,Late,Lost};
+inline constexpr double input_late_s=.2,vehicle_lost_s=1,ground_truth_lost_s=.5;
+inline InputState input_state(const InputAges& age,bool ground_truth) {
+    const double own=std::max(age.drive,age.vehicle),around=ground_truth?std::max(age.pose,age.traffic):0;
+    if(own>vehicle_lost_s || around>ground_truth_lost_s) return InputState::Lost;
+    return own>input_late_s || around>input_late_s?InputState::Late:InputState::Current;
+}
+
 // The steering input that holds the road wheels at applied (relative: the inner loop's zero-rate
 // input; absolute: the position itself); 0 without a finite applied.
 inline double wheel_hold_input(bool relative,double applied,double speed) {

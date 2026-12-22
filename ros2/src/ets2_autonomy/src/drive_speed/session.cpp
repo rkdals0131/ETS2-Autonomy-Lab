@@ -142,15 +142,19 @@ End DriveSession::session(double set_speed) {
                 std::cout<<"Autopilot off by the pad"<<std::endl;return ending(End::Toggle,"pad_button_off");
             }
         }
-        // A game hitch stops the state for a moment: up to 1 s the session stays armed with a
+        // A game hitch stops the state for a moment: up to 1 s (0.5 s for the GT) the session stays armed with a
         // hold command computed each frame from the last one (stale_hold.hpp: the steering
         // input that holds the wheel angle, the last brakes, no throttle after 0.2 s; a new
         // sequence and stamp, as it is computed now) and nothing else is computed on old
         // state; longer is a lost game. A paused game ends the session as a pause.
         if(frame.vehicle->paused) {std::cout<<"The game paused"<<std::endl;return ending(End::Paused,"game_paused");}
-        if(now-frame.drive_time>1s || now-frame.vehicle_time>1s || !std::isfinite(frame.vehicle->speed_mps))
+        const auto age=[now](auto since) {return std::chrono::duration<double>(now-since).count();};
+        const InputAges ages{age(frame.drive_time),age(frame.vehicle_time),age(frame.pose_time),age(frame.traffic_time)};
+        const auto inputs=input_state(ages,ground_truth);
+        if(!std::isfinite(frame.vehicle->speed_mps) || (inputs==InputState::Lost && std::max(ages.drive,ages.vehicle)>vehicle_lost_s))
             throw std::runtime_error("Current game state is unavailable for over 1 s");
-        if(now-frame.drive_time>200ms || now-frame.vehicle_time>200ms) {
+        if(inputs==InputState::Lost) throw std::runtime_error("Current GT pose/traffic observation is unavailable for over 0.5 s");
+        if(inputs==InputState::Late) {
             if(!stale_since) {stale_since=now;std::cout<<"Game state late; holding the wheel angle and the brakes"<<std::endl;}
             if(last_command) {
                 auto again=stale_hold(*last_command,std::chrono::duration<double>(now-*stale_since).count(),last_steered,settings->relative_steering,
@@ -163,8 +167,6 @@ End DriveSession::session(double set_speed) {
             std::cout<<"Game state back after "<<std::chrono::duration<double>(now-*stale_since).count()<<" s"<<std::endl;stale_since.reset();
             previous=now; // the controllers' dt skips the hitch
         }
-        if(ground_truth && (now-frame.pose_time>200ms || now-frame.traffic_time>200ms))
-            throw std::runtime_error("Current GT pose/traffic observation is unavailable");
         control::DriveInput input(mppi_state,frame.actors);
         input.settings=*settings;input.axes=enabled_axes;
         input.now=now;input.signal_t=signal_t(now);

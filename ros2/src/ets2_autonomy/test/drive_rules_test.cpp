@@ -58,6 +58,18 @@ TEST(StaleHold,ThrottleOnlyForTheFirst200ms) {
     }
 }
 
+/// @brief 게임이 한 프레임 멈춘 0.2초대 지연은 조향과 제동을 유지하고, 주변차를 0.5초 넘게 모르면 해제
+TEST(StaleHold,AGameHitchHoldsAndLostTrafficEnds) {
+    // 2026-12-22 18:34:16: the state just back, the traffic 233 ms old.
+    EXPECT_EQ(input_state({.003,.003,.003,.233},true),InputState::Late);
+    EXPECT_EQ(input_state({.202,.202,.202,.202},true),InputState::Late);
+    EXPECT_EQ(input_state({.03,.03,.03,.1},true),InputState::Current);
+    EXPECT_EQ(input_state({.03,.03,.03,.55},true),InputState::Lost);
+    EXPECT_EQ(input_state({.03,.03,.55,.03},true),InputState::Lost);
+    EXPECT_EQ(input_state({.8,.8,9,9},false),InputState::Late);
+    EXPECT_EQ(input_state({1.1,.03,.03,.03},false),InputState::Lost);
+}
+
 /// @brief 생성된 횡제어기의 내장 조향 설정과 충돌하는 옵션 거부
 TEST(DrivingParameters,GeneratedLateralMpcNeedsItsBuiltInSteering) {
     DrivingParameters p;
