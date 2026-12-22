@@ -118,6 +118,32 @@ class DriverInput(unittest.TestCase):
         o["cruise"][0, 3] = 1.3
         self.assertGreater(float(RoadDemand(o).request), 0.)
 
+    def test_lead_on_a_merging_lane(self):
+        """합류점까지 트레일러 끝이 빠져나갈 수 없으면 합쳐지는 차로의 앞차를 따른다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-follow)
+        [합류하는 앞차](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[0, :, 0] = torch.arange(-30., 261.)
+        ref[..., 1], ref[..., 2], ref[..., 3], ref[..., 4] = 0., 1., 0., ref[..., 0]
+        ref[..., 5], ref[..., 8], ref[..., 9], ref[..., 14], ref[..., 15] = 4.5, 0., -4.5, 1., 55/3.6
+        o["corridor_meta"][:, 1], o["corridor_meta"][:, 5] = 1e4, 0.
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([15., 0.])
+        o["agents"].zero_()
+        # The car on the merging lane in Kassel, six seconds before the contact.
+        o["agents"][0, 0, -1, :7] = torch.tensor([22.1, -4.5, 1., 0., 11.2, 0., 1.])
+        o["agent_attr"][0, 0, :2] = torch.tensor([4.5, 1.85])
+        parallel = RoadDemand(o)
+        self.assertEqual(float(parallel.distance), float("inf"))
+        ref[0, 104:, 9] = -3.
+        self.assertLess(float(RoadDemand(o).request), 0.)
+        # At 25 m/s against 5 m/s the 17 m rig is past it within 60 m.
+        o["ego_hist"][:, -1, 3] = 25.
+        o["agents"][0, 0, -1, 0], o["agents"][0, 0, -1, 4] = 8., 5.
+        self.assertEqual(float(RoadDemand(o).distance), float("inf"))
+
     def test_leaving_the_lead_lane(self):
         """점등 후 앞차 옆으로 나오면 같은 차로 추종 감속만 풀고 상대속도에 필요한 제동은 유지한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-follow)

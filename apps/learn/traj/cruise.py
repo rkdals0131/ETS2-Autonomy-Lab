@@ -104,9 +104,18 @@ class RoadDemand:
         away = position.abs() > ref[:, 30, 5:6]*.5
         self.hold = torch.where(away & closed & (lever*position <= 0), position.sign(), 0.)
 
+        # Where the neighbour's lane runs into the reference, the rig must have
+        # passed it entirely before that point. Otherwise it is the lead now.
+        beside = ref[..., 8:10]
+        joins = (beside != 0) & (beside.abs() < .75*ref[..., 5:6]) & (ref[..., 14:15] > 0)
+        after = joins[:, None] & (ref[:, None, :, 4:5] > s[..., None, None])
+        join = ref[:, None, :, 4:5].masked_fill(~after, torch.inf).amin(2)
+        clear = (s+o["agent_attr"][..., 0]*.5-rear)/speed_diff.clamp_min(.01)
+        merging = (occupied & (join-scorer.EGO_FRONT_M < (v*clear)[..., None])).any(-1)
+
         closing = (offset+2*lateral).abs() < lane[..., 5]*.5
         lead = ((actors[..., 6] > 0) & (cosine > .7) & (gap > 0)
-                & ((offset.abs() < lane[..., 5]*.52) | closing
+                & ((offset.abs() < lane[..., 5]*.52) | closing | merging
                    | ((self.hold != 0) & ((offset-position).abs() < lane[..., 5]*.52))))
         distance, j = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
         vl = (actors[..., 4]*cosine).gather(1, j)
