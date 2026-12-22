@@ -6,6 +6,7 @@
 [패커](../sim/src/v3_observation.cpp) [단건 입력](../sim/src/mppi_world_capi.cpp)
 """
 from pathlib import Path
+import math
 import unittest
 
 import numpy as np
@@ -142,6 +143,12 @@ class DriverInput(unittest.TestCase):
         # At 25 m/s against 5 m/s the 17 m rig is past it within 60 m.
         o["ego_hist"][:, -1, 3] = 25.
         o["agents"][0, 0, -1, 0], o["agents"][0, 0, -1, 4] = 8., 5.
+        self.assertEqual(float(RoadDemand(o).distance), float("inf"))
+
+        # On a motorway ramp at 22:11:26 the car was 4 m ahead and 11 m/s
+        # slower. No brake drops in behind it, so the pass goes on.
+        o["ego_hist"][:, -1, 3] = 23.81
+        o["agents"][0, 0, -1, :7] = torch.tensor([12.23, -4.5, 1., 0., 12.68, 0., 1.])
         self.assertEqual(float(RoadDemand(o).distance), float("inf"))
 
     def test_leaving_the_lead_lane(self):
@@ -313,6 +320,27 @@ class DriverInput(unittest.TestCase):
         for signal in (2, 128):
             self.assertTrue(hit(-.15, signal=signal)[0])
         self.assertTrue(hit(-.15, lane=False)[0])
+
+        # 22:19:19, a car 25 m behind on the outside of a 95 m bend, no
+        # adjacent lane on the map. Its measured turn keeps it outside.
+        o = {k: torch.from_numpy(v)[None] for k, v in observe(scene)[0].items()}
+        o["agents"].zero_()
+        o["agents"][0, 0, -1, :9] = torch.tensor([-20.3, 6.05, .98, -.199, 21.74, 0., 1., 21.31, -4.32])
+        o["agent_attr"][0, 0] = 0.
+        o["agent_attr"][0, 0, :2], o["agent_attr"][0, 0, 9] = torch.tensor([4.9, 1.8]), 1.
+        o["corridor"][0, :, 8] = 0.
+        o["ego_hist"][:, -1, 3] = 13.2
+        s = torch.arange(1, 81)*1.32
+        paths = paths[:, :1]
+        paths[0, 0, :, 0], paths[0, 0, :, 1] = 95*(s/95).sin(), 95*(1-(s/95).cos())
+        paths[0, 0, :, 2] = s/95
+        self.assertTrue(v3.slow_contact(o, paths, RoadDemand(o)).item())
+        before = -.2-.5*21.74/95
+        o["agents"][0, 0, -2, 2:7] = torch.tensor([math.cos(before), math.sin(before), 21.7, 0., 1.])
+        self.assertFalse(v3.slow_contact(o, paths, RoadDemand(o)).item())
+        # Turning into the truck's lane instead stays a contact.
+        o["agents"][0, 0, -2, 2:4] = torch.tensor([1., 0.])
+        self.assertTrue(v3.slow_contact(o, paths, RoadDemand(o)).item())
 
     def test_fork_entry(self):
         """나중에 열리는 출구는 이동 가능 구간에 맞춰 감속하고, 열린 뒤 첫 인접 차로를 선택한다.

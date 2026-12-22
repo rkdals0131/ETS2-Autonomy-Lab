@@ -8,6 +8,8 @@ from .v3 import CFG, interpolate, project, scorer, station, take
 # when the first one closes, for every lane still to be crossed.
 EXIT_LANE_S = 45.
 EXIT_NEAR_M, EXIT_FAR_M = 260., 1500.
+FOLLOW_BRAKE_MAX = 3.
+HISTORY_STEP_S = .5
 
 
 def required_side(o):
@@ -105,13 +107,15 @@ class RoadDemand:
         self.hold = torch.where(away & closed & (lever*position <= 0), position.sign(), 0.)
 
         # Where the neighbour's lane runs into the reference, the rig must have
-        # passed it entirely before that point. Otherwise it is the lead now.
+        # passed it entirely before that point. Otherwise it is the lead now,
+        # unless even the strongest following brake cannot drop in behind it.
         beside = ref[..., 8:10]
         joins = (beside != 0) & (beside.abs() < .75*ref[..., 5:6]) & (ref[..., 14:15] > 0)
         after = joins[:, None] & (ref[:, None, :, 4:5] > s[..., None, None])
         join = ref[:, None, :, 4:5].masked_fill(~after, torch.inf).amin(2)
         clear = (s+o["agent_attr"][..., 0]*.5-rear)/speed_diff.clamp_min(.01)
         merging = (occupied & (join-scorer.EGO_FRONT_M < (v*clear)[..., None])).any(-1)
+        merging &= self.closing_brake(gap, speed_diff) <= FOLLOW_BRAKE_MAX
 
         closing = (offset+2*lateral).abs() < lane[..., 5]*.5
         lead = ((actors[..., 6] > 0) & (cosine > .7) & (gap > 0)
@@ -133,8 +137,8 @@ class RoadDemand:
         aside = (lever*position < 0) & (actors[..., 1].gather(1, j)*lever >
                                         .5*(scorer.EGO_WIDTH_M+other_width.gather(1, j)))
         self.target = torch.where(aside & (surplus > 0), self.target, self.target.minimum(matched.relu()))
-        needed = dv.square()/(2*(distance-CFG.lead_gap_m-.7*dv).clamp_min(.5))
-        self.follow = -needed.clamp_max(3.)
+        needed = self.closing_brake(distance, dv)
+        self.follow = -needed.clamp_max(FOLLOW_BRAKE_MAX)
         self.distance = distance
         self.passing = ((distance < (15+4*v).clamp_max(100.))
                         & (actors[..., 4].gather(1, j)+2. < ref[:, 30, 15:16]))
@@ -142,6 +146,12 @@ class RoadDemand:
         self.request = torch.where((needed > .25) & (distance < 70), request.minimum(self.follow), request)
 
         self.change = torch.where(self.crossing, lever, side)
+
+    @staticmethod
+    def closing_brake(gap, speed_diff):
+        """Constant braking that matches the lead's speed at the standstill gap."""
+        dv = speed_diff.relu()
+        return dv.square()/(2*(gap-CFG.lead_gap_m-.7*dv).clamp_min(.5))
 
     def sides(self, side):
         return torch.where(self.hold[..., None] != 0, self.hold[..., None], side)
@@ -179,8 +189,19 @@ class RoadDemand:
         # The inside lane travels a shorter arc than the reference.
         along = progress-at[..., 4]+offset[..., None]*turn
         curved = at[..., :2]+torch.stack((along*c-d*h, along*h+d*c), -1)
-        near = torch.where(parallel[..., None, None], curved, xy[..., :10, :])
-        yaw = angle[..., None]+turn.masked_fill(~parallel[..., None], 0.)
+        # Elsewhere an overtaker keeps its measured turn. A straight line would
+        # take every vehicle on the outside of a bend across the truck.
+        history = o["agents"][:, :, -2:]
+        (c0, h0), (c1, h1) = history[:, :, 0, 2:4].unbind(-1), history[:, :, 1, 2:4].unbind(-1)
+        rate = torch.atan2(h1*c0-c1*h0, c1*c0+h1*h0)/HISTORY_STEP_S
+        rate = rate.masked_fill(~(passing & (history[..., 6] > 0).all(-1)), 0.)
+        turned = rate[..., None]*t
+        chord = angle[..., None]+turned/2
+        reach = history[:, :, 1, 4:5]*t*torch.sinc(turned/(2*torch.pi))
+        arc = o["agents"][:, :, -1, None, :2]+reach[..., None]*torch.stack((chord.cos(), chord.sin()), -1)
+        near = torch.where(passing[..., None, None], arc, xy[..., :10, :])
+        near = torch.where(parallel[..., None, None], curved, near)
+        yaw = angle[..., None]+torch.where(parallel[..., None], turn, turned)
         far = angle[..., None].expand(-1, -1, time[10:].numel())
         return torch.cat((near, xy[..., 10:, :]), -2), torch.cat((yaw, far), -1)
 
