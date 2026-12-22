@@ -20,6 +20,8 @@ struct VehicleProfile {
     uint64_t generation;
     json truck_attributes; // the SDK truck configuration it was resolved from
 };
+// The SDK gear ratios (index 0: gear 1), final drive and retarder steps; null or empty when the SDK gave none.
+json powertrain_configuration(const json& truck);
 VehicleProfile resolve_vehicle(json rig,const json& truck,const json& selected);
 json lidar_patterns(const json& rig,const json& profile);
 }

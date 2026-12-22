@@ -1,6 +1,7 @@
 /// 검증 수준: 구성요소 시험
 /// @covers ../../../../bridge/windows/messages.hpp
 /// @covers ../../../../bridge/windows/state_messages.cpp
+/// @covers ../../../../bridge/windows/vehicle_profile.cpp
 // The relay's hand-written XCDRv1 against the generated message types (docs/23): each buffer
 // from the real serializers must deserialize with rclcpp::Serialization into the type its
 // topic names, carry the fixture's values field by field, and be exactly as long as the
@@ -49,6 +50,7 @@
 #include <fstream>
 #include <map>
 #include <numbers>
+#include "vehicle_profile.hpp"
 #include "job_target.hpp" // ot/native: the core's reader and its state JSON
 
 using bridge::json;
@@ -1391,6 +1393,22 @@ TEST(Messages,JobTargetFromTheCoreReadingOnChange) {
                   JobTarget::ACTIVATION_AUTOPARK_OFFER==0xD && JobTarget::MARKER_GREEN==2);
     static_assert(ets2_msgs::msg::Trajectory::GOAL_NONE==0 && ets2_msgs::msg::Trajectory::GOAL_TRAILER_SPOT==1 && ets2_msgs::msg::Trajectory::GOAL_KINGPIN==2);
     static_assert(JobTarget::SELECTED_NONE==0xFFFFFFFFu && JobTarget::SPOT_RIGID==3);
+}
+/// Volvo FH 8x4(구동축 2개, 조향·리프트 보조축)의 실제 SDK 구성에서 기준축과 구동계 제원을 확인합니다.
+TEST(VehicleProfileTest, TandemDriveAxlesUseTheForemostAndCarryThePowertrain) {
+    std::ifstream file(ETS2_VOLVO_8X4);json truck;file>>truck;
+    const json rig={{"truck_id","vehicle.scania.s_2016"},{"base_link_wheels",{2,3}},{"views",json::array()}};
+    EXPECT_THROW(bridge::resolve_vehicle(rig,truck,json::array({3})),bridge::SensorMountMismatch);
+    const auto vehicle=bridge::resolve_vehicle(rig,truck,json::array());
+    EXPECT_EQ(vehicle.configuration.at("base_link_wheels"),json::array({4,5}));
+    EXPECT_NEAR(vehicle.base[2],2.104,1e-3);
+    ASSERT_EQ(vehicle.wheels.size(),8u);
+    EXPECT_NEAR(vehicle.wheels[0].position[0],3.897,1e-3);EXPECT_NEAR(vehicle.wheels[2].position[0],1.373,1e-3);
+    EXPECT_NEAR(vehicle.wheels[4].position[0],0,1e-9);EXPECT_NEAR(vehicle.wheels[6].position[0],-1.345,1e-3);
+    const auto& powertrain=vehicle.configuration.at("powertrain");
+    ASSERT_EQ(powertrain.at("forward_ratios").size(),14u);
+    EXPECT_NEAR(powertrain.at("forward_ratios").at(0).get<double>(),32.04,1e-3);EXPECT_NEAR(powertrain.at("forward_ratios").at(13).get<double>(),.78,1e-3);
+    EXPECT_NEAR(powertrain.at("differential_ratio").get<double>(),3.08,1e-3);EXPECT_EQ(powertrain.at("retarder_steps"),4);
 }
 
 int main(int argc,char** argv) {

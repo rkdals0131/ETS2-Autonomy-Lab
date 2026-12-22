@@ -31,6 +31,12 @@ inline MountLayout resolve_mount_layout(MountJson rig,const MountJson& truck,con
     if(wheels.empty()) for(const auto& [key,value]:attributes)
         if(key.first=="wheel.powered" && value.get<bool>() && (!attributes.contains({"wheel.simulated",key.second}) || attributes.at({"wheel.simulated",key.second}).get<bool>())) wheels.push_back(key.second);
     if(wheels.empty()) throw std::runtime_error("No SDK wheel reference for base_link");
+    if(!mounted) {
+        // Tandem drive axles: the foremost one. SDK model z grows to the rear.
+        double foremost=INFINITY;
+        for(int index:wheels) foremost=std::min(foremost,geometry.at(index).position[2]);
+        std::erase_if(wheels,[&](int index){return geometry.at(index).position[2]-foremost>.001;});
+    }
     const double axle=geometry.at(wheels.front()).position[2];
     Vec3 origin{};
     for(int index:wheels) {

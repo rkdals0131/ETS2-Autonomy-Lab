@@ -3,6 +3,23 @@
 #include <set>
 
 namespace bridge {
+json powertrain_configuration(const json& truck) {
+    json result={{"forward_ratios",json::array()},{"differential_ratio",nullptr},{"retarder_steps",nullptr}};
+    std::map<int,double> ratios;
+    for(const auto& a:truck.at("attributes")) {
+        const auto& name=a.at("name");const auto& value=a.at("value");
+        if(!value.is_number()) continue;
+        if(name=="forward.ratio" && a.at("index").is_number_integer()) ratios[a.at("index").get<int>()]=value.get<double>();
+        else if(name=="differential.ratio") result["differential_ratio"]=value;
+        else if(name=="retarder.steps") result["retarder_steps"]=value;
+    }
+    int next=0;
+    for(const auto& [index,ratio]:ratios) {
+        if(index!=next++) {result["forward_ratios"]=json::array();break;}
+        result["forward_ratios"].push_back(ratio);
+    }
+    return result;
+}
 VehicleProfile resolve_vehicle(json rig,const json& truck,const json& selected) {
     auto layout=ot::resolve_mount_layout(std::move(rig),truck,selected);
     rig=std::move(layout.rig);
@@ -31,6 +48,7 @@ VehicleProfile resolve_vehicle(json rig,const json& truck,const json& selected) 
         }
         result.configuration["wheels"].push_back(std::move(info));
     }
+    result.configuration["powertrain"]=powertrain_configuration(truck);
     return result;
 }
 json lidar_patterns(const json& rig,const json& profile) {
