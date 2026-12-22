@@ -15,6 +15,8 @@ const auto volvo=nlohmann::json::parse(R"({"vehicle":{"truck_id":"vehicle.volvo.
 {"index":6,"position_base_m":[-1.345,1,0.5],"radius_m":0.506,"steerable":false,"liftable":false}]}})");
 }
 
+/// @brief 볼보 FH6 8×4의 축 위치·연결점·충돌 상자로 차량 형상 계산
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-vehicle)
 TEST(TruckRigTest,VolvoFromItsAxlesFifthWheelAndBox) {
     const auto boxes=control::vehicle_boxes(nlohmann::json::parse(R"({"truck":[-1.539,0.259,-3.374,1.507,3.867,4.256],"trailers":[[-1.268,0.34,-6.826,1.268,2.297,13.377]]})"));
     const auto m=control::truck_rig(control::truck_geometry(volvo),{},{},-.328,boxes.truck);
@@ -25,12 +27,16 @@ TEST(TruckRigTest,VolvoFromItsAxlesFifthWheelAndBox) {
     ASSERT_EQ(boxes.trailers.size(),1u);
 }
 
+/// @brief 레퍼런스 스카니아는 태그축 상태별 실측 모델 유지
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-vehicle)
 TEST(TruckRigTest,ReferenceTractorKeepsItsMeasuredModel) {
     const std::map<uint32_t,AxleWheel> scania{{0,{3.158,true,false}},{2,{0,false,false}},{4,{-1.295,false,true}}};
     EXPECT_TRUE(control::truck_rig({{3.158,scania}},{},{{4,1.}},NAN)==control::RigModel{});
     EXPECT_TRUE(control::truck_rig({{3.158,scania}},{},{{4,0.}},NAN)==control::RigModel::tag_axle_lowered());
 }
 
+/// @brief 정책의 조향을 다른 트럭에서도 같은 곡률로 변환
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-vehicle)
 TEST(TruckRigTest,SteeringCrossesAsTheSameCurvature) {
     const auto truck=control::truck_rig(control::truck_geometry(volvo),{},{},-.328);
     const control::RigModel reference;
@@ -40,6 +46,8 @@ TEST(TruckRigTest,SteeringCrossesAsTheSameCurvature) {
     EXPECT_NEAR(control::same_curvature(1.,reference,truck),1.,1e-9);
 }
 
+/// @brief 정상 원선회의 굴절각에서 트레일러 유효 축간거리 추정
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-vehicle)
 TEST(TruckRigTest,TrailerWheelbaseFromASteadyCircle) {
     // On a steady circle sin(hitch) = curvature (L2 + c cos(hitch)): 10.6 m, c = -0.344 m, hitch 0.3 rad.
     const double curvature=std::sin(.3)/(10.6-.344*std::cos(.3)),v=5;
@@ -49,6 +57,8 @@ TEST(TruckRigTest,TrailerWheelbaseFromASteadyCircle) {
     EXPECT_NEAR(fit.value(),10.6,.01);
 }
 
+/// @brief 엔진 토크와 가속도에서 94톤 조합의 질량을 추정하고 다음 제어기에 전달
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-vehicle)
 TEST(TruckRigTest,AccLearnsTheHeavyRigsMassFromTheMeasuredTorque) {
     const auto powertrain=acc_powertrain(volvo);
     ASSERT_TRUE(powertrain);

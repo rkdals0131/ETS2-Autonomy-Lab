@@ -310,6 +310,17 @@ V3 Stage 5와 V4 도로 앵커의 [주행용 제안과 선호도](../apps/learn/
 
 차축을 올린 기록과 내린 기록에서 각각 맞는 모델을 선택한다. 두 기록에서 계산한 곡률의 크기는 측정값과 3% 이내로 일치해야 한다.
 
+### 다른 트럭과 트레일러의 제원
+
+#### REQ-ETS-VEHICLE
+
+게임에서 받은 제원으로 차량 형상과 구동계를 맞춘다
+
+레퍼런스 스카니아는 실측 모델을 그대로 쓴다. 다른 트럭은 축 위치·연결점·기어비와 충돌 상자에서 [차량 형상](../ros2/src/ets2_autonomy/src/control/truck_rig.hpp)과 구동계를 정하고, 트레일러 축간거리와 총질량은 주행 중 다시 추정한다. 구동축이 둘이면 가장 앞의 구동축을 기준축으로 삼는다. 값의 출처는 [차량 제원](vehicle/31_plant_parameters.md)에 있다.
+
+- 전송: [센서 기준축](../ot/include/mount_layout.hpp) · [구동계 제원](../bridge/windows/vehicle_profile.hpp) · [토픽 목록](../bridge/common/topics.hpp)
+- 적용: [트럭·트레일러 크기](../ros2/src/ets2_autonomy/src/control/vehicle_geometry.hpp) · [차량 구성](../ros2/src/ets2_autonomy/src/control/rig_configuration.hpp) · [제어 입력](../ros2/src/ets2_autonomy/src/control/frame_inputs.hpp) · [ACC 생성 코드](../apps/control/matlab/acc/generated/ACC_Controller.h) · [주차 제어](../ros2/src/ets2_autonomy/src/drive_speed/yard.hpp) · [HUD](../ros2/src/ets2_autonomy/src/hud_node.cpp) · [점유 격자](../ros2/src/ets2_autonomy/src/occupancy_node.cpp)
+
 ## 실시간 성능
 
 ### 차량 제어 주기

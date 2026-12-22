@@ -1394,7 +1394,8 @@ TEST(Messages,JobTargetFromTheCoreReadingOnChange) {
     static_assert(ets2_msgs::msg::Trajectory::GOAL_NONE==0 && ets2_msgs::msg::Trajectory::GOAL_TRAILER_SPOT==1 && ets2_msgs::msg::Trajectory::GOAL_KINGPIN==2);
     static_assert(JobTarget::SELECTED_NONE==0xFFFFFFFFu && JobTarget::SPOT_RIGID==3);
 }
-/// Volvo FH 8x4(구동축 2개, 조향·리프트 보조축)의 실제 SDK 구성에서 기준축과 구동계 제원을 확인합니다.
+/// @brief 볼보 FH 8×4(구동축 2개, 조향·리프트 보조축)의 실제 SDK 구성에서 기준축과 구동계 제원 확인
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-vehicle)
 TEST(VehicleProfileTest, TandemDriveAxlesUseTheForemostAndCarryThePowertrain) {
     std::ifstream file(ETS2_VOLVO_8X4);json truck;file>>truck;
     const json rig={{"truck_id","vehicle.scania.s_2016"},{"base_link_wheels",{2,3}},{"views",json::array()}};
