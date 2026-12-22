@@ -422,6 +422,19 @@ template<class M> Pose vehicle_pose(const M& m,uintptr_t base,uintptr_t vehicle,
 }
 
 // ---- One reading -------------------------------------------------------------------------------
+// A vehicle's box about its own origin, SCS local axes (x right, y up, z back), m: least x, y, z, then
+// most. ETS2 1.62: six floats ending at the parking reference (vehicle + 0x18 .. + 0x2C); the trailer's
+// hold its chassis and body, not the cargo.
+using LocalBox=std::array<float,6>;
+template<class M> std::optional<LocalBox> local_box(const M& m,uintptr_t vehicle,uintptr_t rear_offset) {
+    LocalBox b{};
+    if(rear_offset<5*sizeof(float) || !m.read(vehicle+rear_offset-5*sizeof(float),b.data(),sizeof(b))) return std::nullopt;
+    for(size_t i=0;i<3;++i) {
+        const float size=b[i+3]-b[i];
+        if(!std::isfinite(b[i]) || !std::isfinite(b[i+3]) || size<.5f || size>40 || std::abs(b[i])>40 || std::abs(b[i+3])>40) return std::nullopt;
+    }
+    return b;
+}
 struct Reading {
     bool available=false;  // read: the layout is usable and the economy global known
     std::string error;     // why not available
@@ -436,6 +449,7 @@ struct Reading {
     // The trailer at player actor + 0xC8 (read with a player, with or without a job, as the probe).
     bool trailer=false,coupled=false;uint32_t chain=0;  // trailers in its chain (1 single, 2 double)
     Pose trailer_pose,last_pose;                        // the first one's and the last one's (the same object for a single)
+    std::optional<LocalBox> truck_box;std::vector<LocalBox> trailer_boxes;  // the second: front to rear, empty unless every trailer's is known
     float reference_z=nan_f;std::optional<Vec3> reference;  // [last + 0x2C], the check point (SCS world)
     struct {std::string economy,player,job,trailer;} classes;  // decoded names (empty: not decoded or not read)
     // Runtime state (0.71.0). A group's values mean something only with its read flag.
@@ -594,9 +608,13 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
             if(std::isfinite(legs)) r.coupling.legs=legs;else r.notes.add("legs fraction not finite");
         }
     }
+    if(truck) r.truck_box=local_box(m,truck,L.trailer_reference);
     if(!get(m,actor+L.actor_trailer,trailer)) {r.notes.add("player actor trailer unreadable");return r;}
     if(!trailer || !check(trailer,L.class_trailer,"trailer",r.classes.trailer)) return r;
     r.trailer=true;r.coupled=trailer==coupled;
+    std::vector<LocalBox> boxes;
+    const auto add_box=[&](uintptr_t vehicle) {if(const auto box=local_box(m,vehicle,L.trailer_reference)) boxes.push_back(*box);};
+    add_box(trailer);
     if(R.usable) {
         if(uintptr_t attached{};get(m,trailer+R.trailer_attached,attached)) r.trailer_attached=attached!=0;
         else r.notes.add("trailer attachment unreadable");
@@ -610,8 +628,9 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
         if(!next) break;
         if(next==trailer || next==last) {r.notes.add("trailer chain loops (cut)");return r;}
         if(r.chain>=L.chain_limit) {r.notes.add("trailer chain longer than its limit (cut)");return r;}
-        last=next;++r.chain;
+        last=next;++r.chain;add_box(last);
     }
+    if(boxes.size()==r.chain) r.trailer_boxes=std::move(boxes);
     r.last_pose=last==trailer?r.trailer_pose:vehicle_pose(m,image.begin,last,L.vehicle);
     if(float z{};!get(m,last+L.trailer_reference,z)) r.notes.add("trailer parking reference unreadable");
     else if(!std::isfinite(z) || std::abs(z)>40) r.notes.add("trailer parking reference implausible");
@@ -633,6 +652,11 @@ inline json spot_json(const Spot& s) {
     return {{"valid",true},{"x",world::round_to(s.ros.x,1e4)},{"y",world::round_to(s.ros.y,1e4)},{"z",world::round_to(s.ros.z,1e4)},
         {"yaw",world::round_to(s.ros.yaw,1e6)}};
 }
+inline json box_json(const LocalBox& b) {
+    json out=json::array();
+    for(const auto v:b) out.push_back(world::round_to(v,1e3));
+    return out;
+}
 inline json reading_json(const Reading& r,uint64_t frame,uint64_t time_us) {
     std::string error=r.error;
     if(const auto notes=r.notes.text();!notes.empty()) error+=(error.empty()?"":"; ")+notes;
@@ -642,6 +666,8 @@ inline json reading_json(const Reading& r,uint64_t frame,uint64_t time_us) {
     json trailer={{"present",r.trailer},{"coupled",r.coupled},{"pose_available",r.trailer && r.trailer_pose.available},
         {"x",nullptr},{"y",nullptr},{"z",nullptr},{"yaw",nullptr},{"chain",r.chain},
         {"reference_local_z_m",world::number_or_null(r.reference_z,1e4)},{"reference",nullptr},{"reference_yaw",nullptr}};
+    trailer["boxes"]=json::array();
+    for(const auto& b:r.trailer_boxes) trailer["boxes"].push_back(box_json(b));
     if(r.trailer && r.trailer_pose.available) {
         const auto p=ros_pose(r.trailer_pose.position,r.trailer_pose.q);
         trailer["x"]=world::round_to(p.x,1e4);trailer["y"]=world::round_to(p.y,1e4);trailer["z"]=world::round_to(p.z,1e4);trailer["yaw"]=world::round_to(p.yaw,1e6);
@@ -673,7 +699,7 @@ inline json reading_json(const Reading& r,uint64_t frame,uint64_t time_us) {
         {"trailer_loaded",r.trailer_loaded},{"company_trailer",r.company_trailer},
         {"job_flags_read",flags},{"auto_load_used",flags && r.auto_load_used},{"auto_park_used",flags && r.auto_park_used},
         {"auto_park_not_placed",flags && r.auto_park_not_placed},{"delivered_spot",flags?r.delivered_spot:0u},
-        {"trailer",std::move(trailer)},{"hud",std::move(hud)},{"marker",std::move(marker)},{"coupling",std::move(coupling)},
+        {"truck_box",r.truck_box?box_json(*r.truck_box):json(nullptr)},{"trailer",std::move(trailer)},{"hud",std::move(hud)},{"marker",std::move(marker)},{"coupling",std::move(coupling)},
         {"classes",{{"economy",r.classes.economy},{"player",r.classes.player},{"job",r.classes.job},{"trailer",r.classes.trailer}}},
         {"reads",r.reads}};
 }

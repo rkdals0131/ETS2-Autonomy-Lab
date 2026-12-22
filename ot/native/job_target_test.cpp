@@ -312,6 +312,16 @@ void dropped_values(const json& schema,const json& fixture) {
         const auto r=job::read(m,image,layout,&scanned,classes);
         check(r.trailer && r.chain==2 && !r.reference && std::isnan(r.reference_z),"no parking point for a looping chain");
     }
+    {   // The boxes read from ETS2 1.62.4.2 with a Volvo FH6 8x4 and the lowloader ch_4_ext (20.2 m in its trailer_def).
+        auto m=FakeMemory::from(find("easy_selected").at("regions"));
+        const float lowloader[6]{-1.268f,.34f,-6.826f,1.268f,2.297f,13.377f};
+        for(size_t i=0;i<6;++i) m.put<float>(front_trailer(m)+0x18+4*i,lowloader[i]);
+        job::ClassNames classes;
+        const auto j=job::reading_json(job::read(m,image,layout,&scanned,classes),1,1);
+        const auto& boxes=j.at("trailer").at("boxes");
+        check(boxes.size()==1 && std::abs(boxes[0][5].get<double>()-boxes[0][2].get<double>()-20.2)<.01 &&
+              std::abs(boxes[0][3].get<double>()-1.268)<1e-6,"trailer box");
+    }
     {   // An implausible check point offset is dropped, the pose kept.
         auto m=FakeMemory::from(find("easy_selected").at("regions"));
         m.put<float>(front_trailer(m)+layout.trailer_reference,1e9f);

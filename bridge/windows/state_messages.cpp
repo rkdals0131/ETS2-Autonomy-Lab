@@ -397,6 +397,13 @@ void JobTargetPublisher::append(Packet& packet,const json& state) {
     const auto found=state.find("job_target");
     json target=found!=state.end() && found->is_object()?*found:
         json{{"available",false},{"error","no job_target in the state (core before 0.70.0, or Tier 0)"}};
+    json boxes={{"truck",target.value("truck_box",json(nullptr))},{"trailers",json::array()}};
+    if(const auto t=target.find("trailer");t!=target.end() && t->is_object()) boxes["trailers"]=t->value("boxes",json::array());
+    if(boxes!=boxes_) {
+        boxes_=boxes;
+        const auto line=boxes.dump();
+        append_cdr(packet,"/ets2/vehicle/boxes",line.size()+32,[&](Cdr& c){c<<line;});
+    }
     json content=target;
     for(const auto* key:{"frame","paused_simulation_time_us","reads"}) content.erase(key);
     if(content==content_) return;

@@ -37,7 +37,7 @@ RELAY_TOPICS = [
 # (JobTarget, ets2_msgs 0.9.0 with core 0.70.0 at Tier 1; latched, published on change: 2 Hz at most while
 # the trailer moves). Further relay topics go here.
 RELAY_EXTRA_TOPICS = ["/ets2/game/job", "/ets2/vehicle/configuration", "/ets2/vehicle/trailers", "/ets2/vehicle/status",
-                      "/ets2/game/job_target"]
+                      "/ets2/game/job_target", "/ets2/vehicle/boxes"]
 DRIVE_TOPICS = [
     "/ets2/drive/command", "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
 ]

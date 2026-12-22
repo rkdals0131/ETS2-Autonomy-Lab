@@ -84,6 +84,8 @@ private:
 // and state, the marker colour, the coupling state and the job's flags), latched, published when its content
 // changes (the reading's frame, time and read count aside). A state without one (a core before 0.70.0,
 // Tier 0) publishes one message with available false that says so. One state worker calls append.
+// /ets2/vehicle/boxes (String, latched, on change): {"truck": box or null, "trailers": [box, ...]}, a
+// box being [x0, y0, z0, x1, y1, z1] m about the model origin in SCS axes (x right, y up, z back).
 class JobTargetPublisher {
 public:
     void append(Packet& packet,const json& state);
@@ -91,7 +93,7 @@ public:
     // colour of the content last published.
     json status() const;
 private:
-    json content_=nullptr; // the content last published
+    json content_=nullptr,boxes_=nullptr; // the content last published
     uint64_t published_=0;
 };
 // /ets2/vehicle/status (VehicleStatus): every kPeriodMs of wall time, and at once when a flag or a

@@ -35,6 +35,8 @@ inline std::vector<Topic> topics() {
         // 0.70.0, Tier 1), latched and published when they change (docs/42 C6, P5-2).
         {"/ets2/game/job_target","ets2_msgs/msg/JobTarget",true,true},
         {"/ets2/vehicle/configuration","ets2_msgs/msg/VehicleConfiguration",true,true},
+        // The truck's and each trailer's bounding box about its own origin (core 0.75.0, Tier 1), JSON.
+        {"/ets2/vehicle/boxes","std_msgs/msg/String",true,true},
         // Every SDK frame: each trailer's connection, pose, motion, damage and wear (A22, A23, A27).
         {"/ets2/vehicle/trailers","ets2_msgs/msg/TrailerState",true},
         // Every 100 ms and on each switch: wear, lamps, engine, fuel warnings, navigation, game time
