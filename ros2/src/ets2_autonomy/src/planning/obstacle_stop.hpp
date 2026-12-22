@@ -28,6 +28,8 @@
 // A stop that would start with the throttle down starts released.
 // On another lane file (path_id) the obstacle keeps its place in plan view: projected onto the new
 // lane, dropped when that lane passes farther than rejoin_m from it. A candidate starts again.
+// With a barrier stop in force (barrier_s: its stop line) a first point at or past that line is the closed
+// arm or something behind it: the truck stops before it anyway, so it is no obstacle until the barrier opens.
 // Without a lane file this tick the decision stays as it was.
 #include "planning/low_speed_zone.hpp"
 #include "planning/signal_stop.hpp"
@@ -72,6 +74,6 @@ struct ObstacleStopDecision {
     std::string released_ended;
 };
 
-ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones={});
+ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones={},double barrier_s=NAN);
 
 } // namespace planning

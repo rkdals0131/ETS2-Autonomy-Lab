@@ -488,3 +488,18 @@ TEST(ObstacleStop,DriveSpeedDropsTheObstacleLineAtOnce) {
     EXPECT_FALSE(other.drop);EXPECT_TRUE(other.ended);
     EXPECT_FALSE(r.update(false,NAN,.9).drop);                // throttle without an obstacle stop: nothing
 }
+
+// 2026-12-22 18:28:45: the toll barrier's stop line at 2359.7, closed; the LiDAR sees its arm at 2361.8, 68.5 m
+// ahead of the bumper. The obstacle's line (2358.8) came before the barrier's and took the stop over.
+/// @brief 닫힌 차단기 팔은 별도 장애물로 세지 않고, 차단기 앞의 물체와 열린 뒤 남은 물체에는 정지
+TEST(ObstacleStop,AClosedTollArmIsTheBarriersStop) {
+    planning::World w;w.lane=lane_at(0,5,1800);w.gap_front_m=5.3;w.path_s=2288;w.x=488;w.speed=8.33;
+    const auto stops=[&w](double at,double barrier_line) {
+        ObstacleStopDecision d;
+        for(int k=0;k<=15;++k) {w.t=k*.1;w.blocked_m=at-w.path_s;d=planning::obstacle_stop(w,{},d,{},barrier_line);}
+        return d.stop;
+    };
+    EXPECT_FALSE(stops(2361.8,2359.7));
+    EXPECT_TRUE(stops(2350,2359.7));
+    EXPECT_TRUE(stops(2361.8,NAN));
+}

@@ -93,7 +93,10 @@ private:
     void launch(const ZoneRunnerInput& in,bool plan) {
         ZoneRequest r;
         r.id=++id_;r.plan=plan;r.t_s=in.t_s;r.lane=in.lane;r.lane_s0=in.lane_s0;r.zone=in.zone;r.map=map_;
-        r.vehicles=vehicle_polygons(in.actors,in.x,in.y,settings_.vehicle_radius_m,settings_.vehicle_margin_m);
+        // The ACC follows the moving vehicles; only a standing one holds the truck here.
+        auto actors=in.actors;
+        if(!plan) std::erase_if(actors,[this](const auto& o) {return std::abs(o.speed)>=settings_.standing_mps;});
+        r.vehicles=vehicle_polygons(actors,in.x,in.y,settings_.vehicle_radius_m,settings_.vehicle_margin_m);
         r.trailer=std::isfinite(in.hitch);
         r.start={in.x,in.y,in.yaw,r.trailer?in.hitch:0.0,in.front_rad};
         r.model=model_;r.settings=settings_;

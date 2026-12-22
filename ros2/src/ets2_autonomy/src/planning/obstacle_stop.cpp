@@ -2,7 +2,7 @@
 
 namespace planning {
 
-ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones) {
+ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones,double barrier_s) {
     ObstacleStopDecision out=previous;
     out.reason.clear();out.ended.clear();out.released_ended.clear();out.distance_m=out.obstacle_m=NAN;
     if(!w.lane) return out;
@@ -51,7 +51,7 @@ ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,
     const bool lidar=!std::isnan(b);
     if(lidar) out.lidar_seen=t;
     const double at=std::isfinite(b)?w.path_s+b:NAN;
-    const bool ahead=std::isfinite(at) && at>=front-s.bumper_m;
+    const bool ahead=std::isfinite(at) && at>=front-s.bumper_m && !(at>=barrier_s);
     if(!ahead) out.since=NAN;
     else if(std::isfinite(out.since) && std::max(out.hi,at)-std::min(out.lo,at)<=s.still_m) {out.lo=std::min(out.lo,at);out.hi=std::max(out.hi,at);}
     else {out.since=t;out.lo=out.hi=at;}

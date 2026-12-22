@@ -282,7 +282,7 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     // tick, the same way.
     f.registerSimpleAction("ObstacleStop",[&c](BT::TreeNode&) {
         c.zones=zone_map(c.w,c.yards,c.zone_settings);
-        c.obstacle_stop=obstacle_stop(c.w,c.obstacle_settings,c.obstacle_stop,c.zones);
+        c.obstacle_stop=obstacle_stop(c.w,c.obstacle_settings,c.obstacle_stop,c.zones,c.barriers && c.barrier_stop.stop?c.barrier_stop.s:NAN);
         if(!c.obstacle_acts()) c.obstacle_emergency=false;
         return NodeStatus::SUCCESS;
     });

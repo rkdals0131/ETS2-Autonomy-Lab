@@ -571,6 +571,22 @@ TEST(ZoneDetour,ABarrierStopHoldsWithoutAPlan) {
     EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::Plan);
 }
 
+// 2026-12-22 18:28:45: a contact 21.4 m ahead at 8.3 m/s was the vehicle in front, then the toll arm 64 m ahead.
+/// @brief 앞차가 떠나면 정지 지점이 풀리고, 차단기 정지선이 먼저면 별도로 서지 않음
+TEST(ZoneDetour,TheHoldFollowsTheContactThatIsLeft) {
+    planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.first_s=121.4;sweep.sweep.last_s=126;
+    planning::ZoneDetour detour;
+    planning::ZoneDetourInput in;in.enabled=true;in.zone={true,NAN};in.s_now=100;in.speed_mps=8.3;in.sweep=&sweep;in.sweep_t_s=0;in.t_s=0;
+    EXPECT_NEAR(detour.decide(in).hold_m,19.4,1e-9)<<"the margin before the contact";
+    in.s_now=116;in.speed_mps=0;in.t_s=in.sweep_t_s=6;sweep.sweep.first_s=164;
+    EXPECT_NEAR(detour.decide(in).hold_m,8,1e-9)<<"40 m before the contact at 164";
+    in.barrier_stop=true;in.planner_hold_m=45;
+    EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::None);
+    // Something in front of the barrier's line still holds the truck.
+    sweep.sweep.first_s=150;
+    EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::Hold);
+}
+
 // A GT vehicle near the remaining path within the window is reported, one beyond it or aside is not.
 /// @brief 계획 경로 위의 다른 차량 식별
 TEST(ZoneDetour,VehicleOnPath) {

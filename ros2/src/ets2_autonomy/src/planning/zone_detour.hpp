@@ -142,12 +142,15 @@ public:
         const double limit=std::max(0.,contact-in.margin_m);
         const double room=std::max(0.,contact-s_.hold_before_m);
         const double braking=stop_reaction_m(in.speed_mps,stop_reaction_s)+in.speed_mps*in.speed_mps/(2*in.decel_mps2);
+        if(in.barrier_stop && in.planner_hold_m<=limit) {hold_s_=NAN;return d;}   // the planner's line at the barrier comes first
         // 제동 중 속도가 줄어도 최초 정지선을 매 프레임 다시 앞당기지 않는다.
         if(!std::isfinite(hold_s_)) {
             const bool planned=in.planner_hold_m>=0 && in.planner_hold_m<=limit;
             const double target=room>=braking?room:(planned?in.planner_hold_m:braking);
             hold_s_=in.s_now+std::clamp(target,0.,limit);
         }
+        // The contact moved away (what stood there drove on): stop hold_before_m before the one left.
+        hold_s_=std::max(hold_s_,in.s_now+room);
         const double cap=std::isfinite(in.planner_hold_m)?std::clamp(in.planner_hold_m,0.,limit):limit;
         d.hold_m=std::clamp(hold_s_-in.s_now,0.,cap);
         hold_s_=in.s_now+d.hold_m;
