@@ -67,7 +67,7 @@
 #include "control/node_spin.hpp"
 #include "control/defaults.hpp"
 #include "control/kinematic_axles.hpp"
-#include "control/rig_configuration.hpp"
+#include "control/vehicle_geometry.hpp"
 #include "control/lcc_state.hpp"
 #include "control/stop_reason.hpp"
 #include "node_io/node_io.hpp"
@@ -430,23 +430,30 @@ int main(int argc,char** argv) {
         // /ets2/sensors/config and the wheels on the ground, as drive_speed's), the fifth wheel and the trailer's
         // kingpin and wheels (/ets2/vehicle/configuration) and the trailer's heading.
         double trailer_yaw=NAN;
-        std::optional<AxleConfig> axles;std::map<uint32_t,bool> grounded;
-        ets2_msgs::msg::VehicleConfiguration::SharedPtr vehicle_config;
+        control::VehicleGeometry geometry;bool axles_known=false;
         ets2_msgs::msg::TrailerState::SharedPtr trailers;Clock::time_point trailers_time{};
-        control::RigModel trailer_geometry;
+        const auto geometry_json=[](const std::string& text,auto&& use) {
+            try {use(nlohmann::json::parse(text));} catch(const std::exception& e) {std::cerr<<"Ignored a vehicle geometry message: "<<e.what()<<std::endl;}   // the known geometry stays
+        };
         auto vs=node_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),[&](ets2_msgs::msg::VehicleState::SharedPtr m) {
             input.ego.speed=m->speed_mps;input.ego.accel=m->acceleration_base_mps2[0];input.ego.yaw_rate=m->angular_velocity_base_radps[2];
         });
         auto cs=mppi_mode=="off"?nullptr:node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
-            try {axles=axle_config(nlohmann::json::parse(m->data));} catch(const std::exception&) {}   // a copy that does not parse keeps the known geometry
+            geometry_json(m->data,[&](const nlohmann::json& data) {geometry.truck=control::truck_geometry(data);axles_known=true;});
+        });
+        auto boxes_sub=node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/vehicle/boxes",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
+            geometry_json(m->data,[&](const nlohmann::json& data) {geometry.boxes=control::vehicle_boxes(data);});
         });
         auto ws=mppi_mode=="off"?nullptr:node_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr m) {
-            if(m->index.size()==m->on_ground.size()) for(size_t i=0;i<m->index.size();++i) grounded[m->index[i]]=m->on_ground[i];
+            if(m->index.size()==m->on_ground.size()) for(size_t i=0;i<m->index.size();++i) geometry.grounded[m->index[i]]=m->on_ground[i];
         });
         auto vcs=node_io::subscribe<ets2_msgs::msg::VehicleConfiguration>(*node,"/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
-            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){trailer_geometry=control::configured_rig({},*m);vehicle_config=std::move(m);});
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){geometry.set_configuration(std::move(m));});
         auto tss=node_io::subscribe<ets2_msgs::msg::TrailerState>(*node,"/ets2/vehicle/trailers",rclcpp::QoS(1),
-            [&](ets2_msgs::msg::TrailerState::SharedPtr m){trailers=std::move(m);trailers_time=Clock::now();});
+            [&](ets2_msgs::msg::TrailerState::SharedPtr m){
+                trailers=std::move(m);trailers_time=Clock::now();
+                if(trailers_time-pose_time<=200ms) geometry.follow(*trailers,input.ego.speed,input.ego.yaw);
+            });
         auto es=node_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
             const auto& p=m->pose.position;const auto& q=m->pose.orientation;
             input.ego.x=p.x;input.ego.y=p.y;input.ego.z=p.z;input.ego.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
@@ -529,6 +536,8 @@ int main(int argc,char** argv) {
         const auto steady_ns=[](Clock::time_point t) {return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());};
         auto sample_topic=mppi_topic?node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi_samples",rclcpp::QoS(1).best_effort()):nullptr;
         std::unique_ptr<SamplePipe> sample_pipe;
+        // The child's thread turns its steering into this truck's: the rig and its tag axle.
+        const auto steering_rig=std::make_shared<std::atomic<std::shared_ptr<const std::pair<control::RigModel,bool>>>>();
         std::unique_ptr<MppiChild> mppi;
         if(mppi_topic) {
             const std::time_t wall=std::time(nullptr);std::tm local{};
@@ -547,7 +556,9 @@ int main(int argc,char** argv) {
             if(!sample_pipe->name().empty()) child_command+=" --sample-pipe "+LineProcess::quote(sample_pipe->name());
             if(!mppi_args.empty()) child_command+=" "+mppi_args;
             mppi=std::make_unique<MppiChild>(MppiChild::Settings{child_command,base+".log",mppi_mode},
-                [mppi_topic,&planner](const nlohmann::json& m) {
+                [mppi_topic,&planner,steering_rig](const nlohmann::json& answer) {
+                    auto m=answer;
+                    if(const auto rig=steering_rig->load()) planning::scene::steer_for_rig(m,rig->first,rig->second);
                     planner.receive_policy(m);
                     std_msgs::msg::String text;text.data=m.dump();mppi_topic->publish(text);
                 },
@@ -619,26 +630,30 @@ int main(int argc,char** argv) {
                 ego.front_m=assist->truck_front_m;ego.rear_m=-assist->truck_rear_m;
             } else ego.rear_m=0;
             ego.axles.reset();
-            if(axles) try {
-                ego.axles=kinematic_axles(axles->wheels,grounded);
-                ego.tag_down=lift_axle_down(axles->wheels,grounded);
+            if(axles_known) try {
+                ego.axles=kinematic_axles(geometry.truck.axles.wheels,geometry.grounded);
+                ego.tag_down=lift_axle_down(geometry.truck.axles.wheels,geometry.grounded);
             } catch(const std::exception&) {}
             const auto chain=trailers && now-trailers_time<=200ms?control::connected_trailers(*trailers,ego.yaw):control::ConnectedTrailers{};
-            const bool two=chain.pose_count==2 && trailer_geometry.trailer_count()==2;
+            const auto rig=geometry.model();const auto& vehicle_config=geometry.configuration;
+            ego.rig=rig;steering_rig->store(std::make_shared<const std::pair<control::RigModel,bool>>(rig,ego.tag_down));
+            const bool two=chain.pose_count==2 && rig.trailer_count()==2;
             ego.trailer=two || (now-trailer_time<=200ms && std::isfinite(trailer_yaw));
-            ego.trailer_extension_m=trailer_geometry.trailer_rear_behind_base_m()-control::RigModel{}.trailer_rear_behind_base_m();
+            ego.trailer_extension_m=geometry.trailer_extension_m();
             ego.hitch=std::remainder(ego.yaw-trailer_yaw,2*std::numbers::pi);
             ego.second_hitch=NAN;ego.lead={};ego.tail={};
-            ego.hook_x=vehicle_config?vehicle_config->hook_base_m[0]:NAN;ego.trailer_l2_m=7.851;
+            ego.hook_x=vehicle_config?vehicle_config->hook_base_m[0]:NAN;ego.trailer_l2_m=7.851;ego.trailer_length_m=13.6;
             if(two) {
                 ego.hitch=chain.hitch_rad;ego.second_hitch=chain.following_hitches[0];
-                ego.lead=trailer_geometry.trailer_link(0);ego.tail=trailer_geometry.trailer_link(1);
+                ego.lead=rig.trailer_link(0);ego.tail=rig.trailer_link(1);
             } else if(ego.trailer && vehicle_config && !vehicle_config->trailers.empty()) {
                 const auto& k=vehicle_config->trailers.front();
-                double sum=0;int n=0;
-                for(size_t i=0;i<k.wheel_x_m.size();++i)
-                    if(!(i<k.wheel_steerable.size() && k.wheel_steerable[i]) && std::isfinite(k.wheel_x_m[i])) {sum+=k.wheel_x_m[i];++n;}
-                if(n && std::isfinite(k.hook_position_m[0])) ego.trailer_l2_m=k.hook_position_m[0]-sum/n;
+                if(const auto length=control::trailer_wheelbase(k)) ego.trailer_l2_m=*length;
+                if(std::abs(rig.trailer_wheelbase_m-ego.trailer_l2_m)>.1) ego.trailer_l2_m=rig.trailer_wheelbase_m;
+                const control::RigModel standard;
+                if(std::abs(rig.trailer_rear_m-standard.trailer_rear_m)>.2 || rig.trailer_half_width_m>standard.trailer_half_width_m+.05) {
+                    ego.lead=rig.trailer_link(0);ego.trailer_length_m=ego.lead.front_m+ego.lead.rear_m;
+                }
             }
             auto& local=input.local_lanes;
             auto& in_use=local.in_use;

@@ -27,6 +27,7 @@ struct PlanningEgo {
     std::optional<KinematicAxles> axles;
     bool tag_down=false,trailer=false;
     double front_m=6,rear_m=0,trailer_extension_m=0;
+    control::RigModel rig;   // the policy plans with the reference tractor of tag_down: steering crosses as the same curvature
     double hitch=0,second_hitch=NAN,hook_x=NAN,trailer_l2_m=7.851,trailer_length_m=13.6;
     control::TrailerLink lead,tail;
 };

@@ -84,7 +84,7 @@ End DriveSession::session(double set_speed) {
     std::cout<<std::endl;
     auto report=Clock::now(),previous=report;
     const auto started=previous;
-    road.begin(live.vehicle->speed_mps,live.trailer_extension_m);
+    road.begin(live.vehicle->speed_mps,geometry.trailer_extension_m());
     const auto& lane=road.lane;
     const auto& lane_side=road.lane_side;
     const auto& lane_change=road.lane_change;
@@ -184,17 +184,22 @@ End DriveSession::session(double set_speed) {
         input.throttle_manual=frame.drive->throttle_manual;input.brake_manual=frame.drive->brake_manual;
         input.ego_x=frame.ego_x;input.ego_y=frame.ego_y;input.ego_z=frame.ego_z;input.ego_yaw=frame.ego_yaw;
         input.axles=ground_truth?kinematic_axles(frame.axle_wheels,frame.grounded):KinematicAxles{0,0};
-        input.tag_down=ground_truth && lift_axle_down(frame.axle_wheels,frame.grounded,frame.lift);
-        input.trailer=now-frame.trailer_time<=200ms;input.trailer_extension_m=frame.trailer_extension_m;
+        input.rig=geometry.model();input.powertrain=powertrain;
+        input.trailer=now-frame.trailer_time<=200ms;input.trailer_extension_m=geometry.trailer_extension_m();
         input.hitch=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
-        input.mass_prior_kg=acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count(),acc_cargo).kg;
+        input.mass_prior_kg=mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count()).kg;
         input.lever=signal_lever(frame,now);
         if(now-frame.wanted_signal_time<=1s) input.wanted_signal=frame.wanted_signal;
         input.activate_requests=frame.activate_requests;
         if(frame.powertrain && now-frame.powertrain_time<=1s) {
             if(frame.powertrain->speed_limit_mps>0) input.speed_limit=frame.powertrain->speed_limit_mps;
             input.parking_brake=frame.powertrain->parking_brake;input.air_pressure_psi=frame.powertrain->air_pressure_psi;
-            if(now-frame.powertrain_time<=200ms) input.retarder_applied=frame.powertrain->retarder_step;
+            if(now-frame.powertrain_time<=200ms) {
+                input.retarder_applied=frame.powertrain->retarder_step;
+                if(frame.powertrain->drivetrain_available) {
+                    input.engine_torque_nm=frame.powertrain->engine_torque_nm;input.output_torque_nm=frame.powertrain->output_torque_nm;
+                }
+            }
         }
         if(frame.actuation && now-frame.actuation_time<=200ms) {
             input.actuation_valid=true;

@@ -4,7 +4,7 @@
 // calls and the planner's MPPI child build it here from the planner's Context and the caller's ego, lanes,
 // objects and their past.
 #include "control/junction_speed.hpp"
-#include "control/rig_model.hpp"
+#include "control/truck_rig.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "perception/local_map.hpp"
 #include "planning/behavior.hpp"
@@ -92,6 +92,17 @@ inline Settings policy_settings() {
     return s;
 }
 
+// The policy steers the reference tractor of the tag axle's state; its answer's steering for this truck
+// follows the same curvature.
+inline void steer_for_rig(nlohmann::json& answer,const control::RigModel& rig,bool tag_axle_down) {
+    const auto reference=control::rig_model_for_tag_axle(tag_axle_down);
+    const auto controls=answer.find("controls");
+    if(rig.wheelbase_m==reference.wheelbase_m || controls==answer.end() || !controls->is_object()) return;
+    const auto steer=controls->find("steer");
+    if(steer==controls->end() || !steer->is_array()) return;
+    for(auto& value:*steer) if(value.is_number()) value=control::same_curvature(value.get<double>(),reference,rig);
+}
+
 // route: the planner's followed lane and the drive axle's s on it (route_s, the lane's own s); axle_s and
 // front_s: the drive axle's and the front bumper's s on the provider's path (the events' s).
 inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& route,double route_s,double axle_s,double front_s,
@@ -111,7 +122,8 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
                   {"speed_limit",finite_or(ego.speed_limit,-1.0)},{"lever",ego.lever},{"lane_change",{{"state",state},{"side",side}}},
                   {"tag_axle",ego.lift_axle_down?"lowered":"raised"},
                   {"trailer",{{"c_m",finite_or(ego.trailer_c_m,0)},{"l2_m",finite_or(ego.trailer_l2_m,0)},{"length_m",finite_or(ego.trailer_length_m,0)}}}};
-    if(ego.tail.wheelbase_m>0 && std::isfinite(ego.second_hitch)) {
+    const bool two=ego.tail.wheelbase_m>0 && std::isfinite(ego.second_hitch);
+    if(two || ego.lead.half_width_m>0) {
         // Body limits are signed distances from each kingpin. The B-double's first box
         // starts behind its kingpin, above a longer, narrower chassis.
         const auto bounds=[](const auto& link) {
@@ -120,9 +132,11 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
         auto& t=scene["ego"]["trailer"];
         t.update(bounds(ego.lead));
         if(ego.lead.chassis.half_width_m>0) t["chassis"]=bounds(ego.lead.chassis);
-        auto& tail=t["second"]=bounds(ego.tail);
-        tail["c_m"]=ego.tail.hitch_offset_m;tail["l2_m"]=ego.tail.wheelbase_m;
-        tail["hitch"]=round_to(ego.second_hitch,.0001);
+        if(two) {
+            auto& tail=t["second"]=bounds(ego.tail);
+            tail["c_m"]=ego.tail.hitch_offset_m;tail["l2_m"]=ego.tail.wheelbase_m;
+            tail["hitch"]=round_to(ego.second_hitch,.0001);
+        }
     }
     {
         const auto& r=ego.rule;

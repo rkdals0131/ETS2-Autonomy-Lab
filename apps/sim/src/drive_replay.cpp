@@ -1,5 +1,6 @@
 // 비교 대상인 drive/command와 debug는 이 실행 파일에 전달하지 않는다.
 #include "control/drive_files.hpp"
+#include "control/truck_rig.hpp"
 #include "control/acc_mass_prior.hpp"
 #include <filesystem>
 #include <fstream>
@@ -117,7 +118,7 @@ struct Replay {
         for(uint32_t i=0;i<r.at("ground").size();++i) grounded[i]=r.at("ground").at(i);
         for(uint32_t i=0;i<r.at("lift").size();++i) lift[i]=r.at("lift").at(i);
         in.axles=kinematic_axles(axles.wheels,grounded);
-        in.tag_down=lift_axle_down(axles.wheels,grounded,lift);
+        in.rig=control::truck_rig({axles},grounded,lift,NAN);
         in.trailer=r.at("trailer");in.hitch=r.at("hitch");
         const auto& job=r.at("job");
         in.mass_prior_kg=acc_mass_prior(in.trailer?0.:INFINITY,AccCargo{job.at("active"),job.at("loaded"),job.at("kg"),job.at("unit")}).kg;

@@ -256,7 +256,13 @@ int GtDrive::run() {
         // known stays, and without one the session waits for a good copy.
         config=drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr msg) {
             try {
-                auto axles=axle_config(nlohmann::json::parse(msg->data));
+                const auto data=nlohmann::json::parse(msg->data);
+                geometry.truck=control::truck_geometry(data);
+                powertrain=acc_powertrain(data);
+                auto axles=geometry.truck.axles;
+                std::cout<<"Truck "<<data.at("vehicle").value("truck_id","")<<": "<<control::axle_count(axles.wheels)<<" axles, "
+                         <<(control::reference_tractor(axles.wheels)?"the measured rig model":"rig model from its axles")<<", powertrain "
+                         <<(powertrain?std::to_string(powertrain->gears)+" gears, retarder "+std::to_string(powertrain->retarder_steps):std::string("unknown: the reference truck's"))<<std::endl;
                 live.front_axle=axles.front_axle;live.axle_wheels=std::move(axles.wheels);
                 live.liftable=std::any_of(live.axle_wheels.begin(),live.axle_wheels.end(),[](const auto& w){return w.second.liftable;});
             } catch(const std::exception& e) {
@@ -271,7 +277,7 @@ int GtDrive::run() {
         });
         cargo_sub=drive_io::subscribe<ets2_msgs::msg::JobInfo>(*node,"/ets2/game/job",rclcpp::QoS(1).transient_local(),[&](ets2_msgs::msg::JobInfo::SharedPtr m) {
             acc_cargo=AccCargo{m->active,m->cargo_loaded,m->cargo_mass_kg,m->cargo_unit_mass_kg};
-            const auto with_trailer=acc_mass_prior(0,acc_cargo);
+            const auto with_trailer=mass_prior(0);
             std::cout<<"Job "<<(m->active?m->cargo_id:"none")<<", cargo "<<m->cargo_mass_kg<<" kg: ACC mass prior with a trailer "<<with_trailer.kg/1000<<" t (1-sigma "<<with_trailer.sigma_kg/1000<<" t)"<<std::endl;
         });
         ws=drive_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr msg) {
@@ -279,6 +285,7 @@ int GtDrive::run() {
             for(size_t i=0;i<msg->index.size();++i) live.grounded[msg->index[i]]=msg->on_ground[i];
             if(msg->lift.size()==msg->index.size()) for(size_t i=0;i<msg->index.size();++i) live.lift[msg->index[i]]=msg->lift[i];
             live.wheels_received=true;
+            geometry.grounded=live.grounded;geometry.lift=live.lift;
         });
         ts=drive_io::subscribe<ets2_msgs::msg::TrafficState>(*node,"/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr msg) {
             if(!msg->available || msg->header.frame_id!="world") return invalid_gt("GT traffic unavailable: "+msg->error);
@@ -314,6 +321,39 @@ int GtDrive::run() {
     drive_io::Subscription game_events_sub;
     drive_io::Subscription trailers_sub;
     drive_io::Subscription vehicle_config_sub;
+    drive_io::Subscription geometry_sub,boxes_sub,coupling_sub;
+    // The truck and trailer the controllers use, for the launcher's window: a line when it changes.
+    std::string vehicle_said;
+    rclcpp::TimerBase::SharedPtr vehicle_timer;
+    if(ground_truth) {
+        vehicle_timer=node->create_wall_timer(1s,[&] {
+            if(geometry.truck.axles.wheels.empty()) return;
+            const auto rig=geometry.model();
+            nlohmann::json said{{"truck",geometry.truck.id},{"axles",control::axle_count(geometry.truck.axles.wheels)},
+                {"wheelbase_m",std::round(rig.wheelbase_m*100)/100},{"powertrain",powertrain.has_value()},{"trailers",0}};
+            if(const auto& c=geometry.configuration;c && !c->trailers.empty()) {
+                said["trailers"]=c->trailers.size();
+                said["trailer_length_m"]=std::round((rig.trailer_front_m+rig.trailer_rear_m)*10)/10;
+                said["trailer_wheelbase_m"]=std::round(rig.trailer_wheelbase_m*10)/10;
+                said["learnt"]=std::isfinite(geometry.learnt_wheelbase());
+                said["boxes"]=geometry.boxes.trailers.size()==c->trailers.size();
+            }
+            said["mass_t"]=std::round(mass_prior(geometry.configuration && !geometry.configuration->trailers.empty()?0:1e9).kg/1000);
+            if(auto text=said.dump();text!=vehicle_said) {vehicle_said=std::move(text);std::cout<<"Vehicle "<<vehicle_said<<std::endl;}
+        });
+        geometry_sub=drive_io::subscribe<ets2_msgs::msg::VehicleConfiguration>(*node,"/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m) {geometry.set_configuration(std::move(m));});
+        boxes_sub=drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/vehicle/boxes",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
+            try {geometry.boxes=control::vehicle_boxes(nlohmann::json::parse(m->data));}
+            catch(const nlohmann::json::exception& e) {std::cerr<<"Ignored /ets2/vehicle/boxes: "<<e.what()<<std::endl;}
+        });
+        coupling_sub=drive_io::subscribe<ets2_msgs::msg::TrailerState>(*node,"/ets2/vehicle/trailers",rclcpp::QoS(1),[&](ets2_msgs::msg::TrailerState::SharedPtr m) {
+            if(!live.vehicle || !live.pose_received) return;
+            const double before=geometry.learnt_wheelbase();
+            geometry.follow(*m,live.vehicle->speed_mps,live.ego_yaw);
+            if(const double now=geometry.learnt_wheelbase();std::isfinite(now) && now!=before) std::cout<<"Trailer wheelbase from its motion: "<<now<<" m"<<std::endl;
+        });
+    }
     if(pilot_mode) {
         job_sub=drive_io::subscribe<ets2_msgs::msg::JobTarget>(*node,"/ets2/game/job_target",rclcpp::QoS(1).transient_local(),
             [&](ets2_msgs::msg::JobTarget::SharedPtr m) {job_target=std::move(m);});
@@ -337,7 +377,6 @@ int GtDrive::run() {
                     else std::cout<<"Yard: trailer 0's kingpin not given; a box trailer's is assumed"<<std::endl;
                 }
                 trailer_hook=hook;
-                live.trailer_extension_m=control::configured_rig({},*m).trailer_rear_behind_base_m()-control::RigModel{}.trailer_rear_behind_base_m();
                 yard_vehicle_config=std::move(m);
             });
         yard_path_pub=drive_io::advertise<ets2_msgs::msg::Trajectory>(*node,"/ets2/planning/yard_path",rclcpp::QoS(1).reliable().transient_local());

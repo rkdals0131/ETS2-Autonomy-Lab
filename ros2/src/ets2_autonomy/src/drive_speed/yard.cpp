@@ -88,14 +88,13 @@ planning::YardJobTarget YardMode::yard_job(const ets2_msgs::msg::JobTarget& m) {
     return j;
 }
 
-control::RigModel YardMode::yard_rig(const FrameInputs& in) const {
-    auto model=control::rig_model_for_tag_axle(lift_axle_down(in.axle_wheels,in.grounded,in.lift));
+control::RigModel YardMode::yard_rig() const {
     const auto ref=job_target && job_target->available && job_target->trailer_present?job_target->parking_reference_local_z_m:NAN;
-    return yard_vehicle_config?control::configured_rig(model,*yard_vehicle_config,ref):model;
+    return geometry.model(ref);
 }
 
 void YardMode::yard_follow_rig(const FrameInputs& in) {
-    const auto rig=yard_rig(in);
+    const auto rig=yard_rig();
     if(!(rig==yard_session->model())) {
         char text[200];
         std::snprintf(text,sizeof text,"Yard: tag axle %s, %zu trailer geometry entries, L1 %.3f + %.3f d^2 m, P %.2f m behind base_link, c %.3f m, L2 %.3f m",
@@ -200,7 +199,7 @@ nlohmann::json YardMode::yard_at_end(const FrameInputs& in) const {
         return nlohmann::json{{"tag_axle",control::tag_axle_text(m)},{"wheelbase_m",m.wheelbase_m},{"wheelbase_per_rad2",m.wheelbase_per_rad2},
                               {"rear_point_behind_base_m",m.rear_point_behind_base_m},{"hitch_offset_m",m.hitch_offset_m},{"trailer_wheelbase_m",m.trailer_wheelbase_m}};
     };
-    nlohmann::json out{{"plan_model",rig(maneuver.model())},{"truck_model",rig(yard_rig(in))},{"maneuver",control::to_json(maneuver.report())}};
+    nlohmann::json out{{"plan_model",rig(maneuver.model())},{"truck_model",rig(yard_rig())},{"maneuver",control::to_json(maneuver.report())}};
     if(yard_session) {out["session_model"]=rig(yard_session->model());out["session"]={{"task",planning::to_string(yard_session->task())},{"state",planning::to_string(yard_session->state())},{"reason",yard_session->reason()}};}
     nlohmann::json wheels=nlohmann::json::array();
     for(const auto& [index,w]:in.axle_wheels) {

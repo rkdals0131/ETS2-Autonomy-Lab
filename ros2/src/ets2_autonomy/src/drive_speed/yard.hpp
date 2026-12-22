@@ -83,7 +83,7 @@ struct YardMode : virtual DriveNode {
     bool lane_settled(const FrameInputs& in);
     static planning::YardJobTarget yard_job(const ets2_msgs::msg::JobTarget& m);
     // The measured rig model for the tractor's tag axle (kinematic_axles.hpp's lift_axle_down).
-    control::RigModel yard_rig(const FrameInputs& in) const;
+    control::RigModel yard_rig() const;
     // The session plans with the truck's model; a plan being driven with the other stops for a new one.
     void yard_follow_rig(const FrameInputs& in);
     // The disengage record's end part (disengage_log.hpp): the rig model of the plan driven last and of the

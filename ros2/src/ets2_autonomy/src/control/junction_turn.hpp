@@ -234,6 +234,9 @@ Widths widths(const junction_path::Plan& plan,double max_outer_m,double own_lane
 
 // ---------------------------------------------------------------- the manager drive_speed holds
 
+// The lane MPC's wheel limit and the radius kept over its tightest circle.
+inline constexpr double kMpcWheelLimitRad=.63,kRadiusReserveM=.9;
+
 struct Settings {
     JunctionCapSettings cap;
     double cap_horizon_m=700;          // spans capped this far ahead of the reference point
@@ -319,6 +322,12 @@ public:
     explicit Turns(Settings settings={}):s_(std::move(settings)) {}
     const Settings& settings() const {return s_;}
     void cap_settings(const JunctionCapSettings& cap) {s_.cap=cap;}
+    // The rig's bodies and wheelbases for the plans made from now on.
+    void set_rig(const control::RigModel& rig) {
+        if(rig==rig_) return;
+        rig_=rig;s_.vehicle=junction_path::Vehicle(rig);s_.rear_m=rig.trailer_rear_behind_base_m();
+        s_.min_radius_m=std::max(Settings{}.min_radius_m,rig.wheelbase_m/std::tan(kMpcWheelLimitRad)+kRadiusReserveM);
+    }
 
     // A newer revision of the lane file (LanePath::extend): spliced into the unspliced copy, and its
     // new points appended to the followed lane. Throws as LanePath::extend does (the caller then reads
@@ -388,6 +397,7 @@ private:
     Settings s_;
     std::optional<LanePath> base_;    // the lane as the provider wrote it
     std::vector<Splice> splices_;     // in s order
+    control::RigModel rig_;
     std::map<std::string,Turn> turns_;
     Held held_;
     size_t plans_=0;uint64_t geometry_=0;

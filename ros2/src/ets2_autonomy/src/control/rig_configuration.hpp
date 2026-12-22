@@ -1,6 +1,6 @@
 #pragma once
 
-#include "control/rig_model.hpp"
+#include "control/truck_rig.hpp"
 #include <ets2_msgs/msg/trailer_state.hpp>
 #include <ets2_msgs/msg/vehicle_configuration.hpp>
 #include <limits>
@@ -36,8 +36,26 @@ inline ConnectedTrailers connected_trailers(const ets2_msgs::msg::TrailerState& 
     return out;
 }
 
+// ETS2 1.62.3.3: a lowloader whose axles all steer (scs_lowloader.ch_4_ext) turned about a point 0.64 of the
+// way from its kingpin to the middle of its axles.
+inline constexpr double kSteeredTrailerWheelbase=.64;
+inline std::optional<double> trailer_wheelbase(const ets2_msgs::msg::TrailerConfiguration& t) {
+    if(!t.hook_available || !std::isfinite(t.hook_position_m[0])) return std::nullopt;
+    double fixed=0,all=0;int nf=0,na=0;
+    for(std::size_t i=0;i<t.wheel_x_m.size();++i) {
+        if(!std::isfinite(t.wheel_x_m[i]) || (i<t.wheel_simulated.size() && !t.wheel_simulated[i])) continue;
+        all+=t.wheel_x_m[i];++na;
+        if(!(i<t.wheel_steerable.size() && t.wheel_steerable[i])) {fixed+=t.wheel_x_m[i];++nf;}
+    }
+    if(!na) return std::nullopt;
+    const double length=nf?t.hook_position_m[0]-fixed/nf:kSteeredTrailerWheelbase*(t.hook_position_m[0]-all/na);
+    return length>1?std::optional(length):std::nullopt;
+}
+
+// boxes: each trailer's (/ets2/vehicle/boxes); learnt_wheelbase_m: TrailerWheelbase's, NaN not yet known.
 inline RigModel configured_rig(RigModel model,const ets2_msgs::msg::VehicleConfiguration& config,
-                               double rear_reference_m=std::numeric_limits<double>::quiet_NaN()) {
+                               double rear_reference_m=std::numeric_limits<double>::quiet_NaN(),std::span<const VehicleBox> boxes={},
+                               double learnt_wheelbase_m=std::numeric_limits<double>::quiet_NaN()) {
     const ets2_msgs::msg::TrailerConfiguration* first=nullptr;
     const ets2_msgs::msg::TrailerConfiguration* last=nullptr;
     for(const auto& t:config.trailers) {
@@ -49,6 +67,14 @@ inline RigModel configured_rig(RigModel model,const ets2_msgs::msg::VehicleConfi
     if(!last) {
         if(first->hook_available && std::isfinite(rear_reference_m) && std::isfinite(first->hook_position_m[0]))
             model.park_ref_behind_kingpin_m=first->hook_position_m[0]+rear_reference_m;
+        // The measured model stays for a trailer with the reference one's axles.
+        if(const auto length=trailer_wheelbase(*first);length && std::abs(*length-model.trailer_wheelbase_m)>.1) model.trailer_wheelbase_m=*length;
+        if(std::isfinite(learnt_wheelbase_m) && std::abs(learnt_wheelbase_m-model.trailer_wheelbase_m)>.3) model.trailer_wheelbase_m=learnt_wheelbase_m;
+        if(boxes.size()==1 && first->hook_available && std::isfinite(first->hook_position_m[0])) {
+            const auto& b=boxes[0];const double pin=first->hook_position_m[0];
+            model.trailer_front_m=-b[2]-pin;model.trailer_rear_m=pin+b[5];
+            model.trailer_half_width_m=std::max({model.trailer_half_width_m,-b[0],b[3]});
+        }
         return model;
     }
 

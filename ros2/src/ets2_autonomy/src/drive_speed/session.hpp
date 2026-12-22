@@ -17,6 +17,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace drive_speed {
@@ -39,6 +40,15 @@ struct DriveSession : virtual DriveNode {
     std::shared_ptr<const prediction::PlannedPaths> ai_planned;
     // The SDK job's cargo (latched) for the ACC's mass prior.
     std::optional<AccCargo> acc_cargo;
+    // For the truck and the trailer chassis in the game; since_trailer_s as acc_mass_prior's.
+    AccMassPrior mass_prior(double since_trailer_s) const {
+        std::optional<double> trailer;
+        if(geometry.configuration && geometry.configuration->trailers.size()==1) {
+            const auto& t=geometry.configuration->trailers.front();
+            trailer=acc_trailer_mass_kg(t.id,int(std::set<double>(t.wheel_x_m.begin(),t.wheel_x_m.end()).size()));
+        }
+        return acc_mass_prior(since_trailer_s,acc_cargo,acc_truck_mass_kg(control::axle_count(live.axle_wheels)),trailer);
+    }
     bool mpc=false,lateral_mpc=false;
     // HUD inputs: LCC's path while it steers (empty otherwise, and at release) at 20 Hz; the
     // ACC mark rides on AssistState. hud_node turns them into the decal and Foxglove markers.

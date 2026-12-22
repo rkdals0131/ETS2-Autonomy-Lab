@@ -34,7 +34,7 @@
 #include "control/hud_marks.hpp"
 #include "control/hud_scene.hpp"
 #include "control/hud_yard.hpp"
-#include "control/rig_model.hpp"
+#include "control/vehicle_geometry.hpp"
 #include "perception/occupancy.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
@@ -77,7 +77,18 @@ int main(int argc,char** argv) {
         std::filesystem::file_time_type scene_written{};
         auto next_scene=Clock::now();
         // The rig's bodies, the front bumper from the last armed AssistState (the off messages carry none).
+        control::VehicleGeometry geometry;
         control::RigModel rig;
+        const auto parsed=[&](std_msgs::msg::String::SharedPtr m,auto&& use) {
+            try {use(nlohmann::json::parse(m->data));rig=geometry.model();}
+            catch(const std::exception& e) {std::cerr<<"Ignored a vehicle geometry message: "<<e.what()<<std::endl;}
+        };
+        auto trucks=node->create_subscription<std_msgs::msg::String>("/ets2/sensors/config",rclcpp::QoS(1).transient_local(),
+            [&](std_msgs::msg::String::SharedPtr m){parsed(m,[&](const nlohmann::json& data){geometry.truck=control::truck_geometry(data);});});
+        auto boxes=node->create_subscription<std_msgs::msg::String>("/ets2/vehicle/boxes",rclcpp::QoS(1).transient_local(),
+            [&](std_msgs::msg::String::SharedPtr m){parsed(m,[&](const nlohmann::json& data){geometry.boxes=control::vehicle_boxes(data);});});
+        auto trailers=node->create_subscription<ets2_msgs::msg::VehicleConfiguration>("/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){geometry.set_configuration(std::move(m));rig=geometry.model();});
         double trailer_yaw=0;Clock::time_point trailer_time{};
         geometry_msgs::msg::PoseStamped::SharedPtr ego;Clock::time_point ego_time{};
         auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),

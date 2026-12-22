@@ -25,7 +25,7 @@
 #include "control/node_spin.hpp"
 #include "control/mppi_drive.hpp"
 #include "control/path_following.hpp"
-#include "control/rig_configuration.hpp"
+#include "control/vehicle_geometry.hpp"
 #include "control/traj_reference.hpp"
 #include "perception/barrier_arm.hpp"
 #include "perception/lidar_input.hpp"
@@ -169,6 +169,7 @@ int main(int argc,char** argv) {
                     [&,name](sensor_msgs::msg::CompressedImage::SharedPtr m) {from_range(name,m->header,perception::range_image(*m));}));
         }
         geometry_msgs::msg::PoseStamped::SharedPtr ego,trailer;Clock::time_point ego_time{},trailer_time{},traffic_time{};
+        control::VehicleGeometry geometry;
         control::RigModel configured;
         mppi::State forecast;
         auto forecast_sub=node->create_subscription<std_msgs::msg::String>("/ets2/planning/mppi",rclcpp::QoS(1),
@@ -178,7 +179,15 @@ int main(int argc,char** argv) {
             });
         ets2_msgs::msg::TrailerState::SharedPtr trailers;Clock::time_point trailers_time{};
         auto config_sub=node->create_subscription<ets2_msgs::msg::VehicleConfiguration>("/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
-            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){configured=control::configured_rig({},*m);});
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){geometry.set_configuration(std::move(m));configured=geometry.model();});
+        const auto parsed=[&](std_msgs::msg::String::SharedPtr m,auto&& use) {
+            try {use(nlohmann::json::parse(m->data));configured=geometry.model();}
+            catch(const std::exception& e) {std::cerr<<"Ignored a vehicle geometry message: "<<e.what()<<std::endl;}
+        };
+        auto truck_sub=node->create_subscription<std_msgs::msg::String>("/ets2/sensors/config",rclcpp::QoS(1).transient_local(),
+            [&](std_msgs::msg::String::SharedPtr m){parsed(m,[&](const nlohmann::json& data){geometry.truck=control::truck_geometry(data);});});
+        auto boxes_sub=node->create_subscription<std_msgs::msg::String>("/ets2/vehicle/boxes",rclcpp::QoS(1).transient_local(),
+            [&](std_msgs::msg::String::SharedPtr m){parsed(m,[&](const nlohmann::json& data){geometry.boxes=control::vehicle_boxes(data);});});
         auto trailers_sub=node->create_subscription<ets2_msgs::msg::TrailerState>("/ets2/vehicle/trailers",rclcpp::QoS(1),
             [&](ets2_msgs::msg::TrailerState::SharedPtr m){trailers=std::move(m);trailers_time=Clock::now();});
         ets2_msgs::msg::TrafficState::SharedPtr traffic;
@@ -238,7 +247,7 @@ int main(int argc,char** argv) {
             // drive_speed's AssistState). The trailer's yaw changes slowly; its latest is close enough.
             const auto chain=trailers && now-trailers_time<=500ms?control::connected_trailers(*trailers,yaw):control::ConnectedTrailers{};
             const bool two=chain.pose_count==2 && configured.trailer_count()==2;
-            control::RigModel rig=two?configured:control::RigModel{};rig.front_m=truck_front;
+            auto rig=configured;rig.front_m=truck_front;
             const double trailer_yaw=two?yaw-chain.hitch_rad:trailer && now-trailer_time<=500ms?yaw_of(trailer->pose.orientation):NAN;
             const double second_hitch=two?chain.following_hitches[0]:NAN;
             const auto body_now=perception::rig_boxes(p.x,p.y,yaw,trailer_yaw,rig,second_hitch);

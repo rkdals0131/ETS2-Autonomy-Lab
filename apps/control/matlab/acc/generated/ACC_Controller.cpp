@@ -32151,19 +32151,17 @@ namespace ets2
     int32_t low_i;
     int32_t low_ip1;
     int32_t mid_i;
-    static const double b[14]{ 20.81, 16.16, 12.57, 9.76, 7.56, 5.87, 4.55, 3.53,
-      2.77, 2.15, 1.66, 1.29, 1.0, 0.78 };
-
+    const double* const b = powertrain_.ratio;
     static const int16_t c[8]{ 300, 440, 1000, 1300, 1600, 1900, 2300, 2500 };
 
     static const double d[8]{ 0.1, 0.4, 1.0, 1.0, 0.82, 0.72, 0.4, 0.1 };
 
     g = std::round(gear);
-    if ((g < 1.0) || (g > 14.0)) {
+    if ((g < 1.0) || (g > powertrain_.gears)) {
       g = 4.0;
       r = 1100.0;
     } else {
-      r = std::fmax(rpm, v * 2.59 / 0.506 * 60.0 / 6.283185307179586 * b[
+      r = std::fmax(rpm, v * powertrain_.differential / powertrain_.wheel_radius_m * 60.0 / 6.283185307179586 * b[
                     static_cast<int32_t>(g) - 1]);
       if (r < 700.0) {
         r = 1100.0;
@@ -32171,7 +32169,7 @@ namespace ets2
     }
 
     g = b[static_cast<int32_t>(g) - 1];
-    a = g * 2.59 / 0.506;
+    a = g * powertrain_.differential / powertrain_.wheel_radius_m;
     r = std::fmin(std::fmax(r, 300.0), 2500.0);
     high_i = 8;
     low_i = 0;
@@ -32200,8 +32198,8 @@ namespace ets2
 
     r = -(0.0512 * r + 215.1);
     thr = 1.0 - ACC_Controller_rt_powd_snf(1.0 - std::fmin(std::fmax((((a * a *
-      4.6 + m) * a_req + (v * v * 3.0 + 0.0072 * m * 9.81)) / (g * 0.972 * 2.59 /
-      0.506) - r) / std::fmax(2700.0 * b_r - r, 1.0), 0.0), 1.0),
+      4.6 + m) * a_req + (v * v * 3.0 + 0.0072 * m * 9.81)) / (g * 0.972 *
+      powertrain_.differential / powertrain_.wheel_radius_m) - r) / std::fmax(powertrain_.torque_nm * b_r - r, 1.0), 0.0), 1.0),
       0.7518796992481203);
     return thr;
   }
@@ -32209,6 +32207,49 @@ namespace ets2
 
 namespace ets2
 {
+  void AccController::learn_powertrain(double ratio, double throttle, double
+    full_load, double friction_nm)
+  {
+    constexpr double period = 0.05;
+    constexpr double settle = 2.0;
+    const auto& u = ACC_Controller_U;
+    const double retarder = ACC_Controller_DW.ret_last_DSTATE;
+    const bool same_gear = (ratio > 0.0) && (u.gear ==
+      ACC_Controller_DW.gear_last);
+    const bool driving = same_gear && std::isfinite(u.engine_torque_nm) &&
+      (retarder == 0.0) && (throttle >= 0.3) && (u.engine_rpm >= 900.0) &&
+      (u.engine_rpm <= 1700.0);
+    drive_t_ = driving ? drive_t_ + period : 0.0;
+    if (drive_t_ >= settle) {
+      const double load = 1.0 - ACC_Controller_rt_powd_snf(1.0 - throttle, 1.33);
+      const double torque = ((u.engine_torque_nm - friction_nm) / load +
+        friction_nm) / full_load;
+      if (torque > 500.0 && torque < 8000.0) {
+        powertrain_.torque_nm += std::fmin(std::fmax(torque - powertrain_.torque_nm,
+          -5.0), 5.0);
+      }
+    }
+
+    const bool retarding = same_gear && std::isfinite(u.engine_torque_nm) && std::
+      isfinite(u.output_torque_nm) && (retarder >= 1.0) && (retarder <=
+      powertrain_.ramp_steps()) && (retarder == retard_step_) &&
+      (u.ego_speed_mps >= 15.0);
+    retard_t_ = retarding ? retard_t_ + period : 0.0;
+    retard_step_ = retarder;
+    if (retard_t_ >= settle) {
+      const double shaft = u.ego_speed_mps * powertrain_.differential /
+        powertrain_.wheel_radius_m;
+      const double unscaled = powertrain_.retarder_slope(static_cast<int32_t>
+        (retarder)) / powertrain_.retarder_scale;
+      const double scale = (u.engine_torque_nm * ratio - u.output_torque_nm) /
+        (shaft * unscaled);
+      if (scale > 0.5 && scale < 2.0) {
+        powertrain_.retarder_scale += std::fmin(std::fmax(scale -
+          powertrain_.retarder_scale, -0.005), 0.005);
+      }
+    }
+  }
+
   // Model step function
   void AccController::step()
   {
@@ -32253,7 +32294,7 @@ namespace ets2
 
     double ref[240];
     double rtb_mvseq_switch[162];
-    double x_0[5];
+    double x_0[acc_retarder_steps_max + 1];
     double rtb_ywt[3];
     double tmp_0[3];
     double ymax[3];
@@ -32266,10 +32307,10 @@ namespace ets2
     double cost_l;
     double gap;
     double ttc;
-    static const double c[14]{ 20.81, 16.16, 12.57, 9.76, 7.56, 5.87, 4.55, 3.53,
-      2.77, 2.15, 1.66, 1.29, 1.0, 0.78 };
-
-    static const double f[4]{ 4.33, 9.04, 14.69, 21.03 };
+    const double* const c = powertrain_.ratio;
+    const double wheel_per_shaft = powertrain_.differential / powertrain_.wheel_radius_m;
+    const double shaft_brake = wheel_per_shaft * wheel_per_shaft;
+    const int32_t ramp_steps = powertrain_.ramp_steps();
 
     static const double l[10]{ 0.0, 2.8, 5.6, 7.0, 11.0, 12.5, 15.3, 18.0, 20.8,
       25.0 };
@@ -32489,20 +32530,25 @@ namespace ets2
 
     a = sig0 * 20300.0 / ttc / 0.15;
     ttc = a * a;
-    lead_ok = ((ACC_Controller_U.gear >= 1) && (ACC_Controller_U.gear <= 14));
+    lead_ok = ((ACC_Controller_U.gear >= 1) && (ACC_Controller_U.gear <= powertrain_.gears));
     if (lead_ok) {
       sig0 = c[ACC_Controller_U.gear - 1];
     } else {
       sig0 = 0.0;
     }
 
-    a = sig0 * 2.59 / 0.506;
+    const double sig0_ratio = sig0;
+    a = sig0 * wheel_per_shaft;
     sig0 = std::fmin(std::fmax(ACC_Controller_U.engine_rpm, 300.0), 2500.0);
     fric = -(0.0512 * sig0 + 215.1);
     th = std::fmin(std::fmax(ACC_Controller_Y.throttle, 0.0), 1.0);
-    Te_req = (1.0 - ACC_Controller_rt_powd_snf(1.0 - th, 1.33)) * (2700.0 *
+    Te_req = (1.0 - ACC_Controller_rt_powd_snf(1.0 - th, 1.33)) * (powertrain_.torque_nm *
       ACC_Controller_interp1_o(sig0) - fric) + fric;
-    if (lead_ok && (Te_req > ACC_Controller_DW.Te_m)) {
+    const bool torque_measured = std::isfinite(ACC_Controller_U.engine_torque_nm);
+    learn_powertrain(sig0_ratio, th, ACC_Controller_interp1_o(sig0), fric);
+    if (torque_measured) {
+      ACC_Controller_DW.Te_m = ACC_Controller_U.engine_torque_nm;
+    } else if (lead_ok && (Te_req > ACC_Controller_DW.Te_m)) {
       ACC_Controller_DW.Te_m = std::fmin(Te_req, ACC_Controller_interp2(std::
         fmin(std::fmax(sig0, 800.0), 2000.0), std::fmin(std::fmax
         (ACC_Controller_DW.Te_m, 0.0), 2800.0)) * 0.05 + ACC_Controller_DW.Te_m);
@@ -32626,10 +32672,10 @@ namespace ets2
     }
 
     if ((ACC_Controller_DW.ret_last_DSTATE >= 1.0) &&
-        (ACC_Controller_DW.ret_last_DSTATE <= 4.0)) {
+        (ACC_Controller_DW.ret_last_DSTATE <= ramp_steps)) {
       a = 0.75;
-      Te_req = f[static_cast<int32_t>(ACC_Controller_DW.ret_last_DSTATE) - 1] *
-        sig0 * 26.199831273727124 / ACC_Controller_DW.m_out;
+      Te_req = powertrain_.retarder_slope(static_cast<int32_t>
+        (ACC_Controller_DW.ret_last_DSTATE)) * sig0 * shaft_brake / ACC_Controller_DW.m_out;
     } else {
       a = 0.0;
       Te_req = 0.0;
@@ -32640,7 +32686,7 @@ namespace ets2
     locked = (lead_ok && (ACC_Controller_U.engine_rpm > 800.0));
     if (locked && (sig0 > 3.0)) {
       F += std::fmin((0.0512 * ACC_Controller_U.engine_rpm + 215.1) *
-                     c[ACC_Controller_U.gear - 1] * 0.972 * 2.59 / 0.506, 0.35 *
+                     c[ACC_Controller_U.gear - 1] * 0.972 * wheel_per_shaft, 0.35 *
                      ACC_Controller_DW.m_out);
     }
 
@@ -32670,7 +32716,7 @@ namespace ets2
       0.3934693402873666;
     if ((ACC_Controller_DW.bt >= 0.4) && (ACC_Controller_Y.brake >= 0.01) &&
         (ACC_Controller_DW.pred_f * ttc >= 0.3) && (sig0 > 3.0) &&
-        (ACC_Controller_DW.ret_last_DSTATE <= 4.0) && b && a_ok) {
+        (ACC_Controller_DW.ret_last_DSTATE <= ramp_steps) && b && a_ok) {
       if (ACC_Controller_DW.kb_n == 0.0) {
         ACC_Controller_DW.kb_tot = ttc;
         ACC_Controller_DW.kb_req = ttc;
@@ -32719,13 +32765,14 @@ namespace ets2
       * ACC_Controller_DW.v * 3.0;
     F = fric;
     if (ACC_Controller_DW.v > 1.0) {
-      F = std::fmin(1200.0 / (ACC_Controller_DW.v * 2.59 / 0.506 * 60.0 /
-        6.283185307179586), 9.76) * 276.54 * 0.972 * 2.59 / 0.506 + fric;
+      F = std::fmin(1200.0 / (ACC_Controller_DW.v * wheel_per_shaft * 60.0 /
+        6.283185307179586), 9.76) * 276.54 * 0.972 * wheel_per_shaft + fric;
     }
 
     F = -F / ACC_Controller_DW.m_out;
     if (ACC_Controller_DW.v > 3.0) {
-      u1min = F - 21.03 * ACC_Controller_DW.v * 26.199831273727124 /
+      u1min = F - powertrain_.retarder_slope(ramp_steps) * ACC_Controller_DW.v *
+        shaft_brake /
         ACC_Controller_DW.m_out;
     } else {
       u1min = F;
@@ -33127,7 +33174,7 @@ namespace ets2
                (ACC_Controller_DW.mv_last_DSTATE[1] < -0.301)));
       if (locked && (ACC_Controller_DW.v > 3.0)) {
         fric += std::fmin((0.0512 * ACC_Controller_U.engine_rpm + 215.1) *
-                          c[ACC_Controller_U.gear - 1] * 0.972 * 2.59 / 0.506,
+                          c[ACC_Controller_U.gear - 1] * 0.972 * wheel_per_shaft,
                           0.35 * ACC_Controller_DW.m_out);
       }
 
@@ -33159,8 +33206,8 @@ namespace ets2
         a = a_cmd - std::fmax(af_cmd, F);
         locked = false;
         if (lead_ok) {
-          locked = (ACC_Controller_U.engine_rpm > ACC_Controller_DW.v * 2.59 /
-                    0.506 * 60.0 / 6.283185307179586 * c[ACC_Controller_U.gear -
+          locked = (ACC_Controller_U.engine_rpm > ACC_Controller_DW.v *
+                    wheel_per_shaft * 60.0 / 6.283185307179586 * c[ACC_Controller_U.gear -
                     1] * 1.15 + 100.0);
         }
 
@@ -33179,18 +33226,12 @@ namespace ets2
         ACC_Controller_DW.integ *= 0.95;
         gap = F - a_cmd;
         ACC_Controller_DW.ret_t += 0.05;
-        for (low_ip1 = 0; low_ip1 < 5; low_ip1++) {
-          x_0[low_ip1] = 0.0;
+        for (low_ip1 = 0; low_ip1 <= acc_retarder_steps_max; low_ip1++) {
+          x_0[low_ip1] = low_ip1 <= ramp_steps ? powertrain_.retarder_slope
+            (low_ip1) * ACC_Controller_DW.v * shaft_brake /
+            ACC_Controller_DW.m_out : 0.0;
         }
 
-        x_0[1] = 4.33 * ACC_Controller_DW.v * 26.199831273727124 /
-          ACC_Controller_DW.m_out;
-        x_0[2] = 9.04 * ACC_Controller_DW.v * 26.199831273727124 /
-          ACC_Controller_DW.m_out;
-        x_0[3] = 14.69 * ACC_Controller_DW.v * 26.199831273727124 /
-          ACC_Controller_DW.m_out;
-        x_0[4] = 21.03 * ACC_Controller_DW.v * 26.199831273727124 /
-          ACC_Controller_DW.m_out;
         locked = ((ACC_Controller_Y.mode == 1) || (ACC_Controller_Y.mode == 2));
         if ((locked || (ACC_Controller_Y.mode == 3)) && (ACC_Controller_DW.v >
              8.3) && (cost_l <= -2.2) && (a_cmd <= -2.0) &&
@@ -33200,7 +33241,8 @@ namespace ets2
           ACC_Controller_DW.r5_on_t = 0.0;
         }
 
-        if (!ACC_Controller_DW.r5 && (ACC_Controller_DW.r5_on_t >= 2.0)) {
+        if (powertrain_.engine_brake_step() && !ACC_Controller_DW.r5 &&
+            (ACC_Controller_DW.r5_on_t >= 2.0)) {
           ACC_Controller_DW.r5 = true;
           ACC_Controller_DW.r5_t = 0.0;
         }
@@ -33241,7 +33283,7 @@ namespace ets2
             ACC_Controller_DW.s = 0.0;
           } else {
             guard2 = false;
-            if ((ACC_Controller_DW.s < 4.0) && ((ACC_Controller_DW.ret_t >= 0.4)
+            if ((ACC_Controller_DW.s < ramp_steps) && ((ACC_Controller_DW.ret_t >= 0.4)
                  && ((ACC_Controller_DW.ret_dir >= 0.0) ||
                      (ACC_Controller_DW.ret_t >= 2.5) || a_ok))) {
               th = x_0[static_cast<int32_t>(ACC_Controller_DW.s + 1.0) - 1];

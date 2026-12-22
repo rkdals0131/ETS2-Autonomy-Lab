@@ -97,7 +97,9 @@ DriveCore::DriveCore(const DriveCore& src):
 DriveCore::~DriveCore()=default;
 
 void DriveCore::begin(double speed,double trailer_extension_m) {
-    epoch_=std::make_unique<DriveEpoch>();
+    auto next=std::make_unique<DriveEpoch>();
+    if(epoch_) next->acc_mpc.keep_learnt(epoch_->acc_mpc);
+    epoch_=std::move(next);
     epoch_->speed_pid.previous_speed=speed;
     MakeRoomSettings room_settings;
     room_settings.rear_m=planning::body_rear_m(true)+trailer_extension_m;
@@ -287,7 +289,7 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
             if(!d.text.empty()) log<<"Make room: "<<d.text<<'\n';
             if(d.call==control::MakeRoomCall::Reverse) {
                 control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
-                room.emplace(control::rig_model_for_tag_axle(frame.tag_down),ms);
+                room.emplace(frame.rig,ms);
                 if(const auto problem=room->set(d.reverse);!problem.empty()) {
                     log<<"Make room: reverse refused: "<<problem<<'\n';make_room.finished(frame.ego_x,frame.ego_y);room.reset();result.reverse_failed=true;
                 } else {room_reverse_base=room_reverse;room_up_base=room_up;}
@@ -311,7 +313,7 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
         const double v=frame.speed;
         const double applied=std::isfinite(frame.steering_applied)?frame.steering_applied:0;
         const bool holding=stop_points.active() && stop_points.stop().reason==::stop_reason::obstacle;
-        const auto rig=control::rig_model_for_tag_axle(frame.tag_down);
+        const auto rig=frame.rig;
         planning::ZoneRunnerInput zi;
         zi.t_s=frame.zone_t;zi.enabled=lane!=nullptr;zi.zone=planning::low_speed_zone_from_stop(frame.zone_everywhere,holding);
         zi.x=frame.ego_x;zi.y=frame.ego_y;zi.yaw=frame.ego_yaw;zi.hitch=hitch;zi.front_rad=applied*rig.front_per_unit;zi.speed_mps=v;
@@ -481,6 +483,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         toll_plaza=junction_turn::in_toll_plaza(junction_events,at+front_offset,at);
     }
     if(lane && (cap_on || paths_on || conflicts_on)) {
+        junction_turns.set_rig(frame.rig);
         junction_turn::Inputs in;
         in.t=frame.signal_t;in.front_m=frame.axles.front_x+settings->front_overhang_m-axles.rear_x;
         in.speed=frame.speed;in.deceleration=style.curve_deceleration_mps2;
@@ -980,6 +983,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         in.actuation_valid=frame.actuation_valid;
         in.throttle_applied=frame.throttle_applied;in.brake_applied=frame.brake_applied;
         in.retarder_applied=frame.retarder_applied;
+        in.engine_torque_nm=frame.engine_torque_nm;in.output_torque_nm=frame.output_torque_nm;in.powertrain=frame.powertrain;
         result.request=in.accel_request_mps2;result.resume=in.resume;
         const auto acc_start=cost_time();
         const auto& out=acc_mpc.update(in,session_t);

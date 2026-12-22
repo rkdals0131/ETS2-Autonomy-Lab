@@ -50,8 +50,8 @@ namespace ets2
   // czl_es1000) is 115 t.
   constexpr double acc_mass_ref_kg = 20300.0;
   constexpr double acc_mass_min_kg = 10000.0;
-  constexpr double acc_mass_max_kg = 120000.0;
-  constexpr double acc_brake_scale_min = 0.09;
+  constexpr double acc_mass_max_kg = 140000.0;
+  constexpr double acc_brake_scale_min = 0.08;
   // The game's service brake on a loaded rig per unit of input grows past the
   // reference mass ratio toward the reference table at large inputs (tyre
   // friction, not the brake torque, limits the empty reference rig there).
@@ -98,6 +98,50 @@ namespace ets2
   // deceleration follows the input with a 0.3 s lag.
   constexpr double acc_auto_engine_brake_input = 0.5;
   constexpr double acc_brake_lag_s = 0.3;
+
+  // The truck the allocator and the mass estimator invert. Defaults: the
+  // measured Scania G33CM-R with the 2,700 Nm DC16.
+  constexpr int acc_gears_max = 16;
+  constexpr int acc_retarder_steps_max = 5;
+  struct AccPowertrain {
+    double ratio[acc_gears_max]{ 20.81, 16.16, 12.57, 9.76, 7.56, 5.87, 4.55,
+      3.53, 2.77, 2.15, 1.66, 1.29, 1.0, 0.78 };
+    int32_t gears = 14;
+    double differential = 2.59;
+    double wheel_radius_m = 0.506;
+    double torque_nm = 2700.0;
+    int32_t retarder_steps = acc_retarder_steps_max;
+    double retarder_scale = 1.0;       // against the measured retarder
+    // The measured retarder's torque per output shaft speed at step k of N,
+    // Nm/(rad/s): steps 1-4 of 5, the last extrapolated.
+    double retarder_slope(int32_t step) const
+    {
+      static constexpr double measured[acc_retarder_steps_max + 1]{ 0.0, 4.33,
+        9.04, 14.69, 21.03, 27.37 };
+      if (step <= 0 || retarder_steps <= 0) {
+        return 0.0;
+      }
+
+      const double at = std::fmin(static_cast<double>(step) *
+        acc_retarder_steps_max / retarder_steps, acc_retarder_steps_max);
+      const int32_t low = static_cast<int32_t>(std::fmin(std::floor(at),
+        acc_retarder_steps_max - 1));
+      return retarder_scale * (measured[low] + (at - low) * (measured[low + 1] -
+        measured[low]));
+    }
+
+    // The measured retarder's step 5 also holds the engine brake in a low gear;
+    // the allocator treats it apart and ramps through the steps below it.
+    bool engine_brake_step() const
+    {
+      return retarder_steps == acc_retarder_steps_max;
+    }
+
+    int32_t ramp_steps() const
+    {
+      return engine_brake_step() ? acc_retarder_steps_max - 1 : retarder_steps;
+    }
+  };
 
   class AccController final
   {
@@ -231,6 +275,8 @@ namespace ets2
       double accel_max_mps2;           // not finite or <= 0: acc_accel_max_default_mps2
       double set_speed_down_mps2;      // not finite or <= 0: acc_set_speed_down_default_mps2
       bool accel_request;              // true: accel_request_mps2 replaces the MPC's acceleration
+      double engine_torque_nm;         // measured; not finite: the engine model
+      double output_torque_nm;         // measured at the transmission output, retarder included; not finite: not known
       double accel_request_mps2;       // the allocator's request while accel_request (not finite: the MPC's)
     };
 
@@ -271,6 +317,19 @@ namespace ets2
     AccController::RT_MODEL_ACC_Controller_T * getRTM();
 
     // Root inports set method
+    void set_powertrain(const AccPowertrain& powertrain)
+    {
+      powertrain_ = powertrain;
+      drive_t_ = 0.0;
+      retard_t_ = 0.0;
+    }
+
+    // With the torque and the retarder scale learnt so far.
+    const AccPowertrain& powertrain() const
+    {
+      return powertrain_;
+    }
+
     void setExternalInputs(const ExtU_ACC_Controller_T *pExtU_ACC_Controller_T)
     {
       ACC_Controller_U = *pExtU_ACC_Controller_T;
@@ -367,6 +426,15 @@ namespace ets2
       useq[162], double *status, bool iAout[208]);
     double ACC_Controller_interp1_p(const double varargin_1[10], double
       varargin_3);
+    // Fits the full-load torque and the retarder to the measured torques, each
+    // over steady stretches by small steps, so towards the median. full_load: the torque curve's fraction at the
+    // present speed; friction_nm: negative.
+    void learn_powertrain(double ratio, double throttle, double full_load,
+                          double friction_nm);
+    AccPowertrain powertrain_;
+    double drive_t_ = 0.0;             // s, a gear held under load without the retarder
+    double retard_t_ = 0.0;            // s, a gear and a retarder step held
+    double retard_step_ = 0.0;
     static double request_brake_gain(double brake, double kb);
     double request_brake(const double row[10], double need, double kb);
     double ACC_Contro_acc_inverse_throttle(double a_req, double v, double gear,

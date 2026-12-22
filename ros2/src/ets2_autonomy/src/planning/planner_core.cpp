@@ -50,7 +50,7 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     w.signal_cancelled=e.armed && e.signal_cancelled;
     w.gap_front_m=e.armed && e.front_m>0?e.front_m:6;
     w.gap_rear_m=e.trailer?lane_gap_rear_trailer_m+e.trailer_extension_m:lane_gap_rear_cab_m;
-    w.body_rear_m=e.trailer && e.tail.wheelbase_m>0?control::RigModel{}.trailer_rear_behind_base_m()+e.trailer_extension_m:body_rear_m(e.trailer);
+    w.body_rear_m=body_rear_m(e.trailer)+(e.trailer?e.trailer_extension_m:0);
     w.traffic_age_s=input.traffic_age_s;
     if(w.traffic_age_s<=.5) {
         w.objects=input.objects;w.parked=input.parked;w.intents=input.intents;w.intents_known=input.intents_known;
@@ -153,15 +153,16 @@ nlohmann::json PlannerCore::make_scene(const PlanningInput& input,std::string& w
     ego.t=input.t;ego.yaw=e.yaw;ego.z=e.z;ego.grade=w.grade;
     ego.x=e.x+rear*std::cos(e.yaw);ego.y=e.y+rear*std::sin(e.yaw);
     ego.v=e.speed;ego.a=e.accel;ego.yaw_rate=e.yaw_rate;ego.lift_axle_down=e.tag_down;
-    ego.steer=e.armed && std::isfinite(e.steering_applied)?lcc_mpc_angle_per_unit_rad*e.steering_applied:0;
+    ego.steer=e.armed && std::isfinite(e.steering_applied)?lcc_mpc_angle_per_unit_rad*control::same_curvature(e.steering_applied,e.rig,control::rig_model_for_tag_axle(e.tag_down)):0;
     ego.set_speed=w.set_speed>0?w.set_speed:e.speed_limit>0?e.speed_limit:50/3.6;
     ego.speed_limit=e.speed_limit;ego.lever=w.signal;
     if(e.trailer) {
         ego.hitch=e.hitch;ego.second_hitch=e.second_hitch;
         ego.trailer_c_m=std::isfinite(e.hook_x)?rear-e.hook_x:.478;
         ego.trailer_l2_m=e.trailer_l2_m;ego.trailer_length_m=e.trailer_length_m;
+        ego.lead=e.lead;
         if(e.tail.wheelbase_m>0) {
-            ego.lead=e.lead;ego.tail=e.tail;
+            ego.tail=e.tail;
             ego.trailer_l2_m=ego.lead.wheelbase_m;ego.trailer_length_m=ego.lead.front_m+ego.lead.rear_m;
         }
     }

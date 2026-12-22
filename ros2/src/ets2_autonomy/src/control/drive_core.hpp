@@ -62,7 +62,10 @@ struct DriveInput {
 
     double ego_x=0,ego_y=0,ego_z=0,ego_yaw=0,speed=0,acceleration=0,steering_applied=0;
     KinematicAxles axles{3.158,0};
-    bool trailer=false,tag_down=false;
+    RigModel rig;
+    std::optional<ets2::AccPowertrain> powertrain;
+    double engine_torque_nm=NAN,output_torque_nm=NAN;
+    bool trailer=false;
     double hitch=0,trailer_extension_m=0;
     double steering_manual=0,throttle_manual=0,brake_manual=0;
     std::optional<int> lever,wanted_signal,displayed_gear;

@@ -17,7 +17,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <memory>
+#include <optional>
 
 static_assert(rig_reference_mass_kg==ets2::acc_mass_ref_kg);
 
@@ -36,6 +38,8 @@ public:
         bool resume=false;double engine_rpm=0;int32_t gear=0; // SDK engine gear, 0 neutral
         double pitch_rad=0;       // road grade, uphill positive; 0/NaN unknown
         double mass_prior_kg=0;   // truck + trailer + cargo; 0/NaN unknown (starts at 20.3 t)
+        double engine_torque_nm=NAN,output_torque_nm=NAN; // measured (PowertrainState); NaN: the engine model
+        std::optional<ets2::AccPowertrain> powertrain;    // the truck's; none: the one in use stays
         bool actuation_valid=false;double throttle_applied=0,brake_applied=0;int32_t retarder_applied=-1; // NaN/-1: own command
         // The acceleration ceiling and the ramp to a lower set speed (driving_style.hpp); NaN: the controller's own.
         double accel_max_mps2=NAN,set_speed_down_mps2=NAN;
@@ -61,7 +65,13 @@ public:
         return out;
     }
     AccMpc():controller_(std::make_unique<ets2::AccController>()) {controller_->initialize();}
-    AccMpc(const AccMpc& src):controller_(std::make_unique<ets2::AccController>(*src.controller_)),output_(src.output_),next_(src.next_),stepped_(src.stepped_) {}
+    AccMpc(const AccMpc& src):controller_(std::make_unique<ets2::AccController>(*src.controller_)),output_(src.output_),next_(src.next_),stepped_(src.stepped_),truck_(src.truck_),learnt_(src.learnt_) {}
+    // What a new session keeps of the last one: the torque, the retarder and the mass learnt.
+    void keep_learnt(const AccMpc& last) {
+        truck_=last.truck_;controller_->set_powertrain(last.controller_->powertrain());
+        learnt_=last.output_.mass_valid?Learnt{last.output_.mass_kg,last.prior_kg_}:last.learnt_;
+    }
+    const ets2::AccPowertrain& powertrain() const {return controller_->powertrain();}
     AccMpc(AccMpc&&) noexcept=default;
     AccMpc& operator=(AccMpc&&) noexcept=default;
     // t: monotonic seconds. Steps once per 50 ms; after a stall it steps once and restarts
@@ -76,7 +86,11 @@ public:
         u.lead_gap_m=u.lead_valid?in.lead_gap_m:0;u.lead_speed_mps=u.lead_valid?in.lead_speed_mps:0;
         u.lead_accel_mps2=u.lead_valid?finite(in.lead_accel_mps2):0;
         u.resume=in.resume;u.engine_rpm=finite(in.engine_rpm);u.gear=in.gear;
-        u.pitch_rad=in.pitch_rad;u.mass_prior_kg=in.mass_prior_kg; // NaN means unknown in the contract
+        u.pitch_rad=in.pitch_rad; // NaN means unknown in the contract
+        prior_kg_=in.mass_prior_kg;
+        u.mass_prior_kg=learnt_ && std::abs(learnt_->prior_kg-in.mass_prior_kg)<1000?learnt_->mass_kg:in.mass_prior_kg;
+        u.engine_torque_nm=in.engine_torque_nm;u.output_torque_nm=in.output_torque_nm;
+        if(in.powertrain && !same_truck(*in.powertrain,truck_)) {truck_=*in.powertrain;controller_->set_powertrain(truck_);learnt_.reset();}
         u.actuation_valid=in.actuation_valid;u.throttle_applied=in.throttle_applied;u.brake_applied=in.brake_applied;u.retarder_applied=in.retarder_applied;
         u.accel_max_mps2=in.accel_max_mps2;u.set_speed_down_mps2=in.set_speed_down_mps2;
         // ACC가 정지한 선행차나 정지선 때문에 HOLD에 들어가도 배분기는 속도 0.1 m/s 이상에서
@@ -104,4 +118,11 @@ private:
     std::unique_ptr<ets2::AccController> controller_; // ~250 kB of MPC state: on the heap
     Output output_;
     double next_=0;bool stepped_=false;
+    static bool same_truck(const ets2::AccPowertrain& a,const ets2::AccPowertrain& b) {
+        const auto near_to=[](double x,double y) {return std::abs(x-y)<1e-3;};
+        return a.gears==b.gears && a.retarder_steps==b.retarder_steps && near_to(a.differential,b.differential) && near_to(a.wheel_radius_m,b.wheel_radius_m)
+            && std::equal(std::begin(a.ratio),std::end(a.ratio),std::begin(b.ratio),near_to);
+    }
+    struct Learnt {double mass_kg=0,prior_kg=0;};
+    ets2::AccPowertrain truck_;std::optional<Learnt> learnt_;double prior_kg_=NAN;
 };

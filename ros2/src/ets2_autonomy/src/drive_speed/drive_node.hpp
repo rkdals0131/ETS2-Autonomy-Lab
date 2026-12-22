@@ -11,6 +11,8 @@
 #include "control/pad_trigger.hpp"
 #include "control/parameters.hpp"
 #include "control/turn_signal.hpp"
+#include "control/vehicle_geometry.hpp"
+#include "control/powertrain.hpp"
 #include "drive_speed/ros_io.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
@@ -49,6 +51,9 @@ struct DriveNode {
     // The latest message of every input with its arrival time (frame_inputs.hpp: which are game
     // ground truth, which the game's telemetry); each control frame works on a snapshot of it.
     FrameInputs live;
+    // The truck and its trailers as the game has them now, and the truck's powertrain.
+    control::VehicleGeometry geometry;
+    std::optional<ets2::AccPowertrain> powertrain;
     FramePacing frame_pacing{};
     // An invalid GT message ends a session (the exception leaves its spin); outside one it is dropped.
     bool in_session=false;

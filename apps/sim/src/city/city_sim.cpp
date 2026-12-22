@@ -1212,7 +1212,7 @@ void CitySim::control() {
     input.make_room_on=drive_ && cfg_.make_room;
     input.virtual_lead_range_m=cfg_.virtual_lead_range_m;
     input.speed_limit=P.c.w.speed_limit_mps;
-    input.trailer=cfg_.trailer;input.tag_down=cfg_.tag_down;input.hitch=hitch_;
+    input.trailer=cfg_.trailer;input.rig=control::rig_model_for_tag_axle(cfg_.tag_down);input.hitch=hitch_;
     input.axles={front_axle,front_axle-control_wheelbase};
     // TruckPlant의 원점은 유효 뒤축, ROS 관측은 구동축이다.
     input.ego_x=x_-input.axles.rear_x*std::cos(yaw_);input.ego_y=y_-input.axles.rear_x*std::sin(yaw_);
