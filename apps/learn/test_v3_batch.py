@@ -151,6 +151,65 @@ class DriverInput(unittest.TestCase):
         o["agents"][0, 0, -1, :7] = torch.tensor([12.23, -4.5, 1., 0., 12.68, 0., 1.])
         self.assertEqual(float(RoadDemand(o).distance), float("inf"))
 
+    def test_neighbour_beside_the_trailer_where_lanes_meet(self):
+        """합류점까지 나란히 달리는 차에는 필요한 만큼 미리 감속하고, 반대쪽 차로가 비어 있으면 그쪽을 허용한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-follow)
+        [합류 차로의 옆 차](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[0, :, 0] = torch.arange(-30., 261.)
+        ref[..., 1], ref[..., 2], ref[..., 3], ref[..., 4] = 0., 1., 0., ref[..., 0]
+        ref[..., 5], ref[..., 8], ref[..., 9], ref[..., 14], ref[..., 15] = 4.5, 0., -4.5, 1., 60/3.6
+        o["corridor_meta"][:, 1], o["corridor_meta"][:, 5] = 1e4, 0.
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([12., 0.])
+        o["agents"].zero_()
+        # Beside the trailer as in Kassel, at the truck's speed, the lanes meeting in 65.2 m.
+        o["agents"][0, 0, -1, :7] = torch.tensor([-4.8, -4.5, 1., 0., 12., 0., 1.])
+        o["agent_attr"][0, 0, :2] = torch.tensor([4.8, 1.85])
+        self.assertGreater(float(RoadDemand(o).request), 0.)
+        ref[0, 95:, 9] = -3.
+        # Its rear needs 60+5+12.4 m more, 6.45 s: 60 = 12*6.45-a*6.45**2/2, a = 0.84 m/s^2.
+        o["ego_hist"][:, -1, 3] = 12.
+        self.assertAlmostEqual(float(RoadDemand(o).request), -.837, delta=.03)
+        # In 100 m there is time for a free lane on the left instead.
+        ref[0, 95:, 9], ref[0, 135:, 9] = -4.5, -3.
+        waiting = RoadDemand(o)
+        self.assertLess(float(waiting.request), 0.)
+        side = torch.tensor([[[1.], [-1.]]])
+        self.assertEqual(waiting.allows_lane(side).flatten().tolist(), [False, False])
+        ref[..., 8], ref[..., 11] = 4.5, 1.
+        moving = RoadDemand(o)
+        self.assertEqual(moving.allows_lane(side).flatten().tolist(), [True, False])
+        self.assertGreater(float(moving.request), 0.)
+
+    def test_own_lane_ends_beside_a_neighbour(self):
+        """트럭이 있는 차로가 끝나는데 옆 차와 나란하면 그 차 뒤로 들어갈 간격을 미리 만든다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-follow)
+        [끝나는 차로에서 양보](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        # In Kassel the truck holds the left lane, 4.5 m from its reference.
+        ref[0, :, 0] = torch.arange(-30., 261.)
+        ref[..., 1], ref[..., 2], ref[..., 3], ref[..., 4] = -4.5, 1., 0., ref[..., 0]
+        ref[..., 5], ref[..., 8], ref[..., 9], ref[..., 14], ref[..., 15] = 4.5, 4.5, 0., 1., 60/3.6
+        o["corridor_meta"][:, 1], o["corridor_meta"][:, 5] = 1e4, 0.
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([12., 0.])
+        o["agents"].zero_()
+        o["agents"][0, 0, -1, :7] = torch.tensor([-4.8, -4.5, 1., 0., 12., 0., 1.])
+        o["agent_attr"][0, 0, :2] = torch.tensor([4.8, 1.85])
+        self.assertGreater(float(RoadDemand(o).request), 0.)
+        # The lane ends 113.2 m ahead of the axle: 60 m to the start of a four second move,
+        # the same 0.84 m/s^2 as for a lane that joins there.
+        ref[0, 30+114:, 8] = 0.
+        self.assertAlmostEqual(float(RoadDemand(o).request), -.825, delta=.03)
+        # With 40 m left it keeps to the gentle limit instead of driving on.
+        ref[0, 30+40:, 8] = 0.
+        self.assertAlmostEqual(float(RoadDemand(o).request), -2., delta=.01)
+
     def test_leaving_the_lead_lane(self):
         """점등 후 앞차 옆으로 나오면 같은 차로 추종 감속만 풀고 상대속도에 필요한 제동은 유지한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-follow)

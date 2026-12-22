@@ -10,6 +10,9 @@ EXIT_LANE_S = 45.
 EXIT_NEAR_M, EXIT_FAR_M = 260., 1500.
 FOLLOW_BRAKE_MAX = 3.
 HISTORY_STEP_S = .5
+# Beyond this deceleration the neighbour drops in behind the rig instead.
+MERGE_YIELD_MAX, MERGE_YIELD_MIN = 2., .25
+MERGE_MOVE_S = 7.
 
 
 def required_side(o):
@@ -114,7 +117,15 @@ class RoadDemand:
         after = joins[:, None] & (ref[:, None, :, 4:5] > s[..., None, None])
         join = ref[:, None, :, 4:5].masked_fill(~after, torch.inf).amin(2)
         clear = (s+o["agent_attr"][..., 0]*.5-rear)/speed_diff.clamp_min(.01)
-        merging = (occupied & (join-scorer.EGO_FRONT_M < (v*clear)[..., None])).any(-1)
+        conflict = occupied & (join-scorer.EGO_FRONT_M < (v*clear)[..., None])
+        # The lane the truck is still in can end too. Leave it a lateral move earlier.
+        end = self.lane_end(ref, position)
+        own = torch.where(end > scorer.EGO_FRONT_M,
+                          (end-scorer.EGO_FRONT_M-4*v).maximum(v/2), torch.inf)[:, None].expand(-1, s.size(1), -1)
+        closing_in = (inside & away)[..., None] & (own < (v*clear)[..., None])
+        self.merge_room(o, torch.cat((conflict, closing_in), -1), torch.cat((join-scorer.EGO_FRONT_M, own), -1),
+                        gap, behind, actors[..., 4]*cosine)
+        merging = conflict.any(-1)
         merging &= self.closing_brake(gap, speed_diff) <= FOLLOW_BRAKE_MAX
 
         closing = (offset+2*lateral).abs() < lane[..., 5]*.5
@@ -148,6 +159,45 @@ class RoadDemand:
         self.change = torch.where(self.crossing, lever, side)
 
     @staticmethod
+    def lane_end(ref, position):
+        """Station where the adjacent lane the truck occupies ends, infinite when it does not."""
+        lane = torch.where(position > 0, ref[..., 8], ref[..., 9])
+        there = ((lane*position.sign() >= .5*ref[..., 5]) & (lane.abs() <= 1.6*ref[..., 5])) | (ref[..., 14] == 0)
+        ends = ~there & (ref[..., 4] > 0) & there[:, 30:31]
+        return ref[..., 4].masked_fill(~ends, torch.inf).amin(-1, keepdim=True)
+
+    def merge_room(self, o, conflict, room, gap, behind, speed):
+        """Open the standstill gap behind a neighbour beside the rig by the time the lanes meet.
+
+        A free lane on the other side is taken instead while there is time to change.
+        The last column is the end of the truck's own lane, where only the truck can give way.
+        """
+        v, ref = self.speed, o["corridor"]
+        beside = conflict & ((gap <= 0) & (behind < 0))[..., None] & (room > 0)
+        # The neighbour reaches the far edge of that gap after this long.
+        arrival = (room+(CFG.lead_gap_m-gap)[..., None])/speed.clamp_min(.1)[..., None]
+        distance = room.clamp_min(.1)
+        brake = 2*(v[..., None]*arrival-distance)/arrival.square()
+        # Stopping short of the point needs no more than this.
+        brake = torch.where(brake*arrival > v[..., None], v[..., None].square()/(2*distance), brake)
+        brake, own = brake.masked_fill(~beside, 0.).split((2, 1), -1)
+        own = own.clamp_max(MERGE_YIELD_MAX).amax(1)
+        brake = brake.masked_fill(brake > MERGE_YIELD_MAX, 0.).amax(1)
+        lanes, routes = ref[:, 30, 8:10], ref[:, 30, 11:13]
+        width = ref[:, 30, 5:6]
+        free = ((lanes.abs() >= .5*width) & (lanes.abs() <= 1.6*width) & (routes > 0)
+                & (self.gap_cost == 0) & (o["corridor_meta"][:, 5:6] == 0))
+        time = (room/v.clamp_min(.1)[..., None]).masked_fill(~beside, torch.inf).amin(1)[:, :2]
+        dodge = (brake > MERGE_YIELD_MIN).flip(-1) & free & (time.flip(-1) > MERGE_MOVE_S)
+        # Positive left, as the lateral offsets.
+        self.dodge = dodge[:, :1].float()-dodge[:, 1:].float()
+        needed = brake.masked_fill(dodge.flip(-1), 0.).amax(-1, keepdim=True).maximum(own)
+        # Below the smallest braking the ceiling rises evenly to full acceleration.
+        ease = (needed/MERGE_YIELD_MIN).clamp_max(1.)
+        limit = CFG.accel_max-ease*(CFG.accel_max+MERGE_YIELD_MIN)-(needed-MERGE_YIELD_MIN).relu()
+        self.target = torch.where(needed > 0, self.target.minimum((v+limit).relu()), self.target)
+
+    @staticmethod
     def closing_brake(gap, speed_diff):
         """Constant braking that matches the lead's speed at the standstill gap."""
         dv = speed_diff.relu()
@@ -159,7 +209,8 @@ class RoadDemand:
     def allows_lane(self, side):
         """Lateral offsets are positive left, while the lever is positive right."""
         passing = self.passing & (self.line > self.distance+6*self.speed)
-        allowed = torch.where(self.change[..., None] != 0, side*self.change[..., None] < 0, passing[..., None])
+        allowed = torch.where(self.change[..., None] != 0, side*self.change[..., None] < 0,
+                              passing[..., None] | (side*self.dodge[..., None] > 0))
         return torch.where(self.hold[..., None] != 0, side*self.hold[..., None] > 0,
                            allowed & ~self.settling[..., None])
 
@@ -244,7 +295,9 @@ class RoadDemand:
         prev = (prev*o["prev_valid"][:, 5:9]).mean(-1, keepdim=True)
         continuing = (prev*offset[..., -1] > .3*width.square()) & (o["prev_valid"][:, 7:8] > 0)
         room = self.line > self.distance+6*self.speed
-        lane = torch.where(continuing & self.passing, -4., torch.where(self.passing & room, -1.5, 7.))
+        dodging = self.dodge*offset[..., -1] > 0
+        lane = torch.where(continuing & (self.passing | dodging), -4.,
+                           torch.where((self.passing & room) | dodging, -1.5, 7.))
         error = (u[..., 0, 1]-self.request).abs().clamp_max(3.)
         # Do not start a discretionary pass onto a branch that leaves the
         # route. While executing, the reference has switched to the target
