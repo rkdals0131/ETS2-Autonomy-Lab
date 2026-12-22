@@ -537,28 +537,49 @@ TEST(MppiDrive,ClosingOnAMovingLeadInsideTheStandstillGap) {
     EXPECT_LT(apply(1.17),0.);
 }
 
-/// @brief 정책 요청이 급제동과 가속을 오갈 때 제동은 즉시 전달하고 가속 복귀만 완만하게 한다.
+/// @brief 강한 제동은 즉시 전달하고 일반 제동과 가속 복귀는 정해진 변화율로 잇는다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(MppiDrive,BrakingPassesAtOnceAndAccelerationReturnsGradually) {
-    mppi::RequestRise rise;
-    EXPECT_DOUBLE_EQ(rise.update(.03,23.8,.02),.03);
-    EXPECT_DOUBLE_EQ(rise.update(-4.,23.8,.02),-4.);
+TEST(MppiDrive,FirmBrakingPassesAtOnceAndTheRestIsEven) {
+    mppi::RequestJerk rise;
+    EXPECT_DOUBLE_EQ(rise.update(.03,23.8,.02,false),.03);
+    EXPECT_DOUBLE_EQ(rise.update(-4.,23.8,.02,false),-4.);
     // At 2.5 m/s^3 the 4.8 m/s^2 back to 0.8 takes 1.92 s.
     double a=0;int frames=0;
-    while(a<.8-1e-9 && frames<200) {a=rise.update(.8,23.,.02);++frames;}
+    while(a<.8-1e-9 && frames<200) {a=rise.update(.8,23.,.02,false);++frames;}
     EXPECT_NEAR(frames*.02,1.92,.021);
     // The bend at 22 s past 22:13: requests of 1.2 and -0.4 on alternate answers.
     double top=-9;
-    for(int k=0;k<100;++k) {
+    for(int k=0;k<200;++k) {
         const double want=(k/5)%2?1.2:-.4;
-        const double got=rise.update(want,19.9,.02);
-        if(want<0) EXPECT_DOUBLE_EQ(got,want);
-        if(k>=5) top=std::max(top,got);
+        const double got=rise.update(want,19.9,.02,false);
+        if(k>=100) top=std::max(top,got);
     }
     EXPECT_LT(top,0.);
+    // From coasting, -2 m/s^2 is reached in half a second at 4 m/s^3.
+    mppi::RequestJerk brake;
+    brake.update(0.,15.,.02,false);
+    for(frames=0,a=0;a>-2+1e-9 && frames<200;++frames) a=brake.update(-2.,15.,.02,false);
+    EXPECT_NEAR(frames*.02,.5,.021);
+    // The same request at once when a stop line or a vehicle needs it.
+    brake.reset();brake.update(0.,15.,.02,false);
+    EXPECT_DOUBLE_EQ(brake.update(-2.,15.,.02,true),-2.);
     // A stopped truck leaves its brake hold with the first positive request.
-    rise.update(-1.,0.,.02);
-    EXPECT_GT(rise.update(1.,0.,.02),0.);
+    rise.update(-1.,0.,.02,false);
+    EXPECT_GT(rise.update(1.,0.,.02,false),0.);
+}
+
+/// @brief 정지선이나 앞차에 필요한 감속을 반응 거리를 뺀 거리로 구한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
+TEST(MppiDrive,TheLeadsNeedCountsTheReactionDistance) {
+    AccMpc::Input in;
+    EXPECT_DOUBLE_EQ(mppi::lead_need(in),0.);
+    // 10 m/s to a standstill: 6 m of reaction, then 25 m at 2 m/s^2.
+    in.lead_valid=true;in.ego_speed_mps=10.;in.lead_gap_m=acc_standstill_gap_m+31.;
+    EXPECT_NEAR(mppi::lead_need(in),2.,1e-9);
+    in.lead_speed_mps=10.;
+    EXPECT_NEAR(mppi::lead_need(in),0.,1e-9);
+    in.lead_accel_mps2=-3.;
+    EXPECT_NEAR(mppi::lead_need(in),3.,1e-9);
 }
 
 /// 회전 중 대기선이 갑자기 앞차보다 가까워지면 기존 가속을 제동으로 바꾸고, 대기 해제 뒤 출발을 허용한다.

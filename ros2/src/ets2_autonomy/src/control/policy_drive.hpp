@@ -104,16 +104,30 @@ inline AccMpc::Output actuators(AccMpc::Output out,bool enabled,bool auxiliary) 
     return out;
 }
 
-// The request's rise is limited, its fall never is: braking harder always passes at once.
-// The jerk ACC systems keep to (ISO 15622): 5 m/s^3 up to 5 m/s, 2.5 m/s^3 from 20 m/s.
-class RequestRise {
+// The deceleration the ACC's lead (a vehicle or a stop line) requires, after the reaction distance.
+inline double lead_need(const AccMpc::Input& in) {
+    if(!in.lead_valid) return 0;
+    const double closing=std::max(0.,in.ego_speed_mps-std::max(0.,in.lead_speed_mps));
+    const double braking=in.lead_accel_mps2<-acc_leads::approach_mps2?-in.lead_accel_mps2:0;
+    return std::max(braking,stop_line_decel_after_reaction(closing,in.lead_gap_m-acc_standstill_gap_m,0,stop_reaction_s));
+}
+
+// ISO 15622 keeps an ACC's jerk to 5 m/s^3 up to 5 m/s and 2.5 m/s^3 from 20 m/s: the limit of the rise.
+// Ordinary braking builds up at 4 m/s^3. A firm request or one a safeguard or the lead needs passes at once.
+class RequestJerk {
 public:
-    static double jerk_mps3(double speed) {return 5-2.5*std::clamp((std::abs(speed)-5)/15,0.,1.);}
-    double update(double request,double speed,double dt) {
+    static constexpr double fall_mps3=4,firm_mps2=2.5;
+    static double rise_mps3(double speed) {return 5-2.5*std::clamp((std::abs(speed)-5)/15,0.,1.);}
+    double update(double request,double speed,double dt,bool urgent) {
         if(!std::isfinite(request)) {reset();return request;}
+        const bool standing=std::abs(speed)<AccMpc::standstill_mps;
         // From a standstill the brake hold ends at once.
-        if(std::abs(speed)<AccMpc::standstill_mps && last_<0) last_=0;
-        if(std::isfinite(last_) && std::isfinite(dt)) request=std::min(request,last_+jerk_mps3(speed)*std::max(0.,dt));
+        if(standing && last_<0) last_=0;
+        if(std::isfinite(last_) && std::isfinite(dt)) {
+            const double step=std::max(0.,dt);
+            request=std::min(request,last_+rise_mps3(speed)*step);
+            if(!urgent && !standing && request>-firm_mps2) request=std::max(request,last_-fall_mps3*step);
+        }
         return last_=request;
     }
     void reset() {last_=NAN;}

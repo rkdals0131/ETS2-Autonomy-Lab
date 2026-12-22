@@ -42,7 +42,7 @@ struct DriveEpoch {
     StopPointBrake stop_brake;
     curve_lead::Gate curve_lead_gate;
     bool mppi_curve_floor=false,mppi_arrival_hold=false;
-    mppi::RequestRise mppi_rise;
+    mppi::RequestJerk mppi_jerk;
     double next_lane_read=.5,next_limit_read=0,next_junction_read=0;
     long long limit_events_path=-1,junction_events_path=-1;
     double limit_said_s=NAN,limit_said_mps=NAN,last_stop_s=NAN;
@@ -964,7 +964,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
                 in.accel_request_mps2=std::min(0.,in.accel_request_mps2);
                 dbg.mppi["signal_hold"]=true;
             }
-            in.accel_request_mps2=mppi_rise.update(in.accel_request_mps2,frame.speed,dt);
+            const bool urgent=adjusted.vehicle_brake || adjusted.curve_floor || waiting_for_turn || signal_hold ||
+                acc_mode_last==AccMpc::Emergency || mppi::lead_need(in)>acc_leads::approach_mps2;
+            in.accel_request_mps2=mppi_jerk.update(in.accel_request_mps2,frame.speed,dt,urgent);
             if(adjusted.vehicle_brake) dbg.mppi["vehicle_brake"]=in.accel_request_mps2;
             if(adjusted.arrival_hold) dbg.mppi["arrival_hold"]=true;
             if(adjusted.curve_floor) dbg.mppi["curve_floor"]=in.accel_request_mps2;
@@ -972,7 +974,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             if(adjusted.curve_floor!=mppi_curve_floor) log<<"MPPI curve braking: "<<(adjusted.curve_floor?"on":"off")<<'\n';
             mppi_arrival_hold=adjusted.arrival_hold;mppi_curve_floor=adjusted.curve_floor;
         } else {
-            mppi_curve_floor=false;mppi_arrival_hold=false;mppi_rise.reset();
+            mppi_curve_floor=false;mppi_arrival_hold=false;mppi_jerk.reset();
             // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).
             const bool was=stop_brake.on();
             const double brake=stop_brake.update(acc_run && lead.valid && lead.id==stop_point_id,lead.gap_m,frame.speed,settings->stop_margin_m,
