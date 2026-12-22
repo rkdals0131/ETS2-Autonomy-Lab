@@ -284,6 +284,26 @@ TEST(MppiScene,CurvesPastTheRouteLine) {
     for(const auto& r:every) {EXPECT_GE(r[0].get<double>(),240);EXPECT_LE(r[0].get<double>(),340);}
 }
 
+/// @brief 일정한 커브에서 차가 조금씩 움직여도 전달한 경로의 방향 변화가 흔들리지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-curve)
+TEST(MppiScene,RouteKeepsTheCurvatureOfABend) {
+    Fixture f;
+    // Radius 220 m, the bend in which the curve speed moved between 19.0 and 21.5 m/s.
+    std::vector<std::array<double,2>> xy;
+    for(int i=0;i<=300;++i) {const double a=i/220.0;xy.push_back({100+220*(1-std::cos(a)),220*std::sin(a)});}
+    f.c.w.lane=LanePath(xy,3.5);
+    for(int step=0;step<20;++step) {
+        const double s=50+.4*step;
+        const auto at=f.c.w.lane->at(s);
+        f.ego.x=at.x;f.ego.y=at.y;f.ego.yaw=std::numbers::pi/2-s/220;
+        const auto route=S::build(f.c,f.ego,*f.c.w.lane,s,s,s+5.2,{},{},{},S::policy_settings()).at("route");
+        const auto heading=[&](size_t i) {
+            return std::atan2(route[i+1][1].get<double>()-route[i][1].get<double>(),route[i+1][0].get<double>()-route[i][0].get<double>());
+        };
+        for(size_t i=0;i+7<route.size();++i) EXPECT_NEAR((heading(i)-heading(i+5))/10,1/220.0,5e-5)<<step<<' '<<i;
+    }
+}
+
 /// @brief 다음 출구까지 필요한 차로 수와 이동 마감 거리를 보존한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
 TEST(MppiScene,ExitBeyondNeighbour) {

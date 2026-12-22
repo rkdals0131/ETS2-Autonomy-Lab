@@ -26,6 +26,8 @@
 namespace planning::scene {
 
 inline double round_to(double v,double step) {return std::round(v/step)*step;}
+// The curve speeds difference the headings of route points 2 m apart: 1 cm steps moved a 70 km/h bend by 2 m/s.
+inline constexpr double position_step_m=1e-4;
 // JSON has no NaN or infinity (nlohmann writes them as null): every number of the scene is finite.
 inline double finite_or(double v,double fallback) {return std::isfinite(v)?v:fallback;}
 
@@ -109,7 +111,7 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
                             const std::vector<Lane>& lanes,const std::vector<Object>& objects,const Past& past,const Settings& settings) {
     const auto& w=c.w;
     const double cy=std::cos(ego.yaw),sy=std::sin(ego.yaw);
-    const auto local=[&](double x,double y) {return std::array<double,2>{round_to((x-ego.x)*cy+(y-ego.y)*sy,.01),round_to(-(x-ego.x)*sy+(y-ego.y)*cy,.01)};};
+    const auto local=[&](double x,double y) {return std::array<double,2>{round_to((x-ego.x)*cy+(y-ego.y)*sy,position_step_m),round_to(-(x-ego.x)*sy+(y-ego.y)*cy,position_step_m)};};
     const auto heading=[&](double yaw) {return round_to(std::remainder(yaw-ego.yaw,2*std::numbers::pi),.001);};
     nlohmann::json scene;
     scene["v"]=2;
