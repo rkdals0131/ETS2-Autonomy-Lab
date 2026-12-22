@@ -25,3 +25,7 @@
 ## 시각화와 기록
 
 Foxglove는 `ws://127.0.0.1:8765`에 연결한다. [주행](config/foxglove-assist.json), [센서](config/foxglove-sensors.json), [동적 궤적](config/foxglove-mppi.json) 레이아웃이 있다. 구독이 렌더 비용을 바꾼다. 게임의 HUD 오버레이는 ROS 경로와 스타일을 통해 별도로 제어한다. MCAP과 세션 로그는 [분석](../apps/audit/README.md)과 [재생](../apps/replay/README.md)에서 사용한다.
+
+경로 표시의 높이는 `/ets2/map/scene`의 지도 선분(점마다 z가 있음)에서 얻는다. 트럭에서 가까운 점부터 이웃 점의 높이를 기준으로 8 m 안, 높이 차 3 m 안의 가장 가까운 선분을 골라 보간하므로 고가와 그 아래 도로를 구분한다. 지도 밖에서는 트럭 자세의 기울기로 연장한다. HUD 표시는 [hud_scene.hpp](../ros2/src/ets2_autonomy/src/control/hud_scene.hpp)가, `MPPI final path`와 `MPPI optional sample paths`는 레이아웃의 User Script가 같은 방식으로 계산한다. bag을 재생할 때도 `/ets2/map/scene`과 `/ets2/ground_truth/ego/pose`가 있으면 적용된다.
+
+주행 레이아웃은 [속도계와 조향 패널](../apps/foxglove/behavior-board/README.md)을 쓰고 ACC 요구 가속도, 적용 스로틀, 적용 제동(리타더 별도), jerk를 각각 다른 그래프로 보여 준다. jerk는 최근 0.4초 가속도에 맞춘 직선의 기울기다.
