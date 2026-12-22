@@ -11,7 +11,7 @@ import torch
 
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3, v3_teacher as teacher
-from .cruise import RoadDemand
+from .cruise import RoadDemand, required_side
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
@@ -70,9 +70,16 @@ def lane_lever(traj, corridor, previous, *, sustain=False):
     return torch.where(now.abs() >= w/2, torch.where(keep, previous, 0.), requested)
 
 
-def lane_signals(traj, corridor, previous, intent, zero, *, sustain=True):
+def lane_signals(traj, corridor, previous, intent, zero, *, sustain=True, required=None):
     """Use the same two-frame confirmation in deployment and fixed-candidate branches."""
-    request = lane_lever(traj, corridor, previous, sustain=sustain).masked_fill(zero, 0.)
+    request = lane_lever(traj, corridor, previous, sustain=sustain)
+    if required is not None:
+        # Waiting in the lane for a gap keeps the signal of a required change.
+        # The trajectory still decides when to move across.
+        adjacent = torch.where(previous < 0, corridor[:, 30, 8], corridor[:, 30, 9])
+        waiting = (request == 0) & (previous != 0) & (previous == required) & (adjacent != 0)
+        request = torch.where(waiting, previous, request)
+    request = request.masked_fill(zero, 0.)
     lever = torch.where(request == intent, request, previous).masked_fill(zero | (previous*request < 0), 0.)
     return lever, request
 
@@ -102,7 +109,8 @@ def _output(result, obs, state, commands=True):
     traj = torch.where(zero[:, None, None], stop, result["traj"][..., :4])
     controls = torch.where(zero[:, None, None], brake, result["selected_controls"])
     previous = prev.float()
-    lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero, sustain="cruise" in obs)
+    required = required_side(obs)[:, 0] if "cruise" in obs else None
+    lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero, sustain="cruise" in obs, required=required)
     a, b, c, d = (heads[..., :4] == 0).unbind(-1)
     mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
     ids = result["ids"].masked_fill(~result["active"], -1)
@@ -367,9 +375,12 @@ class V3Driver:
         """Re-evaluate a fixed plan on the current lane after each branch step."""
         rows = slice(start, start+len(paths))
         previous, intent = torch.from_numpy(self.state[rows, 2:4]).float().unbind(1)
-        corridor = torch.from_numpy(views(self.rows[rows])["corridor"])
+        obs = {k: torch.from_numpy(x) for k, x in views(self.rows[rows]).items()}
+        if self.cruise:
+            obs["cruise"] = torch.from_numpy(self.rows[rows, WIDTH:])
         zero = torch.zeros(len(paths), dtype=torch.bool)
-        lever, request = lane_signals(torch.from_numpy(paths), corridor, previous, intent, zero, sustain=self.cruise)
+        lever, request = lane_signals(torch.from_numpy(paths), obs["corridor"], previous, intent, zero, sustain=self.cruise,
+                                      required=required_side(obs)[:, 0] if self.cruise else None)
         return lever.int().numpy(), request.int().numpy()
 
     def request(self, pool, slots=None):

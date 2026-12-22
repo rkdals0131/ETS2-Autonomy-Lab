@@ -4,6 +4,24 @@ import torch
 from .v3 import CFG, interpolate, project, scorer, station, take
 
 
+# Three seconds of signal, a four-second move and time to meet a second gap
+# when the first one closes, for every lane still to be crossed.
+EXIT_LANE_S = 45.
+EXIT_NEAR_M, EXIT_FAR_M = 260., 1500.
+
+
+def required_side(o):
+    """Lever direction of the lane change the route needs now, zero for none.
+
+    The posted limit keeps the distance stable while the truck queues or brakes.
+    """
+    delta, due = o["corridor_meta"][:, 5:6], o["corridor_meta"][:, 6:7]
+    pace = o["ego_hist"][:, -1, 3:4].float()
+    pace = pace.maximum(o["cruise"][:, 2:3] if "cruise" in o else o["corridor"][:, 30, 15:16])
+    reach = (EXIT_LANE_S*delta.abs()*pace).clamp(EXIT_NEAR_M, EXIT_FAR_M)
+    return torch.where((due >= 0) & (due < reach), delta.sign(), 0.)
+
+
 class RoadDemand:
     """Compute once per scene, before proposing or selecting a trajectory."""
 
@@ -16,7 +34,9 @@ class RoadDemand:
         self.line = meta[:, 1:2]
         delta, due = meta[:, 5:6], meta[:, 6:7]
         planned = (delta != 0) & (due >= 0)
-        self.required = planned & (due < 260)
+        side = required_side(o)
+        self.required = side != 0
+        self.near = planned & (due < EXIT_NEAR_M)
         if "cruise" in o:
             here, ahead, _, headway = o["cruise"].split(1, -1)
         else:
@@ -36,7 +56,7 @@ class RoadDemand:
         self.crossing = -lever*position > quarter
         # Leave a full lateral move before entering the exit horizon.
         # No operator speed offset when positioning for a required exit.
-        approach = planned & (due <= 260+4*v)
+        approach = planned & (due <= EXIT_NEAR_M+4*v)
         strict = interpolate(ref[..., 15], station(ref, v))
         self.target = torch.minimum(ahead, here+.2)
         self.target = torch.where(approach, self.target.minimum(strict), self.target)
@@ -103,7 +123,7 @@ class RoadDemand:
         request = (self.target-v-.3*state[:, 4:5]).clamp(CFG.accel_min, CFG.accel_max)
         self.request = torch.where((needed > .25) & (distance < 70), request.minimum(self.follow), request)
 
-        self.change = torch.where(self.crossing, lever, torch.where(self.required, delta.sign(), 0.))
+        self.change = torch.where(self.crossing, lever, side)
 
     def allows_lane(self, side):
         """Lateral offsets are positive left, while the lever is positive right."""
@@ -206,6 +226,9 @@ class RoadDemand:
         adjacent = torch.where(delta < 0, ref[:, 30, 8:9], ref[:, 30, 9:10])
         progress = (1-(offset[..., 2]-adjacent).abs()/width).clamp(0., 1.)
         entry = torch.where(adjacent == 0, -5*excursion, 2*progress)
+        # Farther out the truck still drives its own lane while it waits for a gap.
+        far = torch.where(progress > .5, forward+2*progress-16*leaves, travel)
+        entry = torch.where(self.near, entry, far)
         preferred = torch.where(self.settling, settle, torch.where(self.required, entry, travel))
         # Reversing an in-progress pass moves the truck back towards the
         # lead. Give the existing continuity cost its full weight here.

@@ -157,6 +157,37 @@ class DriverInput(unittest.TestCase):
         _, paths = proposal.lateral_profile(ref, at, torch.zeros_like(at[..., 0]), RoadDemand(o))
         torch.testing.assert_close(paths[0, right, -1], at[0, right, -1, 9])
 
+    def test_early_required_change(self):
+        """제한 60 km/h 도로에서 출구 639 m 전의 빈 옆 차로를 요청하고, 간격을 기다리는 동안 점등을 유지한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-progress)
+        [출구 접근](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand, required_side
+        from traj.v3_driver import lane_signals
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[..., 5], ref[..., 8], ref[..., 9], ref[..., 15] = 4.5, 4.5, 0., 60/3.6
+        o["cruise"] = torch.tensor([[18.1, 18.1, 60/3.6, 1.3]])
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([26/3.6, 0.])
+        free = RoadDemand(o)
+        # The recorded approach on December 22, one lane to the left.
+        o["corridor_meta"][:, 5:7] = torch.tensor([-1., 639.])
+        early = RoadDemand(o)
+        self.assertEqual(float(early.change), -1.)
+        self.assertEqual(float(early.request), float(free.request))
+        o["corridor_meta"][:, 6] = 1600.
+        self.assertEqual(float(required_side(o)), 0.)
+        o["corridor_meta"][:, 6] = 639.
+
+        s = torch.arange(1, 81)*.7
+        keep = torch.stack((s, 0*s, 0*s, 0*s+7.), -1)[None]
+        def lever(previous, needed):
+            args = keep, ref, torch.tensor([previous]), torch.zeros(1), torch.tensor([False])
+            return float(lane_signals(*args, required=torch.tensor([needed]))[0])
+        self.assertEqual(lever(-1., -1.), -1.)
+        self.assertEqual(lever(-1., 0.), 0.)
+        self.assertEqual(lever(0., -1.), 0.)
+
     def test_passing_gap(self):
         """카셀에서 추월할 차로의 앞차가 더 가깝거나 뒤차가 접근하면 진입보다 현 차로를 선호한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-gap)
