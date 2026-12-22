@@ -1,4 +1,4 @@
-"""Build the Dec 21 development matrix for city_batch and vec_eval, without running a policy."""
+"""Build the Dec 21 and Dec 22 development matrices for city_batch and vec_eval, without running a policy."""
 import argparse
 import json
 import math
@@ -26,6 +26,14 @@ ROAD = {
     "motorway": ("s57-hannover", "r:456b66acf76c00dd:f:2", 50, 58, "r:456b66acf76c00dd:f:2", 95, 18),
     "merge": ("s42-drive2-exit", "r:4cd14de497268b6b:f:1", 95, 52, "j:4cd14de478a68b6c:3", 6, 39),
 }
+
+DENSE_BAG = strips.ROOT / "bridge/recordings/20261222-182549-8518069d/bag"
+# Recorded route items around the blocked left change and the priority road.
+DENSE = {"exit": (41, 58), "yield": (58, 68)}
+START_ROAD = "4cd14de42d66b58b"
+ROUNDABOUT = "4cd14de4cae6ae38"
+PRIORITY_LANE = "r:4cd14de40ce6ae89:f:0"
+SIGNALS = ("4cd14de4ce26b37d", "4cd14de4c426b22a")
 
 
 def read(path):
@@ -72,6 +80,83 @@ def prepare(folder, game):
                                "--dump-junction", ",".join(ids)], out=junctions)
         strips.run([sys.executable, str(Path(strips.__file__)), "c1route", "--graph", str(graph),
                     "--junctions", str(junctions), "--maps", str(root), "--name", name])
+
+
+def prepare_dense(folder, game):
+    """Extract the Dec 22 approaches from the recorded route."""
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+
+    folder.mkdir(parents=True, exist_ok=False)
+    for path in sorted(DENSE_BAG.glob("*.mcap")):
+        with path.open("rb") as stream:
+            messages = make_reader(stream, decoder_factories=[DecoderFactory()])
+            for _, _, _, msg in messages.iter_decoded_messages(topics=["/ets2/map/route"]):
+                route = json.loads(msg.data).get("content") or {}
+                if not any(item["uid"] == SIGNALS[0] for item in route.get("items", [])):
+                    continue
+                source = folder/"recorded.source.json"
+                source.write_text(json.dumps(route), encoding="utf8")
+                for name, (first, end) in DENSE.items():
+                    strips.make(argparse.Namespace(name=name, maps=folder/name, route=source, from_item=first,
+                                                   to_item=end, dotnet=strips.DEFAULT_DOTNET,
+                                                   provider=strips.DEFAULT_PROVIDER, game=game,
+                                                   sdmap_cache=folder/"sdmap-cache.bin", force=False))
+                return
+    raise ValueError("Missing the recorded Dec 22 route")
+
+
+def dense_cases(folder, density, seeds):
+    """Congested approaches: a left change beside a slow column, a signal queue and a busy priority road."""
+    traffic = ["--density", str(density), "--spawn-route", "1200", "--spawn-branch", "700", "--ai-speed", "map"]
+    for name in DENSE:
+        strip = read(folder/name/(name+".strip.json"))
+        lanes = {lane["id"]: lane for lane in read(strip["graph"])["lanes"]}
+        rank = len(strip["lane_starts"])-1
+        if name == "yield":
+            x, y = lanes[f"j:{ROUNDABOUT}:0"]["points"][0][:2]
+            start, speed = strip["lane_starts"][rank], 30
+            # Circulating cars enter every 4 s from when the truck is 60 m away.
+            stream = [f"lane={PRIORITY_LANE};s=5;near={x},{y},60;delay={4*k};initial=20;speed=25;name=priority-{k}"
+                      for k in range(5)]
+            cases = {"priority": stream}
+            extra = ["--goal-back", "5"]
+        else:
+            # Start in the lane that misses the exit, with room for the column behind.
+            own, left = (lanes[f"r:{START_ROAD}:b:{r}"] for r in (1, 0))
+            p, yaw = strips._at(own["points"], strips._cum(own["points"]), 10)
+            start, speed = [p[0], p[1], math.degrees(yaw)], 45
+            column = []
+            for k in (-2, -1, 0, 1, 4, 5, 6, 7):
+                lane, s = left, 10+20*k
+                while s < 0:
+                    lane = next(l for l in lanes.values() if lane["id"] in l["next"])
+                    s += lane["length_m"]
+                while s > lane["length_m"]:
+                    s -= lane["length_m"]
+                    lane = lanes[lane["next"][0]]
+                column.append(f"lane={lane['id']};s={s:.2f};at=0;initial=35;speed=35;name=column-{k}")
+            queue = []
+            for uid in SIGNALS:
+                for lane in lanes.values():
+                    if not lane["route_item"] or lane["kind"] != "road" or not any(uid in n for n in lane["next"]):
+                        continue
+                    x, y = lane["points"][-1][:2]
+                    queue.extend(f"lane={lane['id']};back={3+8*k};near={x},{y},220;initial=0;speed=60;"
+                                 f"name=queue-{lane['rank']}-{k}" for k in range(3))
+            cases = {"blocked": column, "queue": column+queue}
+            extra = []
+        for seed in seeds:
+            for case, injections in cases.items():
+                row = scenario(strip, name, rank, f"{case}-{seed}", start, speed, seconds=150)
+                args = row["args"]
+                args.remove("--no-traffic")
+                args[args.index("--seed")+1] = str(seed)
+                args.extend([*traffic, *extra])
+                for injection in injections:
+                    args.extend(["--inject", injection])
+                row.update(case=case, seed=seed, base_seed=seed)
+                yield row
 
 
 def scenario(strip, name, rank, case, start, speed, injection=None, *, measured=False, seconds=None):
@@ -236,6 +321,9 @@ if __name__ == "__main__":
     group.add_argument("--delayed-merge", action="store_true", help="only German 7 s payment and two merging cars")
     group.add_argument("--recorded-approach", action="store_true", help="start from measured German booth approach poses")
     group.add_argument("--recorded-corner", action="store_true", help="8 s from the laden truck's measured turn exit")
+    group.add_argument("--dense", action="store_true", help="Dec 22 congested exit and yield approaches")
+    parser.add_argument("--density", type=float, default=15, help="vehicles per lane km for --dense")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[61222, 61223, 61224, 61225], help="seeds for --dense")
     parser.add_argument("--recorded-latency", action="store_true", help="apply Dec 21 service times to policy runs")
     parser.add_argument("--game", default=strips.DEFAULT_GAME)
     parser.add_argument("--out", type=Path, required=True)
@@ -245,9 +333,12 @@ if __name__ == "__main__":
     if args.out.exists():
         parser.error("Choose a new plan path")
     if args.prepare:
-        prepare(args.maps.resolve(), args.game)
-    plan = list(cases(args.maps, delayed_merge=args.delayed_merge, recorded_approach=args.recorded_approach,
-                      recorded_corner=args.recorded_corner))
+        (prepare_dense if args.dense else prepare)(args.maps.resolve(), args.game)
+    if args.dense:
+        plan = list(dense_cases(args.maps, args.density, args.seeds))
+    else:
+        plan = list(cases(args.maps, delayed_merge=args.delayed_merge, recorded_approach=args.recorded_approach,
+                          recorded_corner=args.recorded_corner))
     if args.recorded_latency:
         apply_recorded_latency(plan)
     with args.out.open("x", encoding="utf8") as output:
