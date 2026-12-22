@@ -1,10 +1,10 @@
 {
   "name": "ets2-behavior-board",
   "displayName": "ETS2 behavior board",
-  "description": "The planner's behavior tree and lane change state machine, active path in green (/ets2/planning/behavior)",
+  "description": "The planner's behavior tree and lane change state machine, active path in green (/ets2/planning/behavior), the speed gauge and the steering wheel",
   "publisher": "ets2-autonomy-lab",
   "homepage": "",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "UNLICENSED",
   "main": "./dist/extension.js",
   "keywords": [],

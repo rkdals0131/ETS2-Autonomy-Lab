@@ -150,6 +150,25 @@ int main(int argc,char** argv) {
             const double yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));
             // Simulation time: the relay's TTL and stamp checks run on it.
             const auto stamp=assisted?assist->header.stamp:ego->header.stamp;
+            // The map around the truck: lane markings, junction curves, traffic lights (grey: background).
+            if(!path_file.empty() && now>=next_scene) {
+                next_scene=now+100ms;
+                const auto dot=path_file.rfind('.');
+                const auto file=path_file.substr(0,dot)+".scene"+(dot==std::string::npos?"":path_file.substr(dot));
+                std::error_code error;
+                const auto written=std::filesystem::last_write_time(file,error);
+                if(error) scene=hud::Scene{};
+                else if(written!=scene_written) {
+                    try {std::ifstream input(file);scene=hud::read_scene(nlohmann::json::parse(input));scene_written=written;}
+                    catch(const std::exception&) {} // a file being replaced: keep the last scene, read it next time
+                }
+            }
+            const bool mapped=scene.valid && std::hypot(scene.x-ex,scene.y-ey)<=scene.radius;
+            static const hud::Ground unmapped;
+            const auto& ground=mapped?scene.ground:unmapped;
+            const double fx=1-2*(q.y*q.y+q.z*q.z),fy=2*(q.x*q.y+q.w*q.z),fz=2*(q.x*q.z-q.w*q.y);
+            const hud::Stand stand{ex,ey,ez,yaw,fz/std::max(.1,std::hypot(fx,fy))};
+            const auto height=[&](double x,double y) {return hud::heights(ground,{{x,y}},stand)[0];};
             visualization_msgs::msg::MarkerArray array;
             // DELETEALL first: the number of markers per namespace changes from frame to frame.
             {Marker m;m.header.frame_id="world";m.header.stamp=stamp;m.action=Marker::DELETEALL;array.markers.push_back(m);}
@@ -159,9 +178,10 @@ int main(int argc,char** argv) {
                 return m;
             };
             const auto colour=[](Marker& m,float r,float g,float b,float a) {m.color.r=r;m.color.g=g;m.color.b=b;m.color.a=a;};
-            const auto line=[&](const std::string& ns,const hud::Points& pts,double width,double px,std::array<float,4> c,double z) {
+            const auto line=[&](const std::string& ns,const hud::Points& pts,double width,double px,std::array<float,4> c,double above) {
                 auto m=marker(ns,Marker::LINE_STRIP);m.scale.x=width;m.scale.y=px;colour(m,c[0],c[1],c[2],c[3]);
-                for(const auto& [x,y]:pts) {geometry_msgs::msg::Point p;p.x=x;p.y=y;p.z=z;m.points.push_back(p);}
+                const auto z=hud::heights(ground,pts,stand);
+                for(size_t i=0;i<pts.size();++i) {geometry_msgs::msg::Point p;p.x=pts[i][0];p.y=pts[i][1];p.z=z[i]+above;m.points.push_back(p);}
                 array.markers.push_back(std::move(m));
             };
             // Road marks (painted on the game's road too).
@@ -176,10 +196,10 @@ int main(int argc,char** argv) {
                 in.plan=plan;
             }
             in.ego_x=ex;in.ego_y=ey;in.ego_yaw=yaw;
-            for(const auto& s:composer.update(in,dt)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,ez);
+            for(const auto& s:composer.update(in,dt)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,0);
             // The yard mode's plan while it is driven (hud_yard.hpp).
             if(hud::yard_path_shown(yard_state,std::chrono::duration<double>(now-yard_status_time).count()))
-                for(const auto& s:hud::yard_path_strokes(yard_path,yard_segment,ex,ey)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,ez);
+                for(const auto& s:hud::yard_path_strokes(yard_path,yard_segment,ex,ey)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,0);
             if(assisted && assist->truck_front_m>0) rig.front_m=assist->truck_front_m;
             road->publish(array);shown=true;
             if(markers->get_subscription_count()==0) return;
@@ -210,8 +230,8 @@ int main(int argc,char** argv) {
             // while a lane change waits for that side).
             if(on && lane.size()>=2) {
                 const auto c=assist->lane_change_active?green:grey;
-                line("scene/lane",lane,.08,0,c,ez);
-                for(const int side:{-1,1}) line("scene/lane",offset_line(lane,side*width/2),.05,0,{c[0],c[1],c[2],.3f},ez);
+                line("scene/lane",lane,.08,0,c,.05);
+                for(const int side:{-1,1}) line("scene/lane",offset_line(lane,side*width/2),.05,0,{c[0],c[1],c[2],.3f},.05);
             }
             if(!path_file.empty() && now>=next_sides) {
                 next_sides=now+1s;
@@ -230,23 +250,10 @@ int main(int argc,char** argv) {
             if(on) for(int k=0;k<2;++k) if(sides[k].size()>=2) {
                 const int side=k?1:-1;
                 const bool waiting=!assist->lane_change_active && assist->lane_change_request==side && assist->lane_source==0;
-                line("scene/lanes",sides[k],waiting?.12:.05,0,waiting?amber:std::array<float,4>{.6f,.65f,.7f,.25f},ez);
-            }
-            // The map around the truck: lane markings, junction curves, traffic lights (grey: background).
-            if(!path_file.empty() && now>=next_scene) {
-                next_scene=now+100ms;
-                const auto dot=path_file.rfind('.');
-                const auto file=path_file.substr(0,dot)+".scene"+(dot==std::string::npos?"":path_file.substr(dot));
-                std::error_code error;
-                const auto written=std::filesystem::last_write_time(file,error);
-                if(error) scene=hud::Scene{};
-                else if(written!=scene_written) {
-                    try {std::ifstream input(file);scene=hud::read_scene(nlohmann::json::parse(input));scene_written=written;}
-                    catch(const std::exception&) {} // a file being replaced: keep the last scene, read it next time
-                }
+                line("scene/lanes",sides[k],waiting?.12:.05,0,waiting?amber:std::array<float,4>{.6f,.65f,.7f,.25f},.05);
             }
             // Only while the truck is inside what the file covers (not a stopped provider's stale file).
-            if(scene.valid && std::hypot(scene.x-ex,scene.y-ey)<=scene.radius) {
+            if(mapped) {
                 const double vx=ex+scene_ahead*std::cos(yaw),vy=ey+scene_ahead*std::sin(yaw);
                 const auto lines=[&](const std::string& ns,const std::vector<hud::Point3>& pairs,double width,std::array<float,4> c) {
                     const auto pts=hud::within(pairs,vx,vy,scene_view);
@@ -298,7 +305,15 @@ int main(int argc,char** argv) {
                 const double g=assist->target_gap_m,h=in.mark_heading;
                 box("scene/acc",in.mark_x-g/2*std::cos(h),in.mark_y-g/2*std::sin(h),h,g,width-.5,.05,{.35f,.95f,.45f,.15f});
                 const double tx=in.mark_x-g*std::cos(h),ty=in.mark_y-g*std::sin(h);
-                line("scene/acc",{{tx+std::sin(h)*(width/2-.25),ty-std::cos(h)*(width/2-.25)},{tx-std::sin(h)*(width/2-.25),ty+std::cos(h)*(width/2-.25)}},.25,0,green,ez+.05);
+                {
+                    // Both ends on the road.
+                    auto& pose=array.markers.back().pose;
+                    const double front=height(in.mark_x,in.mark_y),back=height(tx,ty),pitch=-std::atan2(front-back,g);
+                    pose.position.z=(front+back)/2+.05;
+                    pose.orientation.x=-std::sin(h/2)*std::sin(pitch/2);pose.orientation.y=std::cos(h/2)*std::sin(pitch/2);
+                    pose.orientation.z=std::sin(h/2)*std::cos(pitch/2);pose.orientation.w=std::cos(h/2)*std::cos(pitch/2);
+                }
+                line("scene/acc",{{tx+std::sin(h)*(width/2-.25),ty-std::cos(h)*(width/2-.25)},{tx-std::sin(h)*(width/2-.25),ty+std::cos(h)*(width/2-.25)}},.25,0,green,.1);
             }
             // Curve speed below the set speed on the lane ahead (the same limit as drive_speed:
             // sqrt(a / |curvature|) over a 10 m window).
@@ -307,7 +322,7 @@ int main(int argc,char** argv) {
                 const auto p=path.project(ex,ey);
                 const double a=assist->curve_lateral_acceleration_mps2,set=assist->set_speed_mps;
                 hud::Points stretch;double lowest=1e9;std::array<double,2> at{};
-                const auto flush=[&] {if(stretch.size()>=2) line("scene/curve",stretch,.35,0,amber,ez+.03);stretch.clear();};
+                const auto flush=[&] {if(stretch.size()>=2) line("scene/curve",stretch,.35,0,amber,.08);stretch.clear();};
                 for(double s=p.s;s<path.points.back().s-5;s+=5) {
                     const double k=std::abs(path.curvature(s,10)),limit=k>1e-6?std::sqrt(a/k):1e9;
                     if(limit<set) {const auto point=path.at(s);stretch.push_back({point.x,point.y});if(limit<lowest) {lowest=limit;at={point.x,point.y};}}
@@ -316,16 +331,16 @@ int main(int argc,char** argv) {
                 flush();
                 if(lowest<1e8) {
                     auto m=marker("scene/curve",Marker::TEXT_VIEW_FACING);
-                    m.pose.position.x=at[0];m.pose.position.y=at[1];m.pose.position.z=ez+3;m.scale.z=1.5;colour(m,1,.62f,.15f,.95f);
+                    m.pose.position.x=at[0];m.pose.position.y=at[1];m.pose.position.z=height(at[0],at[1])+3;m.scale.z=1.5;colour(m,1,.62f,.15f,.95f);
                     m.text="커브 "+std::to_string(int(std::lround(lowest*3.6)))+" km/h";
                     array.markers.push_back(std::move(m));
                 }
             } catch(const std::exception&) {}
             // The MPC's plan, with a dot every 0.1 s.
             if(assisted && mpc.size()>=2) {
-                line("debug/mpc",mpc,.1,0,{.4f,.75f,1,.9f},ez+.1);
+                line("debug/mpc",mpc,.1,0,{.4f,.75f,1,.9f},.1);
                 auto dots=marker("debug/mpc",Marker::SPHERE_LIST);dots.scale.x=dots.scale.y=dots.scale.z=.3;colour(dots,.4f,.75f,1,.9f);
-                for(const auto& [x,y]:mpc) {geometry_msgs::msg::Point point;point.x=x;point.y=y;point.z=ez+.1;dots.points.push_back(point);}
+                dots.points=array.markers.back().points;
                 array.markers.push_back(std::move(dots));
             }
             // Status above the truck.

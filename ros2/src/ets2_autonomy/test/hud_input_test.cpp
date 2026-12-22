@@ -28,6 +28,23 @@ TEST(HudInput,CommonSize) {
     EXPECT_EQ(hud::common_size({}),0u);
 }
 
+/// @brief 내리막과 고가에서 경로 표시가 자기 도로의 높이를 따라간다.
+TEST(HudInput,MarksFollowTheRoadHeight) {
+    hud::Ground ground;
+    // A road falling 5 % from 10 m, level from x 100 on, under a bridge at 11 m.
+    ground.add({0,2,10},{100,2,5});ground.add({100,2,5},{200,2,5});
+    ground.add({120,-50,11},{120,50,11});
+    const hud::Stand truck{0,0,10,0,-.05};
+    const auto z=hud::heights(ground,{{-10,0},{0,0},{50,0},{100,0},{120,0},{150,0}},truck);
+    ASSERT_EQ(z.size(),6u);
+    const double expected[]{10.5,10,7.5,5,5,5};
+    // Behind the first line its end point is out of reach, so the slope continues.
+    for(size_t i=0;i<6;++i) EXPECT_NEAR(z[i],expected[i],1e-9)<<i;
+    // Without a map the truck's own slope carries on.
+    const auto plane=hud::heights({},{{20,0},{40,3}},truck);
+    EXPECT_NEAR(plane[0],9,1e-9);EXPECT_NEAR(plane[1],8,1e-9);
+}
+
 /// @brief 앞차 상태에 맞는 거리와 속도 표시
 TEST(HudInput,LeadText) {
     // drive_speed without a lead: lead_valid false, lead_gap_m +inf (every such AssistState of the 2026-12-07 21:35 drive).
