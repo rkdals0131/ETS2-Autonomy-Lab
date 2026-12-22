@@ -648,7 +648,7 @@ class Controller:
             self.logs.append(f"Fast DDS: 남은 공유 메모리 파일 {files}개({size / 2**20:.0f} MiB)를 지웠습니다.")
         self.state ={"phase": "stopped", "message": "중지됨", "game": "확인 중", "relay": {}, "foxglove": False,
                       "sensors": {"camera": False, "lidar": False}, "assist": "off", "assist_note": "", "log_dir": "",
-                      "recording": {"phase": "idle"}, "recording_error": "", "destination": None}
+                      "recording": {"phase": "idle"}, "recording_error": "", "destination": None, "vehicle": None, "mass": None}
         self.relay = self.foxglove = self.drive = self.follow = self.sensor_change = self.job = self.hud = self.planner = self.occupancy = None
         self.map_files = None
         # The yard library's export (map_lane_provider --export-yard-library, when the game version's folder is
@@ -739,7 +739,7 @@ class Controller:
         self.sensors, self.sensor_tries = {"camera": bool(camera), "lidar": bool(lidar)}, 0
         self.started = time.monotonic()
         self.session_log = SessionLog()
-        self.update(sensors=dict(self.sensors), assist="off", assist_note="", log_dir=str(self.session_log.directory))
+        self.update(sensors=dict(self.sensors), assist="off", assist_note="", log_dir=str(self.session_log.directory), vehicle=None, mass=None)
         self.log(f"주행 설정({CHOICES.name}): {describe_drive_choices(self.assist_choices)}; {describe_assist_choices(self.assist_choices)}.")
         placement = settings.get("cpu_layout", True)
         plan = None
@@ -1216,7 +1216,9 @@ class Controller:
                     continue
             # The window shows events; drive's 1 Hz status and its reasons (what set the speed, the LCC MPC's
             # status), the provider's progress and the map files' minute summaries stay in the files.
-            if (source == "drive" and line.startswith(("speed=", "Speed set by ", "LCC MPC: "))
+            if source == "drive":
+                self.update(**drive_vehicle(line))
+            if (source == "drive" and line.startswith(("speed=", "Speed set by ", "LCC MPC: ", "Vehicle "))
                     or source == "follow" and '"error":"' not in line or source == "map" and line.startswith("Map files")):
                 continue
             if source == "drive":
@@ -1392,6 +1394,44 @@ def assist_status(engage, mask, reason, destination, restart_pending=False):
     return text
 
 
+def drive_vehicle(line):
+    """What a drive.log line says of the truck and trailer: the "Vehicle {...}" line and the 1 Hz line's mass."""
+    if line.startswith("Vehicle {"):
+        try:
+            return {"vehicle": json.loads(line[len("Vehicle "):]), "mass": None}
+        except ValueError:
+            return {}
+    if line.startswith("speed="):
+        for word in line.split():
+            if word.startswith("mass_t="):
+                number, learning, _ = word[len("mass_t="):].partition("(learning)")
+                try:
+                    return {"mass": (float(number), not learning)}
+                except ValueError:
+                    return {}
+    return {}
+
+
+def vehicle_status(vehicle, mass):
+    """The truck and trailer the controllers use, and which of the values are not this vehicle's own."""
+    if not vehicle:
+        return "주행 노드가 차량 제원을 받으면 표시합니다."
+    text = f"{vehicle['truck'].removeprefix('vehicle.')} · {vehicle['axles']}축 · 축간거리 {vehicle['wheelbase_m']:g} m"
+    if vehicle["trailers"]:
+        text += (f"\n트레일러 {vehicle['trailers']}대 · 길이 {vehicle['trailer_length_m']:g} m · 축간거리 "
+                 f"{vehicle['trailer_wheelbase_m']:g} m({'주행으로 맞춤' if vehicle['learnt'] else '바퀴 위치로 계산'})")
+    else:
+        text += "\n트레일러 없음"
+    if mass and mass[1]:
+        text += f" · 총중량 {mass[0]:.0f} t(주행으로 추정)"
+    else:
+        text += f" · 총중량 {vehicle['mass_t']:.0f} t(화물 정보로 계산)"
+    missing = ([] if vehicle["powertrain"] else ["구동계"]) + ([] if vehicle.get("boxes", True) else ["트레일러 크기"])
+    if missing:
+        text += f"\n{', '.join(missing)} 정보를 받지 못해 기준 스카니아 값을 씁니다."
+    return text
+
+
 def settings_summary(config):
     """The rarely changed settings, as the next start will read them."""
     try:
@@ -1493,7 +1533,7 @@ def show_window(controller):
 
     # Live status.
     rows = {}
-    for name in ("게임", "브리지", "주행 보조", "", "Foxglove"):
+    for name in ("게임", "브리지", "차량", "주행 보조", "", "Foxglove"):
         key(name)
         rows[name] = value(wraplength=540, justify="left")
         row += 1
@@ -1611,6 +1651,7 @@ def show_window(controller):
                 bridge += (f"\n센서 수집 {'활성' if relay.get('capture_active') else '대기'} · {relay.get('sent_bundles', 0):,} 묶음"
                            f" · 큐 누락 {relay.get('queue_dropped', 0)} · 50 ms 넘은 발행 {(relay.get('slow_publishes') or {}).get('count', 0)}")
         put(rows["브리지"], text=bridge, style="Error.TLabel" if phase == "error" else "TLabel")
+        put(rows["차량"], text=vehicle_status(state.get("vehicle"), state.get("mass")) if not idle else "꺼짐")
         assist = state["assist"]
         mask, reason = observed_drive(relay, time.monotonic() - controller.last_relay)
         if assist == "standby":
