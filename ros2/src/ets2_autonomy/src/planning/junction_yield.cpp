@@ -681,7 +681,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         // ended (the vehicle given way to yields: confirmed already).
         if(held && !previous.traffic_unknown && !(yielded && yielded_prefab==j->prefab_uid)) {
             d.clear_since=std::isfinite(previous.clear_since)?previous.clear_since:w.t;
-            if(w.t-d.clear_since<s.release_s) {
+            if(w.t-d.clear_since<(v<s.stopped_mps?s.release_s:s.release_moving_s)) {
                 d.stop=true;d.plan=prediction::Plan::Wait;d.reason="clearing";d.waiting_since=waiting_since;place_line(d,true);
                 if(carried_cap<d.cap_mps) {d.cap_mps=carried_cap;d.approach=carried_approach;}
                 result("yield: clearing");return d;

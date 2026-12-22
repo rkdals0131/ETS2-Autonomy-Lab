@@ -323,23 +323,42 @@ TEST(JunctionYield,CommittedOncePastTheStopPosition) {
     EXPECT_FALSE(decide(w).junction);
 }
 
-/// @brief 점유 시간이 겹치지 않는 상태가 0.5초 이어지면 양보 해제
-TEST(JunctionYield,ReleasedHalfASecondAfterTheOverlapGoes) {
+/// @brief 점유 시간이 겹치지 않는 상태가 주행 중 1.5초 이어지면 양보 해제
+TEST(JunctionYield,ReleasedOnceTheOverlapStaysGone) {
     auto w=world(60);w.t=10;w.objects={crosser(7,115,15,0)};
     auto d=decide(w);
     ASSERT_TRUE(d.stop);
     w.objects.clear();w.t=10.1;
     d=decide(w,d);
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"clearing");EXPECT_DOUBLE_EQ(d.clear_since,10.1);
-    w.t=10.5;d=decide(w,d);
+    w.t=11.5;d=decide(w,d);
     EXPECT_TRUE(d.stop);
-    w.t=10.7;d=decide(w,d);
+    w.t=11.7;d=decide(w,d);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
     // Another vehicle while clearing: held again, the clearing time gone.
     w=world(60);w.t=0;w.objects={crosser(7,115,15,0)};
     d=decide(w);w.objects.clear();w.t=.1;d=decide(w,d);
     w.objects={crosser(8,115,15,0)};w.t=.2;d=decide(w,d);
     EXPECT_TRUE(d.stop);EXPECT_NE(d.reason,"clearing");EXPECT_TRUE(std::isnan(d.clear_since));
+}
+
+/// @brief 멀리 있는 차가 0.8초까지 인식에서 빠져도 달리는 트럭은 양보를 유지한다.
+TEST(JunctionYield,AMovingTruckKeepsTheYieldThroughADropout) {
+    auto w=world(60);w.t=42.6;w.objects={crosser(7,115,15,0)};
+    auto d=decide(w);
+    ASSERT_TRUE(d.stop);
+    const auto seen=w.objects;
+    // The recorded approach at 22:07:42: the vehicle was off its line from 42.7 to 43.3 s and from 43.5 to 44.1 s.
+    for(int k=427;k<=442;++k) {
+        w.t=k/10.;w.objects=k==434 || k==442?seen:decltype(seen){};
+        d=decide(w,d);
+        EXPECT_TRUE(d.stop)<<w.t;
+    }
+    w.objects.clear();
+    w.t=44.3;d=decide(w,d);w.t=45.7;d=decide(w,d);
+    EXPECT_TRUE(d.stop);
+    w.t=45.9;d=decide(w,d);
+    EXPECT_FALSE(d.stop);
 }
 
 /// @brief 남은 거리에서 정지할 수 없을 때 통과 선택
@@ -588,12 +607,12 @@ TEST(BehaviorTree,JunctionYieldIsAStopPoint) {
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,1);EXPECT_DOUBLE_EQ(out->s,88);
     p.c.w.lights.clear();p.c.signal_stop={};
-    // The vehicle gone: clearing for 0.5 s, then no stop and the route's lane change starts.
+    // The vehicle gone: clearing for 1.5 s on the move, then no stop and the route's lane change starts.
     p.c.w.objects.clear();
     p.tick(.2);
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);
-    p.tick(.8);
+    p.tick(1.8);
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);
     EXPECT_EQ(p.c.decision,"lane change right (route): signalling; junction: go (clear)");
@@ -1068,14 +1087,14 @@ TEST(JunctionYield,AVehicleStandingThreeSecondsParksOrYields) {
     w.t=10;EXPECT_EQ(verdict_now(),"overlaps, given way to");EXPECT_TRUE(d.stop);
     w.t=12.9;EXPECT_EQ(verdict_now(),"overlaps, given way to");EXPECT_TRUE(d.stop);
     w.t=13;EXPECT_EQ(verdict_now(),"standing 3.0 s: parked or yields");
-    w.t=13.6;verdict_now();EXPECT_FALSE(d.stop);                       // after release_s
+    w.t=14.6;verdict_now();EXPECT_FALSE(d.stop);                       // after release_moving_s
     w.objects={crosser(7,115,15,3)};
-    w.t=13.7;EXPECT_EQ(verdict_now(),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    w.t=14.7;EXPECT_EQ(verdict_now(),"overlaps, given way to");EXPECT_TRUE(d.stop);
     // Standing again: its time starts over.
     w.objects={crosser(7,115,15,0)};
-    w.t=13.8;EXPECT_EQ(verdict_now(),"overlaps, given way to");
-    w.t=16.7;EXPECT_EQ(verdict_now(),"overlaps, given way to");
-    w.t=16.9;EXPECT_EQ(verdict_now(),"standing 3.1 s: parked or yields");
+    w.t=14.8;EXPECT_EQ(verdict_now(),"overlaps, given way to");
+    w.t=17.7;EXPECT_EQ(verdict_now(),"overlaps, given way to");
+    w.t=17.9;EXPECT_EQ(verdict_now(),"standing 3.1 s: parked or yields");
 }
 
 namespace {

@@ -136,7 +136,7 @@
 // stop_margin_m past where that stopping distance ends, when that is before the first conflict zone;
 // else it is not taken: the truck goes through, as SignalStop's "too close to stop" (a vehicle that
 // comes anyway is left to the emergency branch and the ACC). A yield once taken holds while the overlap
-// lasts and release_s (0.5 s) after it went (a vehicle at the edge of the margins does not flip it every
+// lasts and release_s (0.5 s; release_moving_s, 1.5 s, with the truck moving) after it went (a vehicle at the edge of the margins does not flip it every
 // tick); then it is released and the junction is decided anew every tick, until the truck is committed.
 // A held yield keeps its line; with the front bumper past its stop position (the truck rolled past) it
 // stops where the truck can at decel_mps2 when that is farther. Past the stop position a standing vehicle
@@ -259,7 +259,9 @@ struct YieldSettings {
     // The truck's stopping distance for a yield is reaction_s * v + v^2 / (2 decel_mps2) (control/stop_point.hpp's
     // stop_reaction_s; the planner sets it and SignalStopSettings::reaction_s from one parameter).
     double reaction_s=stop_reaction_s;
-    double release_s=.5,stale_s=.5;
+    // A distant vehicle drops off its flow line for up to 0.8 s at a time (game recording): a moving truck
+    // waits longer than that before it speeds up again.
+    double release_s=.5,release_moving_s=1.5,stale_s=.5;
     // The traffic (World::traffic_age_s) older than this is unknown: the header's last rule.
     double traffic_stale_s=.5;
     double match_m=1;
