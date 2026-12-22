@@ -1133,8 +1133,7 @@ class InteractionTest(unittest.TestCase):
         sample["lights"][0][2] = .1
         sample["want_side"] = -1
         sample["lane_change"] = {"state": "requested"}
-        sample.update(future=[[.5, 999, 0, 0, 1]], objects_future={}, teacher={"want_side": 1},
-                      stop={"reason": 4, "distance_m": 0})
+        sample.update(future=[[.5, 999, 0, 0, 1]], objects_future={}, teacher={"want_side": 1})
         sample["ego"]["lane_change"] = {"state": "execute", "side": 1}
         second, _ = observe(sample)
         for k in first:
@@ -1267,7 +1266,7 @@ class InteractionTest(unittest.TestCase):
         controls = np.zeros((2, 80, 2))
         controls[1, :, 1] = -.5
         for signal in (dict(lights=[[116., 2, -1.]]), dict(lights=[[116., 1, -1.]]),
-                       dict(stop=dict(reason=5, distance_m=116.)), dict(stop=dict(reason=3, distance_m=116.))):
+                       dict(stop=dict(reason=4, distance_m=116.)), dict(stop=dict(reason=5, distance_m=116.)), dict(stop=dict(reason=3, distance_m=116.))):
             with self.subTest(signal=signal):
                 frame = dict(scene, **signal)
                 world = teacher.observe(decoder, frame)
@@ -1276,8 +1275,8 @@ class InteractionTest(unittest.TestCase):
                 np.testing.assert_array_equal(result.safety[:, 2], [0., 1.])
                 self.assertGreater(result.score[1], result.score[0])
 
-        # A yield request or a yellow too close to stop for is not a mandatory line.
-        scene.update(stop=dict(reason=4, distance_m=20.), lights=[[5., 1, -1.]])
+        # A yellow too close to stop for is not a mandatory line.
+        scene["lights"] = [[5., 1, -1.]]
         world = teacher.observe(decoder, scene)
         result = teacher.evaluate(decoder, scene, world, controls)
         self.assertEqual(result.safety[0, 2], 1.)

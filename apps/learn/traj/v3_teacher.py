@@ -85,7 +85,7 @@ def observe(decoder, scene):
     lights = [(d, state, np.nan, False) for d, state, *_ in scene.get("lights", []) if d >= 0]
     line = min((d for d, state, *_ in lights if state in (scorer.RED, scorer.RED_AMBER)
                 or (state == scorer.AMBER_TO_RED and scorer.amber_stoppable(d, ego["v"]))), default=np.inf)
-    if reason in (1, 2, 3, 5, 6) and dist >= 0:
+    if reason in (1, 2, 3, 4, 5, 6) and dist >= 0:
         line = min(line, dist)
     goal = (scene.get("goal") or {}).get("d_m", np.inf)
     line = min(line, goal)
@@ -273,7 +273,7 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
     broke, _ = scorer.light_breaks(progress, v, times, ego["v"], world.lights)
     reach = progress.max(1)
     stop = scene.get("stop", {})
-    if stop.get("reason") in (1, 2, 5, 6) and stop["distance_m"] >= 0:
+    if stop.get("reason") in (1, 2, 4, 5, 6) and stop["distance_m"] >= 0:
         broke |= scorer.signal_reached(reach, stop["distance_m"])
     if stop.get("reason") == 3 and stop["distance_m"] >= 0:
         broke |= reach > stop["distance_m"] + 1.

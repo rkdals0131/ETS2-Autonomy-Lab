@@ -480,7 +480,7 @@ void corridor(const Json& scene,const Roads& data,Observation& out,Details& deta
         const bool amber=state==1 && ((room>0 && speed*speed<=5*room) || speed<.1);
         if(d>=0 && (state==2 || state==4 || amber)) red=std::min(red,d);
     }
-    if(gap>=0 && (reason==1 || reason==2 || reason==5 || reason==6)) red=std::min(red,gap);
+    if(gap>=0 && (reason==1 || reason==2 || reason==4 || reason==5 || reason==6)) red=std::min(red,gap);
     if(gap>=0 && reason==3) goal=std::min(goal,gap);
     const double line=std::min(red,goal);
     // v3_teacher.speed_profile의 제한을 적용한다. 과속에서 회복하는 동안에도

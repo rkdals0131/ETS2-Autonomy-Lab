@@ -43,6 +43,14 @@ class DriverInput(unittest.TestCase):
         np.testing.assert_allclose(preview(junctions=[dict(d_m=-1., end_m=30., cap_mps=4.)]), 4.)
         np.testing.assert_allclose(preview(curves=[[10., .03]])[1], 10.)
         np.testing.assert_allclose(preview(stop=dict(reason=1, distance_m=10.))[1], 0.)
+        # The packer applies a yield line exactly like the other lines, only while it is in force.
+        rows = []
+        for reason in (4, 5, 0):
+            obs, _ = observe(dict(scene, stop=dict(reason=reason, distance_m=30.)), buffer=row)
+            rows.append(row.copy())
+        np.testing.assert_array_equal(rows[0], rows[1])
+        np.testing.assert_allclose(rows[0][WIDTH:WIDTH+2], [8.585, 6.773], atol=.001)
+        np.testing.assert_allclose(obs["corridor_meta"][[1, 4]], 1e4)
         approach = dict(distance_m=45., clear_m=35., speed_mps=12.7)
         current, ahead = preview(ego=dict(scene["ego"], green_approach=approach))
         self.assertGreater(current, ahead)
