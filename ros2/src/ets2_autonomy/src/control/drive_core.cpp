@@ -170,9 +170,14 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     if(const auto lever=frame.lever) turn_signals.observe(frame.signal_t,*lever,wanted_signal);
     std::unique_ptr<LanePath> target;LateralController::Output to{};LaneMerge planned{};LaneAlong planned_along=LaneAlong::Beside;bool planned_short=false;
     // 교차로용 방향지시등은 차로 변경 요청에서 제외한다.
-    const auto change=lane_change.update(turn_signals.lane_change_signal(signal),frame.now,resident && lcc,lcc_state==Lcc::Active && lane && lane_side==0 && was_on_lane,turn_signals.by==2,
+    const int wanted_side=turn_signals.lane_change_signal(signal);
+    // The main file stays on the lane the truck came from until the truck is well across. Back from a side
+    // lane before that, the target is the main file's own lane.
+    const bool returning=lane_side!=0 && wanted_side==-lane_side;
+    const auto change=lane_change.update(wanted_side,frame.now,resident && lcc,
+                                         lcc_state==Lcc::Active && lane && (lane_side==0 || returning) && (was_on_lane || returning),turn_signals.by==2,
         [&](int side) {
-            target=frame.map?frame.map->read(side):nullptr;
+            target=frame.map?frame.map->read(returning?0:side):nullptr;
             const auto [x,y]=rear;
             if(!target) return LaneChangeRequest::Target{};
             to=LateralController::update(*target,x,y,frame.ego_yaw,frame.speed,axles.wheelbase(),lateral_settings(*settings));
@@ -200,7 +205,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     if(change.start) {
         result.change_length=planned.length;result.change_offset=to.offset;mppi_off_path=0;
         merge=planned;change_start_offset=to.offset;
-        lane=std::move(target);lane_side=lane_change.changing;
+        lane=std::move(target);lane_side=returning?0:lane_change.changing;
         log<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"
                  <<(planned_along==LaneAlong::LeavesAfterMerge?" (into a lane that leaves this one after the change: the path stays on the lanes)":"")
                  <<(planned_short?" (shortened to stay on the lanes)":"")<<'\n';

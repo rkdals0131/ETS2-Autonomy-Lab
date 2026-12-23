@@ -300,16 +300,21 @@ struct LaneChangeRequest {
             previous_signal_=signal;used_=0;waiting.clear();blocker=0;since_=now;made_gap_=false;
         }
         request=signal && signal!=used_ && allowed?signal:0;
+        // A route can need several lanes to one side. With the signal still on, only a crossing the policy has
+        // already made counts as the next change.
+        const bool next=signal && signal==used_ && own_signal && allowed;
         blocking={};making_gap=false;
         const auto wait=[&](const std::string& problem,uint64_t id=0) {
             e.wait_changed=problem!=waiting;
             waiting=problem;blocker=id;
         };
-        if(request && ready && !changing) {
-            const Target target=read_target(request);
+        if((request || next) && ready && !changing) {
+            const Target target=read_target(signal);
             // The target lane gone while the request made a gap: say so.
             const auto lane_wait=[&](const std::string& problem) {wait(made_gap_?problem+"; no gap came in time":problem);};
-            const bool crossed=own_signal && target.policy==Policy::Entered && std::abs(target.offset)<target.width/2;
+            const bool crossed=own_signal && target.exists && target.policy==Policy::Entered && std::abs(target.offset)<target.width/2;
+            if(next && !crossed) return e;
+            request=signal;
             if(!target.exists) lane_wait("no lane on that side");
             else if(!crossed && !(target.offset*request>lane_change_band_near*target.width && target.offset*request<lane_change_band_far*target.width)) lane_wait("that lane is not beside the truck");
             else if(std::abs(target.heading_error)>target.max_heading) lane_wait("that lane points away from the truck's way");
