@@ -381,7 +381,8 @@ static class StaticMesh
                         foreach (int to in k == 0 && side.Railings.DoubleSided ? new[] {sign, -sign} : [sign])
                         {
                             if (load(def("railing." + rail.Model, "model_desc")) is not {} model) {Count("railing_unreadable");continue;}
-                            var sections = Sections(model, r.Length);
+                            bool Joined(IMapObject next) => next is Road q && q != r && (sign < 0 ? q.Left : q.Right).Railings.Models.Any(x => x.Model.ToString() == rail.Model.ToString());
+                            var sections = Sections(model, r.Length).Where((_, at) => !(at == 0 && Joined(r.Node.BackwardItem) || at == 2 && Joined(r.ForwardNode.ForwardItem))).ToArray();
                             if (k == 1 && side.Railings.CenterPartOnly) sections = [.. sections.Where(q => q.Item3)];
                             Item("railing", r.Uid, rail.Model.ToString(), r.Collision && Proxies(model, sections), false, true,
                                 layer => Along(layer, model, "", sections, t => Frame(r, t), r.Length, _ => new(to * (offset + rail.Offset), 0), 1, 0, 1, to > 0 != (k == 0 && side.Railings.InvertRailing)));
