@@ -32,7 +32,7 @@ std::pair<std::unique_ptr<LanePath>,int> DriveMap::find(double x,double y,double
 struct DriveEpoch {
     SpeedPid speed_pid;
     VirtualEps eps;
-    LeadTracker leads;
+    LeadTracker vehicle_tracker;
     AccMpc acc_mpc;
     LccMpc lcc_mpc;
     RoadGrade grade;
@@ -842,7 +842,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     }
     // The lead from the traffic (lead_selection.hpp): along the lane when on it, else along
     // the heading; the PID's target lowered per vehicle ahead.
-    if(ground_truth && acc) {
+    LeadTracker::Lead vehicle;
+    if(!ground_truth || !acc) vehicle_tracker.reset();
+    else {
         const LeadFollowing follow{mpc,front_offset,frame.speed,frame.axles.front_x,settings->standstill_gap_m,settings->following_time_s,settings->following_gain};
         // From an infinite target, then the lower of it and the target so far (the same as from the
         // target so far): the PID's lead cap on its own for the record. The nearest vehicle alone;
@@ -854,18 +856,19 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         speed_target=std::min(speed_target,found.speed_target);
         dbg.vehicle_id=found.vehicle_id;dbg.vehicle_gap=found.vehicle_gap;dbg.vehicle_speed=found.vehicle_speed;
         const bool followed=found.id && last_lead.valid && last_lead.id==*found.id;
+        // The nearest vehicle's acceleration also while a stop line is the lead: one braking to a stop counts where it stops.
+        vehicle=vehicle_tracker.update(found.id,found.gap,found.speed,session_t,{},found.combination);
         if(mpc && found.id && !acc_leads::lead_given(found.gap,found.speed,frame.speed,acc_mode_last,settings->following_time_s,followed)) {
             dbg.vehicle_withheld=true;found.id.reset();found.gap=found.ahead=std::numeric_limits<double>::infinity();found.combination=0;
         }
         // The vehicle or the virtual car, whichever asks for the lower speed on the MPC's own
         // approach profile (a moving vehicle can hide a stop line it drives past); the PID has
         // no virtual car.
-        const double vehicle_accel=found.id && last_lead.valid && last_lead.id==*found.id?last_lead.accel_mps2:0;
-        if(mpc && lead_choice.update(found.id?found.gap:std::numeric_limits<double>::infinity(),found.speed,vehicle_accel,
+        if(mpc && lead_choice.update(found.id?found.gap:std::numeric_limits<double>::infinity(),found.speed,vehicle.accel_mps2,
                                      lead_id?lead_gap:std::numeric_limits<double>::infinity(),settings->following_time_s)) lead_combination=0;
         else {lead_id=found.id;lead_gap=found.gap;lead_ahead=found.ahead;lead_speed=found.speed;lead_combination=found.combination;}
         if(mpc && clead_active) {
-            const double cur_accel=(lead_id && found.id && *lead_id==*found.id)?vehicle_accel:0.0;
+            const double cur_accel=(lead_id && found.id && *lead_id==*found.id)?vehicle.accel_mps2:0.0;
             if(!lead_id || clead.aim<acc_leads::profile_speed(lead_gap,lead_speed,cur_accel,settings->following_time_s)) {
                 lead_id=curve_lead_id;lead_gap=clead.gap;lead_speed=clead.speed;lead_ahead=clead.distance;lead_combination=0;
             }
@@ -881,7 +884,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         const double end_short=lane_end_is_entry(lane->end_reason)?front_offset+settings->stop_margin_m:0;
         if(steering && !pilot_arrival && (lane_end_hold || (remaining-end_short<=1 && (!acc || (!mpc && std::abs(frame.speed)<0.1))))) {log<<"Lane reference ended; releasing control"<<'\n';return ending("lane_end",lane_end_hold?"stopped at the lane end":"lane end");}
     }
-    const auto lead=leads.update(lead_id,lead_gap,lead_speed,session_t,{},lead_combination);
+    LeadTracker::Lead lead;
+    if(lead_id && std::isfinite(lead_gap) && std::isfinite(lead_speed))
+        lead={true,*lead_id,lead_combination,lead_gap,lead_speed,vehicle.valid && vehicle.id==*lead_id?vehicle.accel_mps2:0};
     last_lead=lead;
     const bool at_destination_stop=!zone_override && lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==stop_reason::destination;
     const bool at_lane_end=lead_id==lane_end_id && lane;
@@ -939,7 +944,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         AccMpc::Input in;
         in.enable=acc_run;in.set_speed_mps=cruise_target;in.time_gap_s=settings->following_time_s;
         in.ego_speed_mps=frame.speed;in.ego_accel_mps2=frame.acceleration;
-        in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.id==curve_lead_id?0.0:lead.accel_mps2;
+        in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.accel_mps2;
         // Resume from HOLD: the driver taps the accelerator.
         // Or a stop point that held the truck was cancelled (stop_point.hpp: the ACC leaves
         // HOLD by itself only for a real lead pulling away within 3 s), or what the truck stopped
