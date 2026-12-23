@@ -192,7 +192,7 @@ struct ManeuverReport {
     bool parked=false;                       // the parking brake came on at the end
     bool uncoupled=false;                    // uncouple(): the trailer came off
     std::string phase;                       // the follower's phase
-    std::size_t segment=0,segments=0;int cusps=0;
+    std::size_t segment=0,segments=0,point=0;int cusps=0;
     double lateral_m=0,yaw_error_rad=0,hitch_error_rad=0,remaining_m=0;
     double end_long_m=std::numeric_limits<double>::quiet_NaN(),end_lat_m=std::numeric_limits<double>::quiet_NaN(),end_yaw_rad=std::numeric_limits<double>::quiet_NaN();
     double attach_ahead_m=std::numeric_limits<double>::quiet_NaN(),attach_lateral_m=std::numeric_limits<double>::quiet_NaN(),attach_yaw_rad=std::numeric_limits<double>::quiet_NaN();
@@ -219,6 +219,10 @@ public:
 
     // The header's rule. Returns validate()'s text when the trajectory is refused ("" when taken).
     std::string set(const Trajectory& t);
+    // A trajectory joined to the one being driven (control::join): driven on without a stop; otherwise as set().
+    std::string take_over(const Trajectory& t);
+    // Stand at a point of plan plan_id; none lifts it.
+    void stop_at(std::uint64_t plan_id,std::optional<std::size_t> point) {if(plan_id==t_.plan_id) stop_point_=point;}
     // Stop, set the parking brake, end Cancelled (an empty trajectory does the same).
     void cancel(const std::string& why) {if(controlling()) end_with(ManeuverState::Cancelled,why);}
     // After Done: drop the trailer (the header's Uncouple). False (nothing done) in any other state.
@@ -303,7 +307,7 @@ private:
     struct Prep {bool engine_done=false;int engine_tries=0,brake_tries=0;double at=0;};
 
     RigModel base_,m_;ManeuverSettings s_;YardFollower follower_;CrawlSpeed crawl_;
-    Trajectory t_;bool kingpin_=false;
+    Trajectory t_;bool kingpin_=false;std::optional<std::size_t> stop_point_;
     ManeuverState state_=ManeuverState::Idle,end_=ManeuverState::Idle;std::string reason_;
     double since_=-1,unknown_since_=-1,last_creep_t_=-1,still_since_=-1,disabled_since_=-1;int creeps_=0;bool uncoupled_=false,started_=false;
     Shift shift_;Prep prep_;CoupleGeometry geo_;

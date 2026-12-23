@@ -65,7 +65,7 @@ set_property(TEST yard_parking APPEND PROPERTY LABELS "합성 주차장에서 �
 add_executable(yard_session_test yard_session_test.cpp)
 target_link_libraries(yard_session_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_session COMMAND yard_session_test --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" --work "${CMAKE_CURRENT_BINARY_DIR}")
-set_property(TEST yard_session APPEND PROPERTY LABELS "주차면 탐색과 주차 및 체결 동작" "통합 시험" REQ-ETS-BAY REQ-ETS-DIRECTION REQ-ETS-ATTACH)
+set_property(TEST yard_session APPEND PROPERTY LABELS "주차면 탐색과 주차 및 체결 동작" "통합 시험" REQ-ETS-BAY REQ-ETS-DIRECTION REQ-ETS-ATTACH REQ-ETS-YARD-SEEN REQ-ETS-YARD-AROUND)
 # The rig model chosen from the tag axle against two recorded parks (fixtures/yard_tag_lowered.json).
 add_executable(yard_rig_lift_test yard_rig_lift_test.cpp)
 target_link_libraries(yard_rig_lift_test PRIVATE portable_autonomy_core)

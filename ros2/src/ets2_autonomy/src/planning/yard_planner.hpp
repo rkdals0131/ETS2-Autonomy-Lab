@@ -92,6 +92,7 @@ struct YardGoal {
 struct YardStart {
     double x_m=0,y_m=0,yaw_rad=0,hitch_rad=0,front_rad=0;
     control::FollowingHitches following_hitches{};
+    int direction=0;                  // driving on this way (+1, -1); 0 standing
 };
 
 // The rig straight along the entrance's inward direction, the front bumper front_inside_m inside the

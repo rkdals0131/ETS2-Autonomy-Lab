@@ -89,9 +89,28 @@ YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s) {
     return g;
 }
 
+namespace {
+YardBox cleared_box(const YardSpot& target,const YardWorldSettings& s) {
+    return {target.x,target.y,target.yaw,s.trailer_length_m+s.clear_beyond_m,s.clear_behind_m,s.trailer_half_width_m+s.clear_wider_m};
+}
+}  // namespace
+
+std::vector<YardXy> blocking_cells(const YardSpot& target,bool couple,const YardWorldSettings& s,const YardWorldExtras& extras) {
+    const auto cleared=cleared_box(target,s);
+    const YardBox floor{target.x,target.y,target.yaw,s.trailer_length_m,-s.rim_rear_m,s.trailer_half_width_m-s.rim_side_m};
+    std::vector<YardXy> out,on_floor;
+    for(const auto& c:extras.cells) {
+        if(std::any_of(extras.keep_free.begin(),extras.keep_free.end(),[&](const YardBox& k) {return yard_detail::inside_box(k,c[0],c[1]);})) continue;
+        if(!s.clear_target || !yard_detail::inside_box(cleared,c[0],c[1])) out.push_back(c);
+        else if(!couple && yard_detail::inside_box(floor,c[0],c[1])) on_floor.push_back(c);
+    }
+    if(on_floor.size()>1) out.insert(out.end(),on_floor.begin(),on_floor.end());
+    return out;
+}
+
 YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpot& target,bool couple,double couple_kingpin_ahead_m,const YardWorldSettings& s,const YardWorldExtras& extras) {
     YardWorld w;w.grid=base;
-    const YardBox cleared{target.x,target.y,target.yaw,s.trailer_length_m+s.clear_beyond_m,s.clear_behind_m,s.trailer_half_width_m+s.clear_wider_m};
+    const auto cleared=cleared_box(target,s);
     if(s.clear_target) w.grid.fill(yard_box_polygon(cleared),0);
     if(s.job_trailers_on_load_spots) {
         for(const auto& o:map.spots) {
@@ -107,11 +126,8 @@ YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpo
         w.grid.fill(yard_box_polygon(b),1);
     }
     const double half=extras.cell_m/2;
-    for(const auto& c:extras.cells) {
-        if(s.clear_target && yard_detail::inside_box(cleared,c[0],c[1])) continue;
-        if(std::any_of(extras.keep_free.begin(),extras.keep_free.end(),[&](const YardBox& k) {return yard_detail::inside_box(k,c[0],c[1]);})) continue;
+    for(const auto& c:blocking_cells(target,couple,s,extras))
         w.grid.fill({{c[0]-half,c[1]-half},{c[0]+half,c[1]-half},{c[0]+half,c[1]+half},{c[0]-half,c[1]+half}},1);
-    }
     if(couple) {
         w.low=YardBox{target.x,target.y,target.yaw,couple_kingpin_ahead_m-s.landing_gear_behind_kingpin_m,0,s.trailer_half_width_m};
         w.nose=YardBox{target.x,target.y,target.yaw,s.trailer_length_m,0,s.trailer_half_width_m};

@@ -132,6 +132,7 @@ struct YardFollowInput {
     int gear=0;                             // shown gear's sign: +1 forward, -1 reverse, 0 neutral or unknown
     FollowingHitches following_hitches{};
     std::optional<RigPose> park_point;
+    std::optional<std::size_t> stop_point;  // stand at this trajectory point until it is lifted
 };
 
 struct YardFollowOutput {
@@ -156,6 +157,9 @@ public:
     // Takes a trajectory (a new plan, also after Replan) and starts at its first segment. An invalid one
     // (validate() not empty) is refused and the follower goes idle; the text is returned. Empty: clears.
     std::string set(const Trajectory& t);
+    // A trajectory that begins on the segment being driven: the speed control, gear and segment count go on.
+    // False (nothing changed) when it cannot be driven on from here.
+    bool take_over(const Trajectory& t);
     void clear() {t_=Trajectory{};segs_.clear();mode_=Mode::Idle;replan_=YardReplanReason::None;cusps_=0;last_dir_=0;align_since_=-1;last_t_=-1;crawl_.reset();}
     bool active() const {return mode_!=Mode::Idle;}
     const Trajectory& trajectory() const {return t_;}

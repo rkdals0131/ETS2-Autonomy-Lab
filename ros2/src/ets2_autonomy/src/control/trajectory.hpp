@@ -53,6 +53,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace control {
@@ -162,6 +163,21 @@ inline std::string validate(const Trajectory& trajectory) {
     for(std::size_t i=0;i<shown;++i) {if(i) out+="; ";out+=problems[i];}
     if(problems.size()>shown) out+="; and "+std::to_string(problems.size()-shown)+" more";
     return out;
+}
+
+// The part of `driven` from point `from` to point `at` (one segment), then `next`, planned from point `at`.
+inline Trajectory join(const Trajectory& driven,std::size_t from,std::size_t at,Trajectory next) {
+    if(next.points.empty() || at>=driven.points.size() || from>=at) return next;
+    std::vector<TrajectoryPoint> points(driven.points.begin()+std::ptrdiff_t(from),driven.points.begin()+std::ptrdiff_t(at)+1);
+    const double start=points.front().s_m;
+    for(auto& p:points) p.s_m-=start;
+    const double length=points.back().s_m;
+    const bool goes_on=next.points.front().direction==points.back().direction;
+    if(goes_on) points.pop_back();
+    else for(auto& p:points) p.v_mps=std::min(p.v_mps,std::sqrt(2*.4*(length-p.s_m)));
+    for(auto& p:next.points) {p.s_m+=length;points.push_back(p);}
+    next.points=std::move(points);
+    return next;
 }
 
 struct TrajectoryProjection {

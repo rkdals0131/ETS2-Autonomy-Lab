@@ -5,7 +5,7 @@ namespace control {
 nlohmann::json to_json(const ManeuverReport& r) {
     const auto num=[](double v) {return std::isfinite(v)?nlohmann::json(v):nlohmann::json(nullptr);};
     return {{"plan_id",r.plan_id},{"source",r.source},{"state",to_string(r.state)},{"reason",r.reason},{"replan",r.replan},{"replans",r.replans},
-            {"attach_tries",r.attach_tries},{"parked",r.parked},{"uncoupled",r.uncoupled},{"phase",r.phase},{"segment",r.segment},{"segments",r.segments},{"cusps",r.cusps},
+            {"attach_tries",r.attach_tries},{"parked",r.parked},{"uncoupled",r.uncoupled},{"phase",r.phase},{"segment",r.segment},{"segments",r.segments},{"point",r.point},{"cusps",r.cusps},
             {"lateral_m",num(r.lateral_m)},{"yaw_error_rad",num(r.yaw_error_rad)},{"hitch_error_rad",num(r.hitch_error_rad)},{"remaining_m",num(r.remaining_m)},
             {"end_long_m",num(r.end_long_m)},{"end_lat_m",num(r.end_lat_m)},{"end_yaw_rad",num(r.end_yaw_rad)},
             {"attach_ahead_m",num(r.attach_ahead_m)},{"attach_lateral_m",num(r.attach_lateral_m)},{"attach_yaw_rad",num(r.attach_yaw_rad)},
@@ -18,7 +18,7 @@ ManeuverReport maneuver_report_from_json(const nlohmann::json& j) {
     const auto num=[&](const char* k) {const auto it=j.find(k);return it!=j.end() && it->is_number()?it->get<double>():std::numeric_limits<double>::quiet_NaN();};
     r.plan_id=j.value("plan_id",std::uint64_t{0});r.source=j.value("source",0);r.state=maneuver_state_from(j.value("state",""));
     r.reason=j.value("reason","");r.replan=j.value("replan",false);r.replans=j.value("replans",0);r.attach_tries=j.value("attach_tries",0);
-    r.parked=j.value("parked",false);r.uncoupled=j.value("uncoupled",false);r.phase=j.value("phase","");r.segment=j.value("segment",std::size_t{0});r.segments=j.value("segments",std::size_t{0});
+    r.parked=j.value("parked",false);r.uncoupled=j.value("uncoupled",false);r.phase=j.value("phase","");r.segment=j.value("segment",std::size_t{0});r.segments=j.value("segments",std::size_t{0});r.point=j.value("point",std::size_t{0});
     r.cusps=j.value("cusps",0);
     r.lateral_m=num("lateral_m");r.yaw_error_rad=num("yaw_error_rad");r.hitch_error_rad=num("hitch_error_rad");r.remaining_m=num("remaining_m");
     r.end_long_m=num("end_long_m");r.end_lat_m=num("end_lat_m");r.end_yaw_rad=num("end_yaw_rad");
@@ -45,12 +45,20 @@ std::string Maneuver::set(const Trajectory& t) {
     m_=t.model.value_or(base_);
     follower_=YardFollower(m_,fs);
     follower_.set(t);
-    t_=t;
+    t_=t;stop_point_.reset();
     reason_.clear();end_=ManeuverState::Idle;shift_={};unknown_since_=-1;prep_={};last_={};geo_={};last_creep_t_=-1;
     still_since_=-1;creeps_=0;uncoupled_=false;disabled_since_=-1;started_=false;
     state_=ManeuverState::Prepare;since_=-1;
     log_.push_back(std::string("Maneuver: plan ")+std::to_string(t.plan_id)+(replan?" (replan "+std::to_string(replans_)+")":"")+", "+
                    std::to_string(follower_.segment_count())+" segment(s)");
+    return {};
+}
+
+std::string Maneuver::take_over(const Trajectory& t) {
+    const bool driving=end_==ManeuverState::Idle && (state_==ManeuverState::Prepare || state_==ManeuverState::Follow || state_==ManeuverState::Shift);
+    if(t.points.empty() || t.source!=t_.source || !driving || !follower_.take_over(t)) return set(t);
+    t_=t;stop_point_.reset();last_.segment=0;last_.point=0;
+    log_.push_back("Maneuver: plan "+std::to_string(t.plan_id)+" goes on from the one driven, "+std::to_string(follower_.segment_count())+" segment(s)");
     return {};
 }
 
@@ -132,7 +140,7 @@ ManeuverReport Maneuver::report() const {
     r.plan_id=t_.plan_id;r.source=int(t_.source);r.state=state_;r.reason=reason_;
     r.replan=state_==ManeuverState::ReplanWait && std::abs(last_in_.speed_mps)<s_.standing_mps;
     r.replans=replans_;r.attach_tries=attach_tries_;r.parked=parked_;r.uncoupled=uncoupled_;
-    r.phase=to_string(last_.phase);r.segment=last_.segment;r.segments=follower_.segment_count();r.cusps=last_.cusps;
+    r.phase=to_string(last_.phase);r.segment=last_.segment;r.segments=follower_.segment_count();r.point=last_.point;r.cusps=last_.cusps;
     r.lateral_m=last_.lateral_m;r.yaw_error_rad=last_.yaw_error_rad;r.hitch_error_rad=last_.hitch_error_rad;r.remaining_m=last_.remaining_m;
     r.end_long_m=last_.end_long_m;r.end_lat_m=last_.end_lat_m;r.end_yaw_rad=last_.end_yaw_rad;
     r.attach_ahead_m=geo_.ahead;r.attach_lateral_m=geo_.lateral;r.attach_yaw_rad=geo_.yaw;
@@ -216,7 +224,7 @@ void Maneuver::prepare(const ManeuverInput& in,bool standing) {
 void Maneuver::follow(const ManeuverInput& in,bool standing,ManeuverOutput& o) {
     YardFollowInput fi;
     fi.t_s=in.t_s;fi.x_m=in.x_m;fi.y_m=in.y_m;fi.yaw_rad=in.yaw_rad;fi.hitch_rad=in.hitch_rad;fi.speed_mps=in.speed_mps;fi.steer_applied=in.steer_applied;
-    fi.following_hitches=in.following_hitches;fi.park_point=in.park_point;
+    fi.following_hitches=in.following_hitches;fi.park_point=in.park_point;fi.stop_point=stop_point_;
     fi.gear=in.gear_known?(in.gear_displayed>0?1:in.gear_displayed<0?-1:0):0;
     const auto f=follower_.update(fi);
     o.follow=f;o.front_rad=f.front_rad;o.throttle=f.throttle;o.brake=f.brake;

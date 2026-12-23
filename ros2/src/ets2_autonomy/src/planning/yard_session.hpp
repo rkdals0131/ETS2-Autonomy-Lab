@@ -89,8 +89,11 @@
 //           trajectory without a goal check (the session checks it). After the maneuver: the
 //           check point (or the rear end) within park_accept_m and park_accept_rad: done; else again
 //           (park_retries), then failed. The trailer stays coupled.
-// LiDAR cells (input lidar_cells, the node's obstacle map of the near grid while it is fresh): blocked in
-// every plan's world (YardWorldExtras::cells) and counted for the free spots. On the frame the trailer
+// LiDAR cells (input lidar_cells, the node's obstacle map of the near grid): blocked in every plan's world
+// (blocking_cells) and counted for the free spots. What no scan has shown is taken as free, so the way still
+// to drive is checked against the cells and the traffic at every update while a plan is driven
+// (watch_path): a new plan is made from a point ahead on the driven one and joined to it, the truck
+// standing there until it comes; too near for that, from where it stands. On the frame the trailer
 // becomes coupled the cells inside couple_box are left out and output as forget_cells for the memory to drop.
 // States (status "state"): idle, ready (waiting for the start request), wait_choice, skip_check,
 // planning, executing, replanning, uncoupling, wait_delivery, wait_lane, done, failed, aborted, cancelled,
@@ -111,6 +114,7 @@
 #include "control/maneuver.hpp"
 #include "control/rig_model.hpp"
 #include "control/trajectory.hpp"
+#include "planning/yard_guard.hpp"
 #include "planning/yard_library.hpp"
 #include "planning/yard_map.hpp"
 #include "planning/yard_planner.hpp"
@@ -233,7 +237,7 @@ struct YardSessionInput {
     std::string cancel_why;                     // the cancel's reason for the status ("" : cancelled by request)
     YardRoute route;
     std::vector<YardTrafficBox> traffic;
-    std::vector<YardXy> lidar_cells;            // LiDAR obstacle cell centres (empty: no fresh grid)
+    std::vector<YardXy> lidar_cells;            // LiDAR obstacle cell centres
     double lidar_cell_m=.25;
     control::ManeuverReport maneuver;           // the maneuver's last report
     control::FollowingHitches following_hitches{};
@@ -271,6 +275,10 @@ struct YardSessionSettings {
     double preplan_reuse_m=.3,preplan_reuse_rad=3*std::numbers::pi/180,preplan_reuse_hitch_rad=4*std::numbers::pi/180,preplan_guides_m=3;
     // The free park (the header).
     bool free_park=true;double free_park_difficulty_m=25;int free_park_candidates=3,free_park_min_cells=2;
+    // The way still to drive (watch_path): stand stop_gap_m before a contact; the next plan starts as far
+    // ahead as the truck gets in plan_ahead_s; stuck without a plan for blocked_wait_s: the driver's.
+    double stop_gap_m=1.0,plan_ahead_s=3,replan_every_s=2,blocked_wait_s=30;
+    double crossing_s=3;                        // moving traffic crossing the way within this
     YardGridSettings grid;YardWorldSettings world;YardPlannerSettings planner;
 };
 
@@ -371,6 +379,8 @@ struct YardSessionOutput {
     std::optional<YardPlanRequest> plan;        // run run_yard_plan(), then on_plan()
     std::optional<YardPlanRequest> preplan;     // a pre-plan: run_yard_plan() on a thread too, then on_plan()
     std::optional<control::Trajectory> trajectory;   // for the maneuver (C5): a plan to drive, or empty points = cancel
+    bool take_over=false;                       // the trajectory begins on the driven one: Maneuver::take_over()
+    std::uint64_t driven_plan=0;std::optional<std::size_t> stop_point;   // Maneuver::stop_at() every frame
     bool autopilot_ready=false;                 // exit done on a lane: the autopilot may start
     bool in_spot=false;                         // park: the game's check holds (in_spot_m, in_spot_rad)
     bool uncouple=false;                        // drop the trailer: call Maneuver::uncouple() this frame
@@ -470,7 +480,15 @@ private:
     // The couple box on the frame the trailer becomes coupled, else none.
     std::optional<YardBox> just_coupled(const YardSessionInput& in);
     std::optional<YardBox> traffic_box(const YardSessionInput& in,const YardTrafficBox& b) const;   // the header's rule; none: not an obstacle
-    void traffic_boxes(const YardSessionInput& in,YardWorldExtras& x) const;
+    void obstacles(const YardSessionInput& in,bool trailer,YardWorldExtras& x) const;   // the rig's own place, traffic, LiDAR cells
+    bool with_trailer(const YardSessionInput& in,YardPlanKind kind) const {return kind==YardPlanKind::FreePark?coupled(in):kind!=YardPlanKind::Couple;}
+
+    // Executing: what stands on the way still to drive; the truck stops before it and a new plan is made
+    // from a point ahead on the driven one (from where it stands when that is too near).
+    void drive(control::Trajectory t,double cell_m);
+    void watch_path(const YardSessionInput& in,YardSessionOutput& out);
+    void plan_around(const YardSessionInput& in,YardSessionOutput& out,std::optional<std::size_t> at);
+    void take_detour(const YardPlanResult& r,const YardSessionInput& in,YardSessionOutput& out);
 
     void request(const YardSessionInput& in,YardSessionOutput& out,YardPlanKind kind,bool replan);
 
@@ -497,6 +515,7 @@ private:
     std::string marker_candidates(const YardSessionInput& in,YardPlanRequest& r);
 
     void take_result(const YardPlanResult& r,const YardSessionInput& in,YardSessionOutput& out);
+    void take_free_spot(const YardPlanResult& r);   // free park: the spot of the chosen candidate
 
     void track_maneuver(const YardSessionInput& in,YardSessionOutput& out);
 
@@ -525,6 +544,10 @@ private:
     std::uint64_t plan_id_=0,pending_id_=0,active_plan_id_=0;YardPlanKind plan_kind_=YardPlanKind::Park;double plan_t_=-1e18;
     std::optional<YardPlanResult> result_;YardPlanRequest last_request_;int last_chosen_=-1;
     // The marker, the pre-plans, the delivery.
+    struct Detour {std::uint64_t plan_id=0;std::optional<std::size_t> at;std::size_t hold=0;};
+    control::Trajectory driven_;std::optional<YardSweep> sweep_;YardPlanCandidate driven_goal_;
+    std::optional<Detour> detour_;double detour_t_=-1e18,stuck_since_=-1;bool path_blocked_=false;std::string detour_why_;
+    nlohmann::json path_info_;
     int marker_tries_=0;bool pressed_enter_=false;
     std::array<PrePlan,4> preplans_{};std::uint64_t preplan_id_=0;std::uint32_t preplan_sel_=kYardSelectedNone;std::vector<std::uint32_t> preplan_queue_;
     std::optional<YardStart> preplan_start_;YardPlanRequest preplan_req_;

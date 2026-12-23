@@ -63,6 +63,8 @@ std::array<double,3> up_of(const geometry_msgs::msg::Quaternion& q) {
     return {2*(q.x*q.z+q.w*q.y),2*(q.y*q.z-q.w*q.x),1-2*(q.x*q.x+q.y*q.y)};
 }
 double seconds(const builtin_interfaces::msg::Time& t) {return t.sec+t.nanosec*1e-9;}
+// What the mirrors' LiDARs see past the trailer's end, where it reverses to.
+constexpr double kSeenBehindTrailerM=20;
 // up: base_link's z axis in the world.
 struct Pose2 {double t,x,y,yaw,z;std::array<double,3> up;};
 // One subscription template instance per message type: without /bigobj an object file holds at most
@@ -192,7 +194,7 @@ int main(int argc,char** argv) {
             [&](ets2_msgs::msg::TrailerState::SharedPtr m){trailers=std::move(m);trailers_time=Clock::now();});
         ets2_msgs::msg::TrafficState::SharedPtr traffic;
         double truck_front=control::RigModel{}.front_m;
-        perception::NearVisibility near_visibility;
+        perception::NearVisibility near_visibility{[] {perception::LocalMapSettings s;s.decay_s=perception::kYardDecayS;return s;}()};
         std::deque<Pose2> ego_history; // the last 2 s of ego poses, by stamp
         auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),PoseCallback([&](geometry_msgs::msg::PoseStamped::SharedPtr m){
             const double t=seconds(m->header.stamp);
@@ -321,10 +323,9 @@ int main(int argc,char** argv) {
             } else for(double s=0;s<=120;s+=1) path.push_back({p.x+s*std::cos(yaw),p.y+s*std::sin(yaw)});
             const auto body=perception::sweep(path,p.x,p.y,yaw,trailer_yaw,rig,{},second_hitch);
             perception::Params params;
-            if(two) {
-                const double rear=rig.trailer_rear_behind_base_m()+rig.following_trailers.back().half_width_m;
-                params.near_behind=rear;
-                params.behind=std::ceil(rear/params.tile)*params.tile;
+            if(std::isfinite(trailer_yaw)) {
+                params.near_behind=rig.trailer_rear_behind_base_m()+kSeenBehindTrailerM;
+                params.behind=std::ceil(params.near_behind/params.tile)*params.tile;
             }
             if(publish_near) params.near_cell=perception::LocalMapSettings{}.cell_m;
             std::optional<perception::RoadPlane> road;

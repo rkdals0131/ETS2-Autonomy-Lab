@@ -947,6 +947,10 @@ public:
     planning::YardRoute route;
     std::vector<planning::YardTrafficBox> traffic;
     std::vector<planning::YardGameEvent> events;
+    // A drum on the yard floor, in the LiDAR cells once a body came this near.
+    struct Drum {double x,y,radius,seen_from_m;bool seen=false;};
+    std::vector<Drum> drums;
+    int touched=0;                            // frames in which a body touched a drum or a vehicle
     std::function<void(Loop&,const planning::YardSessionOutput&)> hook;
     double t=0;
     const planning::YardMap* lanes=nullptr;   // on_lane: base_link on one of its entrance lanes
@@ -1016,6 +1020,7 @@ public:
                     if(cfg_.give_kingpin && !P.coupled && P.trailer_present) {in.kingpin_x_m=P.kx;in.kingpin_y_m=P.ky;}
                     in.on_lane=on_lane();in.arrived=arrived;in.start=start;in.cancel=cancel;start=false;cancel=false;
                     in.route=route;in.traffic=traffic;in.maneuver=man_.report();
+                    look(in.lidar_cells);
                     const auto o=ses_.update(in);
                     for(const auto& l:o.log) note(r,l);
                     if(o.plan) {
@@ -1033,9 +1038,10 @@ public:
                         pending.emplace_back(next_control+std::max(.1,res.ms/1000),res);
                     }
                     if(o.trajectory) {
-                        const auto why=man_.set(*o.trajectory);
+                        const auto why=o.take_over?man_.take_over(*o.trajectory):man_.set(*o.trajectory);
                         if(!why.empty()) note(r,"maneuver refused: "+why);
                     }
+                    man_.stop_at(o.driven_plan,o.stop_point);
                     if(o.uncouple && !man_.uncouple(o.reason)) note(r,"maneuver refused the drop");
                     r.last_status=o.status;r.state=o.state;r.task=o.task;r.reason=o.reason;r.autopilot_ready=r.autopilot_ready || o.autopilot_ready;
                     if(hook) hook(*this,o);
@@ -1044,6 +1050,7 @@ public:
             }
             if(stop_) break;
             P.step(game_dt,thr,brk);
+            touched+=touching();
         }
         r.t=t;r.coupled=P.coupled;
         for(const auto& l:P.log) note(r,l);
@@ -1066,6 +1073,31 @@ public:
     void teleport_trailer(double kx,double ky,double kyaw) {P.coupled=false;P.kx=kx;P.ky=ky;P.kyaw=kyaw;P.s.hitch=0;}
 
 private:
+    // The distance from a point to a body's rectangle, worked out here from the plant's own poses.
+    static double outside(const control::RigPose& p,double front,double rear,double half,double x,double y) {
+        const double c=std::cos(p.yaw),s=std::sin(p.yaw),a=(x-p.x)*c+(y-p.y)*s,b=std::abs(-(x-p.x)*s+(y-p.y)*c);
+        return std::hypot(std::max({0.0,a-front,-rear-a}),std::max(0.0,b-half));
+    }
+    double clearance(double x,double y) const {
+        const auto& m=P.rig;
+        double d=outside(P.base(),m.front_m,m.rear_m,m.half_width_m,x,y);
+        if(P.coupled) d=std::min(d,outside(P.kingpin(),m.trailer_front_m,m.trailer_rear_m,m.trailer_half_width_m,x,y));
+        return d;
+    }
+    bool touching() const {
+        for(const auto& q:drums) if(clearance(q.x,q.y)<q.radius) return true;
+        for(const auto& v:traffic) for(double a=-v.length_m/2;a<=v.length_m/2;a+=.25) for(double b=-v.width_m/2;b<=v.width_m/2;b+=.25)
+            if(clearance(v.x+a*std::cos(v.yaw)-b*std::sin(v.yaw),v.y+a*std::sin(v.yaw)+b*std::cos(v.yaw))<=0) return true;
+        return false;
+    }
+    void look(std::vector<planning::YardXy>& cells) {
+        for(auto& q:drums) {
+            q.seen=q.seen || clearance(q.x,q.y)<=q.seen_from_m;
+            if(!q.seen) continue;
+            for(double x=std::floor((q.x-q.radius)*4)/4+.125;x<q.x+q.radius+.125;x+=.25) for(double y=std::floor((q.y-q.radius)*4)/4+.125;y<q.y+q.radius+.125;y+=.25)
+                if(std::hypot(x-q.x,y-q.y)<=q.radius+.125) cells.push_back({x,y});
+        }
+    }
     void note(LoopResult& r,const std::string& l) {
         if(g_verbose) std::printf("      %7.2f %s\n",t,l.c_str());
         r.notes.push_back(l);
@@ -1292,7 +1324,11 @@ void free_park_tests(const fs::path& fixtures) {
         x.keep_free.push_back({-24330,-23785,0,2,2,2});
         check(!base.is_blocked(-24340,-23785) && !base.is_blocked(-24330,-23785),"lidar cells: the test points are free yard floor");
         const auto w=planning::build_yard_world(base,*d.map,sp,false,0,{},x);
-        check(!w.grid.is_blocked(-24378,-23755),"lidar cells: a cell in the target spot's box stays free");
+        check(!w.grid.is_blocked(-24378,-23755),"lidar cells: a single cell in the target spot's box stays free");
+        auto drum=x;drum.cells={{-24378,-23755},{-24378,-23755.25},{-24379.1,-23755}};   // two on the floor, one 0.17 m from its side
+        const auto w3=planning::build_yard_world(base,*d.map,sp,false,0,{},drum);
+        check(w3.grid.is_blocked(-24378,-23755) && w3.grid.is_blocked(-24378,-23755.25) && !w3.grid.is_blocked(-24379.1,-23755),
+              "lidar cells: an object on the spot's floor blocks, its rim stays free");
         check(w.grid.is_blocked(-24340,-23785) && w.grid.is_blocked(-24340+.05,-23785-.05) && !w.grid.is_blocked(-24340+.2,-23785),
               "lidar cells: a cell elsewhere blocks its 0.25 m square");
         check(!w.grid.is_blocked(-24330,-23785),"lidar cells: a cell in a keep-free box stays free");
@@ -1442,6 +1478,89 @@ void closed_loops(const fs::path& fixtures) {
         const bool ok=r.task==YardTask::FreePark && r.state==YardSessionState::Done && err<=1.2 && yaw<=10*deg && !L.P.coupled;
         ok_count+=ok;
         check(ok,name+": parked in spot 0 ("+r.reason+")");
+    }
+    // Parking in spot 0 with something on the way that only shows when it is near.
+    enum class Block {ForwardDrum,YardDrum,SpotDrum,SpotTaken,Crossing};
+    const std::pair<const char*,Block> block_cases[]={{"blocked: drum ahead",Block::ForwardDrum},{"blocked: drum behind in the yard",Block::YardDrum},{"blocked: drum behind by the spot",Block::SpotDrum},
+                                                      {"blocked: spot taken",Block::SpotTaken},{"blocked: crossing vehicle",Block::Crossing}};
+    for(const auto& [label,block]:block_cases) {
+        const std::string name=label;
+        if(!selected_test(name)) continue;
+        LoopConfig c;c.name=name;c.time_limit_s=600;
+        Loop L(d.lib,c);L.lanes=d.map.get();
+        L.P.place_base(-24296,-23778.25,pi,0);L.P.coupled=true;L.P.trailer_present=true;L.P.gear=1;L.P.parking_brake=true;
+        L.job.available=true;L.job.job=true;L.job.source_company_id="alpha";L.job.target_company_id="synthetic_depot";
+        L.job.spots[0]=job_spot(d.spot(0));L.job.trailer_present=true;L.job.selected=0;
+        L.arrived=true;
+        const auto& sp=d.spot(0);
+        if(block==Block::SpotTaken) L.drums.push_back({sp.x+6*std::cos(sp.yaw),sp.y+6*std::sin(sp.yaw),.4,14});
+        int joined=0,fresh=0;double crossing_t=-1,stood_planning=0;bool waited=false;
+        L.hook=[&](Loop& l,const planning::YardSessionOutput& o) {
+            if(o.trajectory && !o.trajectory->points.empty()) {
+                ++(o.take_over?joined:fresh);
+                const auto& p=o.trajectory->points;
+                if(joined+fresh==1) {
+                    if(block==Block::ForwardDrum) {   // 12 m on under the tractor
+                        const auto q=std::find_if(p.begin(),p.end(),[](const auto& v) {return v.s_m>=12;});
+                        l.drums.push_back({q->x_m+.4*std::sin(q->yaw_rad),q->y_m-.4*std::cos(q->yaw_rad),.3,5});
+                    } else if(block==Block::Crossing) {
+                        // A van at 2 m/s across the way, over it when the truck would be there.
+                        const auto q=std::find_if(p.begin(),p.end(),[](const auto& v) {return v.s_m>=14;});
+                        const double yaw=q->yaw_rad+pi/2;
+                        l.traffic={{7,q->x_m-24*std::cos(yaw),q->y_m-24*std::sin(yaw),yaw,5,2,2,"vehicle"}};
+                    }
+                }
+            }
+            // Beside the straight way into the spot, hidden until the trailer reverses to it.
+            if(l.drums.empty() && l.maneuver().report().segment>=1) {
+                if(block==Block::YardDrum) l.drums.push_back({-24384,-23772,.3,3});
+                if(block==Block::SpotDrum) l.drums.push_back({-24380,-23760,.3,3});
+            }
+            if(!l.traffic.empty() && crossing_t>=0) {
+                l.traffic[0].x+=2*(l.t-crossing_t)*std::cos(l.traffic[0].yaw);l.traffic[0].y+=2*(l.t-crossing_t)*std::sin(l.traffic[0].yaw);
+            }
+            if(!l.traffic.empty()) crossing_t=l.t;
+            if(const auto& path=o.status["path"];path.is_object()) {
+                waited=waited || !path["crossing"].is_null();
+                if(path["planning"].get<bool>() && std::abs(l.P.v)<.05) stood_planning+=.1;
+            }
+            if(maneuver_final_session(o.state)) l.finish();
+        };
+        const auto r=L.run();
+        print_loop(name,r);
+        ++runs;times.push_back(r.t);
+        std::printf("    %d plan(s) driven on into, %d from standing, stood %.1f s while planning, touching frames %d\n",joined,fresh,stood_planning,L.touched);
+        check(L.touched==0,name+": nothing touched");
+        const bool ok=block==Block::SpotTaken?r.state==YardSessionState::Failed && !r.delivered:r.state==YardSessionState::Done && r.delivered;
+        ok_count+=ok;
+        check(ok,name+": "+(block==Block::SpotTaken?"given back to the driver":"delivered")+" ("+r.reason+")");
+        if(block==Block::ForwardDrum || block==Block::YardDrum || block==Block::SpotDrum) check(joined+fresh>=2,name+": planned around the drum");
+        if(block==Block::Crossing) check(waited && fresh==1,name+": waited for the van on the same plan");
+    }
+    // The bare tractor again: the nearest easy spot turns out taken when it is near.
+    if(selected_test("blocked: free spot taken")) {
+        const std::string name="blocked: free spot taken";
+        LoopConfig c;c.name=name;c.time_limit_s=600;
+        Loop L(d.lib,c);L.lanes=d.map.get();
+        const auto st=planning::yard_start_at_entrance(entrance,model);
+        L.P.place_base(st.x_m,st.y_m,st.yaw_rad,0);L.P.coupled=false;L.P.trailer_present=false;L.P.gear=1;L.P.parking_brake=true;
+        L.job.available=true;L.job.job=false;L.job.trailer_present=false;
+        L.drums.push_back({d.spot(0).x+3*std::cos(d.spot(0).yaw),d.spot(0).y+3*std::sin(d.spot(0).yaw),.4,12});
+        bool started=false;
+        L.hook=[&](Loop& l,const planning::YardSessionOutput& o) {
+            if(!started && o.state==YardSessionState::Ready && o.task==YardTask::FreePark) {started=true;l.start=true;}
+            if(started && maneuver_final_session(o.state)) l.finish();
+        };
+        const auto r=L.run();
+        print_loop(name,r);
+        ++runs;times.push_back(r.t);
+        const auto b=L.P.base();
+        const double rx=b.x-model.rear_m*std::cos(b.yaw),ry=b.y-model.rear_m*std::sin(b.yaw);
+        int in_spot=-1;
+        for(const auto& sp:d.map->spots) if(std::hypot(rx-sp.x,ry-sp.y)<=1.2 && std::abs(control::wrap_angle(b.yaw-sp.yaw))<=10*deg) in_spot=sp.index;
+        const bool ok=r.state==YardSessionState::Done && in_spot>0 && L.touched==0;
+        ok_count+=ok;
+        check(ok,name+": parked in another spot ("+std::to_string(in_spot)+"), nothing touched ("+r.reason+")");
     }
     // Arrival -> choice -> park (easy, medium, hard).
     const std::pair<const char*,std::uint32_t> park_cases[]={{"park easy",0},{"park medium",1},{"park hard",2}};

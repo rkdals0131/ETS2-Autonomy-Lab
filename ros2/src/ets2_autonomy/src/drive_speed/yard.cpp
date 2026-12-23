@@ -261,7 +261,7 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
     y.steer_applied=in.drive && std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
     y.on_lane=yard_on_lane;y.arrived=yard_arrived;y.start=start;y.cancel=cancel;y.cancel_why=cancel_why;
     y.route=yard_route;y.traffic=yard_traffic;y.maneuver=maneuver.report();
-    if(yard_grid_time!=Clock::time_point{} && now-yard_grid_time<=1s) {
+    {
         for(const auto& c:yard_obstacles.obstacles(yard_grid_t(now),in.ego_x,in.ego_y,yard_settings.traffic_radius_m)) y.lidar_cells.push_back({c[0],c[1]});
         y.lidar_cell_m=yard_obstacles.settings().cell_m;
     }
@@ -287,9 +287,10 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
     }
     if(o.trajectory) {
         if(o.trajectory->points.empty()) std::cout<<"Yard: the plan is cancelled (stop, parking brake)"<<std::endl;
-        if(const auto problem=maneuver.set(*o.trajectory);!problem.empty()) std::cout<<"Yard: the maneuver refused plan "<<o.trajectory->plan_id<<": "<<problem<<std::endl;
+        if(const auto problem=o.take_over?maneuver.take_over(*o.trajectory):maneuver.set(*o.trajectory);!problem.empty()) std::cout<<"Yard: the maneuver refused plan "<<o.trajectory->plan_id<<": "<<problem<<std::endl;
         publish_yard_path(*o.trajectory);
     }
+    maneuver.stop_at(o.driven_plan,o.stop_point);
     if(o.uncouple && !maneuver.uncouple(o.reason)) std::cout<<"Yard: the maneuver could not drop the trailer (state "<<control::to_string(maneuver.state())<<")"<<std::endl;
     publish_yard_status(o.status);
     return o;

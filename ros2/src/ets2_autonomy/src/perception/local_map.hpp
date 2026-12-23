@@ -45,6 +45,9 @@ template<class OccupancyGrid> GridFrame grid_frame(const OccupancyGrid& m,double
     return f;
 }
 
+// Yard obstacles are fixed: remembered through a whole manoeuvre, until a later ray passes through them.
+inline constexpr double kYardDecayS=600;
+
 struct LocalMapSettings {
     double cell_m=.25;
     double hit=1.0,miss=.5,max_evidence=4,min_evidence=-2;
@@ -92,6 +95,13 @@ public:
             const auto [x,y]=centre(kv.first);
             return (x-f.ego_x)*(x-f.ego_x)+(y-f.ego_y)*(y-f.ego_y)>r2;
         });
+    }
+
+    // What is remembered so far keeps its present strength.
+    void decay(double t_s,double decay_s) {
+        if(decay_s==s_.decay_s) return;
+        for(auto& [k,cell]:cells_) {cell.e=float(decayed(cell,t_s));cell.t=t_s;}
+        s_.decay_s=decay_s;
     }
 
     double evidence(double x,double y,double t_s) const {

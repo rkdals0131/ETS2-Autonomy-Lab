@@ -66,10 +66,14 @@ struct YardMode : virtual DriveNode {
     // button (planning/yard_drive.hpp yard_handover); pending until it starts, is refused or waits over 5 s.
     bool yard_handover_on=true,yard_handover_pending=false;Clock::time_point yard_handover_since{};
     // The LiDAR near grid (/ets2/perception/occupancy_near) remembered for the yard plans' obstacle cells
-    // (perception/local_map.hpp), used while a grid came within 1 s.
+    // (perception/local_map.hpp): in a yard through the whole manoeuvre, on the road as the planner's.
     perception::LocalObstacleMap yard_obstacles;Clock::time_point yard_grid_time{};const Clock::time_point yard_grid_epoch=Clock::now();
     double yard_grid_t(Clock::time_point now) const {return std::chrono::duration<double>(now-yard_grid_epoch).count();}
-    void yard_grid(const perception::GridFrame& f,Clock::time_point now) {yard_obstacles.integrate(f,yard_grid_t(now));yard_grid_time=now;}
+    void yard_grid(const perception::GridFrame& f,Clock::time_point now) {
+        const bool here=yard_loaded && yard_library.find_by_position(f.ego_x,f.ego_y).found();
+        yard_obstacles.decay(yard_grid_t(now),here?perception::kYardDecayS:perception::LocalMapSettings{}.decay_s);
+        yard_obstacles.integrate(f,yard_grid_t(now));yard_grid_time=now;
+    }
     planning::YardRoute yard_route;Clock::time_point next_yard_route{};
     bool yard_running=false,yard_on_lane=false,yard_in_yard=false;
     nlohmann::json yard_last_status;

@@ -187,6 +187,7 @@ struct YardWorld {
 struct YardWorldSettings {
     double trailer_length_m=13.6,trailer_half_width_m=1.275;  // job trailers and the cleared target box
     double clear_behind_m=.3,clear_beyond_m=1.0,clear_wider_m=.3;
+    double rim_rear_m=.5,rim_side_m=.275;  // LiDAR cells this near the spot's rear end and sides are its dock and kerbs
     bool job_trailers_on_load_spots=true;  // A5
     double landing_gear_behind_kingpin_m=2.0;
     double same_spot_m=.05,same_spot_rad=.5*std::numbers::pi/180;  // docs/42 pairing of spots
@@ -197,7 +198,7 @@ struct YardWorldSettings {
 struct YardWorldExtras {
     std::vector<YardBox> blocked;          // filled as blocked cells (boxes already include any margin)
     std::vector<YardBox> keep_free;        // A5 job trailers and blocked boxes overlapping one of these are left out
-    std::vector<YardXy> cells;             // LiDAR obstacle cell centres (the header's rule)
+    std::vector<YardXy> cells;             // LiDAR obstacle cell centres (blocking_cells)
     double cell_m=.25;
 };
 
@@ -212,6 +213,10 @@ inline bool inside_box(const YardBox& b,double x,double y) {
     return a>=-b.behind && a<=b.ahead && std::abs(l)<=b.half;
 }
 } // namespace yard_detail
+
+// The LiDAR cells that stand in the way of a goal: not in a keep-free box, and at the target spot only two or
+// more on the trailer's own floor (coupling: none, the trailer stands there).
+std::vector<YardXy> blocking_cells(const YardSpot& target,bool couple,const YardWorldSettings& s,const YardWorldExtras& extras);
 
 // target: the spot (park: the Unload spot; couple: the Load spot under the target trailer, its rear end
 // on the spot point). couple_kingpin_ahead_m: the trailer's kingpin distance ahead of its rear end.

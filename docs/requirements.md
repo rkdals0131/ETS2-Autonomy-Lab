@@ -38,6 +38,14 @@
 
 출발 자세나 목표 자세에서 차량이 건물과 겹치면 계획을 중단한다. 충돌 위치가 출발점인지 목표점인지 구분해 반환한다.
 
+#### REQ-ETS-YARD-SEEN
+
+주차가 끝날 때까지 본 장애물 기억
+
+[점유 격자](../ros2/src/ets2_autonomy/src/occupancy_node.cpp) · [야드 기억](../ros2/src/ets2_autonomy/src/drive_speed/yard.cpp) · [장애물 칸](../ros2/src/ets2_autonomy/src/planning/yard_map.cpp)
+
+라이다로 본 장애물은 야드 안에서 10분 동안 기억하고, 라이다가 그 자리를 다시 비어 있다고 보면 지운다. 격자는 트레일러 뒤 20 m까지 만든다. 아직 보지 못한 곳은 비어 있다고 보고 계획하되 달리면서 계속 확인한다. 주차 자리 바닥에 놓인 물체도 장애물이다. 자리 뒤쪽 0.5 m와 옆 0.275 m는 하역장 벽과 연석으로 보고 뺀다.
+
 ### 전진과 후진 제어
 
 #### REQ-ETS-REPLAN
@@ -47,6 +55,16 @@
 [경로 추종](../ros2/src/ets2_autonomy/src/control/yard_follow.hpp)
 
 합성 주차장에서 추종 중 차량을 옆으로 1 m 이동시키면 새 경로를 한 번 이상 요청하고 주차를 마쳐야 한다.
+
+#### REQ-ETS-YARD-AROUND
+
+남은 주차 경로가 막히면 이어서 다시 계획
+
+[남은 경로 확인](../ros2/src/ets2_autonomy/src/planning/yard_guard.hpp) · [주차 진행](../ros2/src/ets2_autonomy/src/planning/yard_session.cpp) · [경로 이어 타기](../ros2/src/ets2_autonomy/src/control/maneuver.cpp)
+
+움직이는 동안 0.1초마다 남은 경로를 라이다 장애물, 서 있는 차, 지나가는 차와 비교한다. 막히면 앞쪽 한 지점에서 시작하는 새 경로를 계산해 이어 타고, 그때까지 접촉 1 m 앞을 넘지 않는다. 지나가는 차는 비킬 때까지 기다린다. 30초 동안 길이 없으면 이유를 알리고 운전자에게 넘긴다. 빈자리 주차에서 고른 자리가 차 있으면 다른 빈자리로 바꾼다.
+
+시험은 전진 경로의 드럼통, 후진 중에야 보이는 드럼통, 자리에 놓인 물체, 앞을 가로지르는 차를 놓는다. 차체와 장애물이 한 번도 닿지 않아야 한다.
 
 ### 트레일러 굴절각 제어
 

@@ -477,7 +477,9 @@ YardPlan YardPlanner::plan(const YardStart& start,bool replan,std::uint64_t plan
     const double far_m=guide2d_.at(lead0.x,lead0.y);
     const bool far_goal=p_.two_stage && !replan && p_.coarse && far_m>p_.two_stage_from_m && far_m<1e5;
     const auto limited=[](const yard_detail::StageResult& q) {return q.why=="time limit" || q.why=="expansion limit";};
-    auto r=search(s0,start.front_rad,0,p_.coarse?std::min(fine,total):total,p_.coarse?std::max(.5,total-fine):0,margin,out.stage);
+    yard_detail::StageResult r;
+    if(margin<p_.margin_m) r=search(s0,start.front_rad,start.direction,std::min(fine,total),0,p_.margin_m,out.stage);
+    if(!r.ok) r=search(s0,start.front_rad,start.direction,p_.coarse?std::min(fine,total):total,p_.coarse?std::max(.5,total-fine):0,margin,out.stage);
     if(!r.ok && far_goal && limited(r) && p_.two_stage_extra_s>1) {
         const double until=elapsed()+p_.two_stage_extra_s;
         double wx=0,wy=0,wth=0;

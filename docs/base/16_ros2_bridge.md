@@ -41,10 +41,11 @@ Windows 릴레이(`bridge/windows`)가 XCDRv1 메시지를 직접 발행한다. 
 | `/ets2/drive/junction_wait` | `drive_speed` | 회전 판단이 만든 대기선 `StopPoint`(대기가 없으면 `s`가 NaN). 계획기가 정책의 장면에 넣는다 |
 | `/ets2/drive/{lane,plan,mpc_plan}` | `drive_speed` | 추종 차로·계획 경로·MPC 예측 궤적 `Path` |
 | `/ets2/planning/yard_path` | `drive_speed` | 야드 모드의 연결·나가기·주차 궤적 `Trajectory`(C5, reliable + transient_local, [42](../learning/42_trajectory_yard_sample_contracts.md)). 나가기는 `SOURCE_YARD_EXIT` |
-| `/ets2/planning/yard_status` | `drive_speed` | 야드 상태·계획 결과·도착 JSON |
+| `/ets2/planning/yard_status` | `drive_speed` | 야드 상태·계획 결과·도착 JSON. `path`는 남은 경로를 막은 것, 기다리는 중인지, 새 경로를 계산 중인지, 멈출 곳까지의 거리다 |
 | `/ets2/hud/{road,markers}` | `hud` | 릴레이용 도로 데칼과 Foxglove 표시 |
 | `/ets2/overlay/{path,style}` | `hud` / 스택 | 게임 내 HUD 데칼용 `base_link` 궤적·스타일 |
 | `/ets2/perception/{occupancy,obstacles,blocked_m}` | `occupancy` | 라이다+GT 점유 격자·장애물·전방 차단 거리(라이다 켤 때) |
+| `/ets2/perception/occupancy_near` | `occupancy` | 차 주변의 촘촘한 점유 격자(구독자가 있을 때). 트레일러가 있으면 트레일러 뒤 20 m까지 포함한다 |
 
 서비스: `/ets2/drive/control`(`ets2_msgs/srv/DriveControl`, arm/disarm/axes), `/ets2/capture`(`std_srvs/srv/SetBool`).
 

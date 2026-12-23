@@ -71,6 +71,16 @@ std::string YardFollower::set(const Trajectory& t) {
     return {};
 }
 
+bool YardFollower::take_over(const Trajectory& t) {
+    if((mode_!=Mode::Align && mode_!=Mode::Drive && mode_!=Mode::Stop) || replan_!=YardReplanReason::None) return false;
+    YardFollower next=*this;
+    if(!next.set(t).empty() || !next.active() || !(next.model_==model_) || next.trailer_!=trailer_ || next.segs_.front().dir!=segs_[seg_].dir) return false;
+    next.cusps_=cusps_;next.last_dir_=last_dir_;next.last_t_=last_t_;next.align_since_=align_since_;
+    if(mode_!=Mode::Align) {next.mode_=Mode::Drive;next.crawl_=crawl_;}
+    *this=std::move(next);
+    return true;
+}
+
 YardFollowOutput YardFollower::update(const YardFollowInput& in) {
     YardFollowOutput o;
     const double dt=last_t_<0?0.02:std::clamp(in.t_s-last_t_,0.0,.1);
@@ -145,7 +155,14 @@ YardFollowOutput YardFollower::update(const YardFollowInput& in) {
         };
         zone(s_.approach_m,s_.approach_mps);
         if(seg_+1==segs_.size()) zone(s_.final_slow_m,s_.final_slow_mps);
-        const double target=std::max(std::min(cap,vs),o.remaining_m>s_.end_m?s_.creep_mps:0.0);
+        double target=std::max(std::min(cap,vs),o.remaining_m>s_.end_m?s_.creep_mps:0.0);
+        bool held=false;
+        if(in.stop_point && *in.stop_point<g.end) {
+            const double left=*in.stop_point<=g.begin?0.0:g.cum[*in.stop_point-g.begin]-s_now;
+            double limit=std::sqrt(2*s_.a_stop_mps2*std::max(0.0,left-s_.stop_lead_s*v));
+            if(limit<s_.creep_mps) limit=0;
+            if(limit<target) {target=limit;held=true;}
+        }
         o.speed_mps=g.dir*target;
         o.phase=YardPhase::Drive;
         if(std::abs(o.lateral_m)>s_.replan_lateral_m) replan_=YardReplanReason::Lateral;
@@ -153,7 +170,7 @@ YardFollowOutput YardFollower::update(const YardFollowInput& in) {
         else if(std::abs(o.hitch_error_rad)>s_.replan_hitch_rad) replan_=YardReplanReason::Hitch;
         if(replan_!=YardReplanReason::None) {o.phase=YardPhase::Replan;o.reason=replan_;return finish(o);}
         if(o.remaining_m<=s_.end_m || (idx_+2>=g.ref.size() && bt>=1)) {mode_=Mode::Stop;o.phase=YardPhase::SegmentStop;return finish(o);}
-        const auto pedals=crawl_.update(target,vs<cap || zone_braking?-s_.a_stop_mps2:0.0,g.dir*in.speed_mps,dt);
+        const auto pedals=crawl_.update(target,vs<cap || zone_braking || held?-s_.a_stop_mps2:0.0,g.dir*in.speed_mps,dt);
         o.throttle=pedals.throttle;o.brake=pedals.brake;
         return finish(o);
     }
