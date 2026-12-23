@@ -1,6 +1,6 @@
 # V3 학습과 추론
 
-[동결 계약](../../docs/learning/58_v3_unified_spec.md) · [주행 결과](../../docs/learning/README.md) · [게임 설정](../launcher/README.md)
+[동결 계약](../../docs/learning/58_v3_unified_spec.md) · [주행 결과](../../docs/learning/README.md) · [규칙을 학습으로 옮기는 설계](../../docs/learning/60_rules_to_network.md) · [게임 설정](../launcher/README.md)
 
 ## 환경
 
