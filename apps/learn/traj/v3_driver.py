@@ -596,6 +596,8 @@ class V3Driver:
         self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000, self.architecture)
         self.history.remember(scene, answer["traj"], answer["controls"]["accel"])
         self.last["inference_ms"] = (time.perf_counter()-start)*1000
+        if preview is not None and preview.due(scene):
+            preview.offer_scored(scene, self.result["paths"][0], self.result["scores"][0], torch.from_numpy(actions.traj[0]))
         if self.decoder:
             choice, traj, commands = int(actions.choice[0]), actions.traj[0], actions.commands[0]
             w = teacher.observe(self.decoder, scene)

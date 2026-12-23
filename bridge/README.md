@@ -29,3 +29,5 @@ Foxglove는 `ws://127.0.0.1:8765`에 연결한다. [주행](config/foxglove-assi
 경로 표시의 높이는 `/ets2/map/scene`의 지도 선분(점마다 z가 있음)에서 얻는다. 트럭에서 가까운 점부터 이웃 점의 높이를 기준으로 8 m 안, 높이 차 3 m 안의 가장 가까운 선분을 골라 보간하므로 고가와 그 아래 도로를 구분한다. 지도 밖에서는 트럭 자세의 기울기로 연장한다. HUD 표시는 [hud_scene.hpp](../ros2/src/ets2_autonomy/src/control/hud_scene.hpp)가, `MPPI final path`와 `MPPI optional sample paths`는 레이아웃의 User Script가 같은 방식으로 계산한다. bag을 재생할 때도 `/ets2/map/scene`과 `/ets2/ground_truth/ego/pose`가 있으면 적용된다.
 
 주행 레이아웃은 [속도계와 조향 패널](../apps/foxglove/behavior-board/README.md)을 쓰고 ACC 요구 가속도, 적용 스로틀, 적용 제동(리타더 별도), jerk를 각각 다른 그래프로 보여 준다. jerk는 최근 0.4초 가속도에 맞춘 직선의 기울기다.
+
+동적 궤적 레이아웃의 3D 창은 트럭 뒤쪽에서 본다. 하늘색 선이 선택된 궤적이고, 그 위의 막대 높이가 0.5초 간격의 예상 속도(1 m/s당 0.3 m)다. 회색 선은 후보, 빨간 선은 점수가 0이라 탈락한 후보, 주황색 선은 점수가 가장 낮은 후보다. 후보는 이 레이아웃이 구독하는 동안에만 최대 5 Hz로 나온다. 정책이 응답하지 않는 동안(일시정지 등)에는 갱신되지 않는다.

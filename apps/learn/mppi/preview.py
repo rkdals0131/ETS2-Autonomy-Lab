@@ -42,13 +42,22 @@ class Preview:
         if trailer:
             axle = (second_axle_pose if planner.m.second_wheelbase_m else trailer_axle_pose)(selected, planner.m)
             points = torch.cat((points, axle[:, :, :2]), 0)
-        n = len(paths)
-        data = torch.cat((total[::stride], hit[::stride].float(), points.flatten()))
+        proposals = next((p.modes for p in planner.providers if hasattr(p, "modes")), ())
+        self.send(scene, total[::stride], hit[::stride], points, trailer, proposals)
+
+    @torch.inference_mode()
+    def offer_scored(self, scene, paths, scores, chosen):
+        """The learned driver's candidates [K, T, 2+]; a zero score is a rejected one. chosen: [T, 2+], the driven path."""
+        points = torch.cat((paths[:, 1::2, :2], chosen[None, 1::2, :2].to(paths)), 0)
+        self.send(scene, -scores, scores == 0, points, False, ())
+
+    def send(self, scene, costs, hits, points, trailer, proposals):
+        n = len(costs)
+        data = torch.cat((costs.float(), hits.float(), points.float().flatten()))
         if self.host is None or self.host.shape != data.shape:
             self.host = torch.empty_like(data, device="cpu", pin_memory=data.is_cuda)
         self.host.copy_(data, non_blocking=True)
         ready = torch.cuda.current_stream(data.device).record_event() if data.is_cuda else None
-        proposals = next((p.modes for p in planner.providers if hasattr(p, "modes")), ())
         self.pending = self.worker.submit(self.write, ready, scene.get("pose"), scene["t"], n, trailer, proposals)
 
     def write(self, ready, pose, t, n, trailer, proposals):
