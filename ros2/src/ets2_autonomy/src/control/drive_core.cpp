@@ -677,7 +677,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // A waiting lane change of the assistance with little room left slows the truck to go behind
     // the vehicle in the way (lane_change_request.hpp gap_speed; its wait text says so).
     if(acc && lane_frame) {
-        const double gap_cap=lane_change.gap_speed(cruise_target);
+        const double gap_cap=lane_change.gap_speed();
         if(std::isfinite(gap_cap)) {
             dbg.caps.set(drive_debug::LaneChangeGap,gap_cap);
             speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);
@@ -955,7 +955,10 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             dbg.resume=release.why;
         }
         in.resume=!zone_holding && ((std::isfinite(frame.throttle_manual) && frame.throttle_manual>.2) || stop_frame.resume || release.resume);
-        in.accel_max_mps2=style.accel_mps2;in.set_speed_down_mps2=style.set_speed_down_mps2;
+        in.accel_max_mps2=style.accel_mps2;
+        // Falling back to a gap has to end before the lane beside does: the comfortable braking of a curve.
+        in.set_speed_brakes=lane_change.making_gap;
+        in.set_speed_down_mps2=in.set_speed_brakes?std::max(style.set_speed_down_mps2,style.curve_braking_mps2):style.set_speed_down_mps2;
         if(mppi_now) {
             // 유효한 신호 정지선으로 HOLD 중이면 정책의 양의 요청만으로 출발하지 않는다.
             // 신호 해제나 운전자 입력으로 들어온 재출발 요청은 보존한다.

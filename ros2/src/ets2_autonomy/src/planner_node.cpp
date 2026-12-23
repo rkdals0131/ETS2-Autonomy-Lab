@@ -595,7 +595,8 @@ int main(int argc,char** argv) {
         uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
         planning::Context::Stop said_stop;            // the stop in force last said in the log
         uint64_t said_yield_vehicle=0,said_yield_prefab=0;   // the yield last said in the log
-        double said_cap=INFINITY;bool said_zone_cap=false;   // the speed cap last said in the log, whether the zone's
+        enum class CapBy {None,Yield,Zone,Exit};
+        double said_cap=INFINITY;CapBy said_by=CapBy::None;   // the speed cap last said in the log, whose it was
         bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
@@ -851,17 +852,21 @@ int main(int argc,char** argv) {
             }
             {
                 // The cap (NaN none): drive_speed takes a value for 0.5 s. The log: the yield's on a change over
-                // 0.25 m/s, the zone's when it starts (its approach changes every tick).
+                // 0.25 m/s, the zone's and the exit's when it starts (their approach changes every tick).
                 const double value=plan.speed_cap;speed_cap->publish(cap);
-                const auto zone=c.zone_cap();
-                const bool by_zone=std::isfinite(value) && value==zone.cap && !(c.yield_cap()<zone.cap);
-                if(std::isfinite(value)!=std::isfinite(said_cap) || by_zone!=said_zone_cap || (!by_zone && std::isfinite(value) && std::abs(value-said_cap)>.25)) {
-                    if(by_zone) std::cout<<std::fixed<<std::setprecision(1)<<"Speed cap: "<<value<<" m/s, "<<c.zone_settings.speed_mps*3.6<<" km/h from the low-speed zone ("<<zone.what<<") "
-                                         <<zone.distance_m<<" m ahead"<<std::defaultfloat<<std::endl;
-                    else if(std::isfinite(value)) std::cout<<std::fixed<<std::setprecision(1)<<"Speed cap: "<<value<<" m/s ("<<planning::yield_words(c.yield_stop)<<" at junction "
-                                                         <<planning::debug::hex(c.yield_stop.prefab_uid)<<": "<<c.yield_stop.reason<<")"<<std::defaultfloat<<std::endl;
-                    else std::cout<<"Speed cap: none"<<std::endl;
-                    said_cap=value;said_zone_cap=by_zone;
+                const auto zone=c.zone_cap();const auto exit=planning::exit_approach(c.w,c.exit_settings);
+                const auto by=!std::isfinite(value)?CapBy::None:value==c.yield_cap()?CapBy::Yield:value==zone.cap?CapBy::Zone:CapBy::Exit;
+                if(by!=said_by || (by==CapBy::Yield && std::abs(value-said_cap)>.25)) {
+                    std::cout<<std::fixed<<std::setprecision(1);
+                    if(by==CapBy::Zone) std::cout<<"Speed cap: "<<value<<" m/s, "<<c.zone_settings.speed_mps*3.6<<" km/h from the low-speed zone ("<<zone.what<<") "
+                                                 <<zone.distance_m<<" m ahead";
+                    else if(by==CapBy::Exit) std::cout<<"Speed cap: "<<value<<" m/s, "<<exit.speed*3.6<<" km/h for "<<exit.lanes<<" lane(s) to cross in "<<exit.room_m
+                                                      <<" m from "<<exit.opens_m<<" m ahead";
+                    else if(by==CapBy::Yield) std::cout<<"Speed cap: "<<value<<" m/s ("<<planning::yield_words(c.yield_stop)<<" at junction "
+                                                       <<planning::debug::hex(c.yield_stop.prefab_uid)<<": "<<c.yield_stop.reason<<")";
+                    else std::cout<<"Speed cap: none";
+                    std::cout<<std::defaultfloat<<std::endl;
+                    said_cap=value;said_by=by;
                 }
             }
             if(debug_on) {

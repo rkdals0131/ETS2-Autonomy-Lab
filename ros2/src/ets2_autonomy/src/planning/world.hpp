@@ -723,7 +723,8 @@ inline bool route_allows(const World& w,int side,double range=1500) {
     return same_exit(there.need,here.need) || !(there.ahead<here.ahead);
 }
 
-inline int route_side(const World& w,double range=1500) {
+// The lanes the route needs crossed for its next exit within range: positive to the right, 0 none.
+inline int route_lanes(const World& w,double range=1500) {
     for(const auto& e:w.route) {
         const double ahead=e.deadline_s()-w.path_s;
         if(ahead<0 || ahead>range || e.lanes_ok.empty()) continue;
@@ -732,9 +733,13 @@ inline int route_side(const World& w,double range=1500) {
         for(int k:e.lanes_ok) if(std::abs(k-e.lane)<std::abs(best-e.lane)) best=k;
         const int side=best>e.lane?1:best<e.lane?-1:0;
         if(side!=0 && !route_allows(w,side,range)) return 0;
-        return side;
+        return best-e.lane;
     }
     return 0;
+}
+inline int route_side(const World& w,double range=1500) {
+    const int lanes=route_lanes(w,range);
+    return (lanes>0)-(lanes<0);
 }
 
 inline double route_distance(const World& w,double range=1500) {

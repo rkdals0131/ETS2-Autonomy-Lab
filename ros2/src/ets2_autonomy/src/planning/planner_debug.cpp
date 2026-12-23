@@ -247,6 +247,7 @@ nlohmann::json planner_debug(const Context& c) {
     if(const int side=route_side(w)) {
         change["route_side"]=side;
         if(const double start=route_lane_start_distance(w);std::isfinite(start)) change["route_lane_start_m"]=num(start,1);
+        if(const double cap=c.exit_cap();std::isfinite(cap)) change["exit_cap_mps"]=num(cap,1);
     }
     for(const auto& e:w.route) if(e.s-w.path_s>=0) {
         change["route_event"]={{"s",num(e.s,1)},{"distance_m",num(e.s-w.path_s,1)},{"lanes_ok",e.lanes_ok},{"lane",e.lane}};

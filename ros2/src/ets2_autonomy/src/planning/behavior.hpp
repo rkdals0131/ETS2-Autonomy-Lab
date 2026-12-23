@@ -6,6 +6,7 @@
 // steps the state machine once and writes the decision.
 #include "planning/barrier_stop.hpp"
 #include "planning/destination_stop.hpp"
+#include "planning/exit_approach.hpp"
 #include "planning/junction_yield.hpp"
 #include "planning/lane_change_fsm.hpp"
 #include "planning/low_speed_zone.hpp"
@@ -111,6 +112,8 @@ struct Context {
     // Where a junction without a stop line has its stop position (world.hpp's junction_conflict_stops,
     // applied where the lane files are read: the planner node).
     JunctionStopSettings junction_stop_settings;
+    // The speed toward an exit whose lanes are still to be crossed (exit_approach.hpp).
+    ExitApproachSettings exit_settings;
     // The turn signal for a junction's turn (junction_yield.hpp's JunctionSignal: max(30 m, 3 s at the
     // speed) ahead of a blinker span, held to its end): commanded with turn_blinkers
     // (turn_signal_command), else only shown. A lane change's own signal comes first. junction_side:
@@ -139,13 +142,15 @@ struct Context {
     void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);yield_trace.clear();}
     void end();
     // The planner's speed cap (/ets2/planning/speed_cap): the lower of the yield's (C9: Slow, the approach
-    // cap, the creep) when the planner acts on it and the low-speed zone speed's (zone_cap); INFINITY none.
+    // cap, the creep) when the planner acts on it, the low-speed zone speed's (zone_cap) and the exit's
+    // (exit_cap); INFINITY none.
     double yield_cap() const {return yields && yield_settings.c9 && yield_stop.junction?yield_stop.cap_mps:INFINITY;}
     ZoneSpeedCap zone_cap() const {
         if(!w.lane || zones.path_id!=w.lane->path_id) return {};
         return zone_speed_cap(zones,w.path_s+w.gap_front_m,zone_settings);
     }
-    double speed_cap() const {return std::min(yield_cap(),zone_cap().cap);}
+    double exit_cap() const {return exit_approach(w,exit_settings).cap;}
+    double speed_cap() const {return std::min({yield_cap(),zone_cap().cap,exit_cap()});}
     // Any stop kind on: the planner publishes the stop point.
     bool stops_on() const {return signals || barriers || destination_stops || yields || stop_signs || obstacles;}
     // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason

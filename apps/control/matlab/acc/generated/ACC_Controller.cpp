@@ -32816,7 +32816,8 @@ namespace ets2
       (ACC_Controller_U.set_speed_down_mps2 > 0.0) ?
       ACC_Controller_U.set_speed_down_mps2 : acc_set_speed_down_default_mps2;
     if (x < ACC_Controller_DW.vs_f) {
-      sig0 = std::fmin(set_speed_down, 0.8 * std::fmax(-u1min, 0.05)) * 0.05;
+      sig0 = (ACC_Controller_U.set_speed_brakes ? set_speed_down : std::fmin
+              (set_speed_down, 0.8 * std::fmax(-u1min, 0.05))) * 0.05;
       ACC_Controller_DW.vs_f = std::fmax(x, std::fmin(ACC_Controller_DW.vs_f -
         sig0, ACC_Controller_DW.v + 0.3));
       for (high_i = 0; high_i < 80; high_i++) {

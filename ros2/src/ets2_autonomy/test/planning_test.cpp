@@ -819,6 +819,23 @@ TEST(BehaviorTree,RouteSideSeesAnExitLaneAddedOnTheLeft) {
     EXPECT_TRUE(std::isinf(planning::route_lane_start_distance(w)));
 }
 
+// The same file: from s 3322 the exit lane begins 283.19 m on and runs beside for 3768.24-3605.19 = 163.05 m.
+// One change (4 s), its settling (2 s) and a gap to come (4 s) take 10 s: 16.305 m/s there, and at the
+// 0.45 m/s^2 of the speed limits' preview sqrt(16.305^2+2*0.45*283.19) = 22.82 m/s now. In that lane: no cap.
+/// 출구 차로가 열리기 전부터 나란한 구간 안에 옮길 수 있는 속도로 줄인다.
+TEST(BehaviorTree,ExitApproachLeavesTimeToCross) {
+    planning::World w;
+    w.lane=rank_lane(0);w.lane->lane_rank=2;w.lane->lane_count=3;
+    w.lane->lane_counts={{3017.25,0,1},{3605.19,1,2},{3781.77,0,1}};
+    w.route={{3741.69,{0},1,3768.24}};
+    w.path_s=3322;w.speed=22;
+    const auto approach=planning::exit_approach(w);
+    EXPECT_EQ(approach.lanes,1);
+    EXPECT_NEAR(approach.speed,16.305,1e-3);EXPECT_NEAR(approach.cap,22.82,.01);
+    w.path_s=2900;
+    EXPECT_TRUE(std::isinf(planning::exit_approach(w).cap));
+}
+
 // The same file in the tree at 12 m/s, no lane on the left yet: 45.19 m before the lane's start the
 // change waits for it without a signal (the deadline 208 m on, beyond max(150 m, 10 s x 12 m/s)); 35.19 m
 // before it, within the signal's 3 s at 12 m/s (36 m), the signal goes on.

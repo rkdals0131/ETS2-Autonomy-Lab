@@ -447,10 +447,12 @@ TEST(LaneChangeRequest,LittleRoomMakesAGapBehindTheVehicle) {
     f.gap={LaneGap::Beside,0,7,18};
     a.frame(f,t0,true,true,true,100);a.frame(f,t0+3s,true,true,true,100);   // past the own signal's 3 s
     EXPECT_TRUE(a.change.making_gap);EXPECT_EQ(a.change.waiting,"vehicle beside; slowing to go behind it");
-    EXPECT_DOUBLE_EQ(a.change.gap_speed(25),14);     // its 18 m/s less 4
-    EXPECT_DOUBLE_EQ(a.change.gap_speed(40),20);     // not under half the cruise target
+    EXPECT_DOUBLE_EQ(a.change.gap_speed(),14);     // its 18 m/s less 4
+    // The erfurt exit in the simulator: the vehicle beside at 11 m/s, the truck held at half its 80 km/h.
+    f.gap={LaneGap::Beside,0,7,11};a.frame(f,t0+3050ms,true,true,true,100);
+    EXPECT_LT(a.change.gap_speed(),11);
     f.gap={LaneGap::Behind,3,7,17};a.frame(f,t0+3100ms,true,true,true,100);
-    EXPECT_FALSE(a.change.making_gap);EXPECT_TRUE(std::isnan(a.change.gap_speed(25)));
+    EXPECT_FALSE(a.change.making_gap);EXPECT_TRUE(std::isnan(a.change.gap_speed()));
     f.gap={LaneGap::Beside,0,7,18};f.target.room_s=30;a.frame(f,t0+3200ms,true,true,true,100);
     EXPECT_FALSE(a.change.making_gap);
     f.target={true,4.5,4.5,LaneAlong::Leaves,2};a.frame(f,t0+3300ms,true,true,true,100);

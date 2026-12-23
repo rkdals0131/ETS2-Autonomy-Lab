@@ -42,7 +42,8 @@ public:
         std::optional<ets2::AccPowertrain> powertrain;    // the truck's; none: the one in use stays
         bool actuation_valid=false;double throttle_applied=0,brake_applied=0;int32_t retarder_applied=-1; // NaN/-1: own command
         // The acceleration ceiling and the ramp to a lower set speed (driving_style.hpp); NaN: the controller's own.
-        double accel_max_mps2=NAN,set_speed_down_mps2=NAN;
+        // set_speed_brakes: that ramp may take the service brake, not the auxiliary brakes alone.
+        double accel_max_mps2=NAN,set_speed_down_mps2=NAN;bool set_speed_brakes=false;
         // An acceleration request in place of the MPC's (drive_speed's mppi_drive), NaN none: the allocator
         // spends it as the MPC's own. At standstill a request of at most 0 gets the HOLD brake (0.2) instead:
         // the game's automatic gearbox creeps at idle.
@@ -92,7 +93,7 @@ public:
         u.engine_torque_nm=in.engine_torque_nm;u.output_torque_nm=in.output_torque_nm;
         if(in.powertrain && !same_truck(*in.powertrain,truck_)) {truck_=*in.powertrain;controller_->set_powertrain(truck_);learnt_.reset();}
         u.actuation_valid=in.actuation_valid;u.throttle_applied=in.throttle_applied;u.brake_applied=in.brake_applied;u.retarder_applied=in.retarder_applied;
-        u.accel_max_mps2=in.accel_max_mps2;u.set_speed_down_mps2=in.set_speed_down_mps2;
+        u.accel_max_mps2=in.accel_max_mps2;u.set_speed_down_mps2=in.set_speed_down_mps2;u.set_speed_brakes=in.set_speed_brakes;
         // ACC가 정지한 선행차나 정지선 때문에 HOLD에 들어가도 배분기는 속도 0.1 m/s 이상에서
         // 외부 요청을 그대로 쓴다. 출발 조건이 성립하기 전에는 미세 감속으로 정지 제동을 풀지 않는다.
         const bool keep_hold=output_.mode==Hold && !in.resume && u.lead_valid && u.lead_speed_mps<=0 && in.accel_request_mps2<=0;

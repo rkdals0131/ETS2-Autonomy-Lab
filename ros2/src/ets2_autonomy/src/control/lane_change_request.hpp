@@ -23,7 +23,7 @@
 //   split off): a request of the assistance's own signal that waits for a gap while the target lane
 //   stays one lane over for less than gap_room_s at the truck's speed (Target::room_s, lane_room)
 //   slows the truck to go behind the vehicle in the way, beside or ahead (gap_speed: its speed less
-//   gap_below_mps, at least gap_min_fraction of the cruise target); one behind passes or falls back
+//   gap_below_mps, at least gap_floor_mps); one behind passes or falls back
 //   by itself.
 //   The wait text says so ("...; slowing to go behind it"); when the target lane then goes
 //   before a gap came, the wait text for it ends "; no gap came in time".
@@ -267,7 +267,7 @@ struct LaneChangeRequest {
     // whether the request makes one; the settings.
     LaneGap blocking{};
     bool making_gap=false;
-    double gap_room_s=20,gap_below_mps=4,gap_min_fraction=.5;
+    double gap_room_s=20,gap_below_mps=4,gap_floor_mps=3;
 
     // The target lane as the caller found it: exists, the truck's offset from it, its width, and
     // how it runs beside the followed lane over the change (lane_along; Beside when not checked;
@@ -289,7 +289,7 @@ struct LaneChangeRequest {
     // cruise mode with LCC enabled; ready: LCC steers on the followed lane and the truck is on it;
     // own_signal: the assistance set the current signal (TurnSignalControl::by == 2).
     // read_target(side) -> Target and gap() -> LaneGap are called only when the request is checked,
-    // in that order and only as far as the checks go.
+    // in that order and only as far as the checks go, gap() earlier with little room left.
     template<class ReadTarget,class Gap>
     Events update(int signal,Clock::time_point now,bool allowed,bool ready,bool own_signal,ReadTarget&& read_target,Gap&& gap) {
         using namespace std::chrono_literals;
@@ -315,13 +315,20 @@ struct LaneChangeRequest {
             const bool crossed=own_signal && target.exists && target.policy==Policy::Entered && std::abs(target.offset)<target.width/2;
             if(next && !crossed) return e;
             request=signal;
+            // With little room left the truck falls back from the vehicle in the way while the signal runs its
+            // time and while the change does not fit at this speed, too.
+            const bool little_room=own_signal && target.room_s<gap_room_s;
+            const auto fall_back=[&](const LaneGap& g) {
+                if(!little_room || g.free() || g.kind==LaneGap::Behind) return;
+                blocking=g;making_gap=made_gap_=true;
+            };
             if(!target.exists) lane_wait("no lane on that side");
             else if(!crossed && !(target.offset*request>lane_change_band_near*target.width && target.offset*request<lane_change_band_far*target.width)) lane_wait("that lane is not beside the truck");
             else if(std::abs(target.heading_error)>target.max_heading) lane_wait("that lane points away from the truck's way");
-            else if(!lane_along_ok(target.along)) lane_wait(lane_along_text(target.along));
-            else if(own_signal && !crossed && now-since_<3s) wait("turn signal on for 3 s");
+            else if(!lane_along_ok(target.along)) {lane_wait(lane_along_text(target.along));if(little_room) fall_back(gap());}
+            else if(own_signal && !crossed && now-since_<3s) {wait("turn signal on for 3 s");if(little_room) fall_back(gap());}
             else if(const auto g=gap();!g.free()) {
-                blocking=g;making_gap=own_signal && target.room_s<gap_room_s && g.kind!=LaneGap::Behind;made_gap_=made_gap_ || making_gap;
+                blocking=g;fall_back(g);
                 wait(lane_gap_text(g)+(making_gap?"; slowing to go behind it":""),g.id);
             } else {
                 policy_change_=own_signal && target.policy!=Policy::None;
@@ -331,11 +338,11 @@ struct LaneChangeRequest {
         }
         return e;
     }
-    // The speed that makes the gap this frame (making_gap; cruise: the cruise target before it): the
-    // vehicle's speed less gap_below_mps, at least gap_min_fraction of cruise; NaN without gap making.
-    double gap_speed(double cruise) const {
-        if(!making_gap || !std::isfinite(blocking.speed) || !std::isfinite(cruise)) return NAN;
-        return std::max(blocking.speed-gap_below_mps,gap_min_fraction*cruise);
+    // The speed that makes the gap this frame (making_gap): the vehicle's speed less gap_below_mps, at least
+    // gap_floor_mps; NaN without gap making. It stays below the vehicle's own: at the same speed no gap comes.
+    double gap_speed() const {
+        if(!making_gap || !std::isfinite(blocking.speed)) return NAN;
+        return std::max(blocking.speed-gap_below_mps,gap_floor_mps);
     }
     // The change that ended this frame: its side (0 none) and whether it was interrupted.
     struct Ended {int side=0;bool interrupted=false;};

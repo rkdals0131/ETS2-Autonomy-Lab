@@ -274,6 +274,7 @@ namespace ets2
       int32_t retarder_applied;        // '<Root>/retarder_applied'
       double accel_max_mps2;           // not finite or <= 0: acc_accel_max_default_mps2
       double set_speed_down_mps2;      // not finite or <= 0: acc_set_speed_down_default_mps2
+      bool set_speed_brakes;           // true: that ramp may take the service brake; false: 0.8 of the auxiliary brakes
       bool accel_request;              // true: accel_request_mps2 replaces the MPC's acceleration
       double engine_torque_nm;         // measured; not finite: the engine model
       double output_torque_nm;         // measured at the transmission output, retarder included; not finite: not known
