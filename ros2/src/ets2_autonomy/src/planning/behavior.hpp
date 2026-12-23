@@ -100,6 +100,7 @@ struct Context {
     ObstacleStopSettings obstacle_settings;
     ObstacleStopDecision obstacle_stop;
     bool obstacles=false,obstacle_emergency=false;
+    const perception::LocalObstacleMap* near_map=nullptr;   // this tick's PlannerInput::near_map
     // The low-speed zones (low_speed_zone.hpp): the settings, the company yards (the yard library's, set by
     // the node) and this tick's map (the ObstacleStop node).
     LowSpeedZoneSettings zone_settings;

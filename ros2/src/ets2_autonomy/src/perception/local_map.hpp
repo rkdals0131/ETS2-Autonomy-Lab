@@ -109,6 +109,11 @@ public:
         return it==cells_.end()?0.0:decayed(it->second,t_s);
     }
     bool obstacle(double x,double y,double t_s) const {return evidence(x,y,t_s)>=s_.obstacle_at;}
+    // Hit often enough, and since then neither ground seen there nor a ray through it, however long ago.
+    bool held(double x,double y) const {
+        const auto it=cells_.find(key(x,y));
+        return it!=cells_.end() && it->second.e>=s_.obstacle_at;
+    }
     bool seen(double x,double y) const {
         const auto it=cells_.find(key(x,y));
         return it!=cells_.end() && it->second.seen;

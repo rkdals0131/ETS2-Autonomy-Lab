@@ -17,7 +17,9 @@
 //   The stop holds while a tick with LiDAR sees the lane blocked at or before the obstacle (its
 //   farthest first point plus still_m). It ends after clear_s of ticks with LiDAR that do not (a tick
 //   without LiDAR restarts that count), after unknown_s without LiDAR, or once the front bumper is
-//   still_m past the obstacle.
+//   still_m past the obstacle. The front LiDAR looks over a low obstacle the truck stands close to, so
+//   such a tick does not count while the near map still holds an obstacle there: hit, and no ray through
+//   it since (perception/near_visibility.hpp).
 // Acting on it (acts; else the stop is shown and logged only, shown_why says why): the line reachable at
 // max_decel_mps2 (signal_stop.hpp's stop_decel_mps2 with stop_margin_m), at any speed and in or out of the
 // low-speed zones (zone: the zone of the obstacle's place, low_speed_zone.hpp, "" none). Checked every
@@ -31,6 +33,7 @@
 // With a barrier stop in force (barrier_s: its stop line) a first point at or past that line is the closed
 // arm or something behind it: the truck stops before it anyway, so it is no obstacle until the barrier opens.
 // Without a lane file this tick the decision stays as it was.
+#include "perception/local_map.hpp"
 #include "planning/low_speed_zone.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
@@ -48,6 +51,7 @@ struct ObstacleStopSettings {
     double bumper_m=1,rejoin_m=3;
     double max_decel_mps2=2.5,stop_margin_m=2;
     double stand_mps=.1,move_mps=.5;
+    double half_width_m=1.4;         // the swept body's, with its margin
 };
 
 struct ObstacleStopDecision {
@@ -74,6 +78,7 @@ struct ObstacleStopDecision {
     std::string released_ended;
 };
 
-ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones={},double barrier_s=NAN);
+ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones={},double barrier_s=NAN,
+                                   const perception::LocalObstacleMap* near_map=nullptr);
 
 } // namespace planning

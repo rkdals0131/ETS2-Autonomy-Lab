@@ -2,7 +2,8 @@
 
 namespace planning {
 
-ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones,double barrier_s) {
+ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,const ObstacleStopDecision& previous,const ZoneMap& zones,double barrier_s,
+                                   const perception::LocalObstacleMap* near_map) {
     ObstacleStopDecision out=previous;
     out.reason.clear();out.ended.clear();out.released_ended.clear();out.distance_m=out.obstacle_m=NAN;
     if(!w.lane) return out;
@@ -25,6 +26,16 @@ ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,
         out.released_x=p.x;out.released_y=p.y;
     };
     const auto unrelease=[&out](std::string why) {out.released=false;out.stood=false;out.released_s=out.released_x=out.released_y=NAN;out.released_ended=std::move(why);};
+    const auto held=[&] {
+        if(!near_map) return false;
+        const double step=near_map->settings().cell_m,from=out.obstacle_s-lane.start_s-s.bumper_m,to=out.far_s-lane.start_s+s.still_m;
+        for(double at=from;at<=to;at+=step) {
+            const auto p=lane.local(at);
+            for(double d=-s.half_width_m;d<=s.half_width_m;d+=step)
+                if(near_map->held(p.x-d*std::sin(p.heading),p.y+d*std::cos(p.heading))) return true;
+        }
+        return false;
+    };
     if(out.path_id!=lane.path_id) {
         out.since=NAN;
         if(out.stop) {
@@ -67,7 +78,7 @@ ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,
                 if(out.far_s-at>s.still_m) out.far_s=at;
                 out.obstacle_s=at;place(at);
             }
-        } else if(!lidar) out.clear_since=NAN;
+        } else if(!lidar || held()) out.clear_since=NAN;
         else if(std::isnan(out.clear_since)) out.clear_since=t;
         if(w.driver_throttle) {const double farthest=out.far_s;end("the driver's throttle");release(farthest);}
         else if(front>out.far_s+s.still_m) end("the front bumper is past the obstacle");

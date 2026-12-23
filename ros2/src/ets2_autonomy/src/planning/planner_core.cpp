@@ -55,7 +55,7 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     if(w.traffic_age_s<=.5) {
         w.objects=input.objects;w.parked=input.parked;w.intents=input.intents;w.intents_known=input.intents_known;
     } else {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
-    w.blocked_m=input.blocked_m;
+    w.blocked_m=input.blocked_m;c.near_map=input.near_map;
     w.speed_limit_mps=e.speed_limit;
     if(!input.nav_route || !w.route_goal || input.nav_route->polyline!=w.route_goal->polyline) navigation_.reset();
     w.route_goal=input.nav_route;
