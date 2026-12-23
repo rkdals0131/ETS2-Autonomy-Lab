@@ -578,6 +578,40 @@ void CityRecordedTraffic() {
     CHECK_NEAR(find(held,1).x,-100+10*(59-held.max_delay_s),.01);
     CHECK(held.delayed.size()==1);
 
+    // 20 m/s 트럭의 옆에서 왼쪽 깜빡이를 켜고 3초 동안 옮겨 오는 차는 트럭 뒤로 들어간다. 옆에 아무도 없으면 기록대로 간다.
+    auto change=recorded_track(5,5,5,{});
+    for(int i=0;i<=300;++i) {
+        const double t=i*.1;
+        change["samples"].push_back({t,20*t,-4.5+4.5*std::clamp((t-10)/3,0.,1.),0.,0.,20.,0.,t>=9.5 && t<13?1:0});
+    }
+    write_tracks(json::array({change}));
+    const auto rig=[](double t) {return city::RecordedTraffic::Truck{{{20*t+8,0,0,6,2.5},{20*t-2,0,0,14,2.5}},20,0};};
+    city::RecordedTraffic alone(file),beside(file);alone.start(away);beside.start(rig(0));
+    bool touched=false;
+    for(int i=0;i<29*50;++i) {
+        alone.step(i*.02,.02,away);beside.step(i*.02,.02,rig(i*.02));
+        const auto o=find(beside,5);
+        for(const auto& b:rig((i+1)*.02).boxes) touched|=city::overlap({o.x,o.y,o.yaw,o.length,o.width},b);
+    }
+    CHECK_NEAR(find(alone,5).x,580,1e-6);
+    CHECK(alone.delayed.empty() && !touched && beside.dropped==0);
+    CHECK_NEAR(find(beside,5).y,0,1e-6);
+    CHECK(find(beside,5).x+2.5<580-9);
+
+    // 트럭 때문에 함께 늦어진 두 차의 길이 하나로 모여도 앞차부터 차례로 빠져나간다.
+    auto main_road=recorded_track(6,6,5,{}),joining=recorded_track(7,7,5,{});
+    for(int i=0;i<=600;++i) {
+        const double t=i*.1,x=-100+10*t;
+        main_road["samples"].push_back({t,x,0.,0.,0.,10.,0.,0});
+        joining["samples"].push_back({t,x-6,3.5*std::clamp((20-(x-6))/20,0.,1.),0.,0.,10.,0.,0});
+    }
+    write_tracks(json::array({main_road,joining}));
+    const city::RecordedTraffic::Truck wide{{{0,0,0,7,12}},0,0};
+    city::RecordedTraffic merged(file);merged.start(away);
+    for(int i=0;i<55*50;++i) merged.step(i*.02,.02,i<20*50?wide:away);
+    CHECK(merged.delayed.size()==2);
+    CHECK(find(merged,6).speed==10 && find(merged,7).speed==10);
+
     // 정차가 있는 차는 늦게 도착해도 기록된 출발 시각에 떠난다.
     write_tracks(json::array({recorded_track(3,3,6,queue)}));
     city::RecordedTraffic recovered(file);recovered.start(away);

@@ -1,6 +1,7 @@
 #pragma once
 // 녹화한 주변 차량. 각 차는 기록된 경로와 시각을 그대로 따른다.
 // 트럭이나 그 때문에 늦어진 차가 앞을 막을 때만 같은 경로 위에서 속도를 줄인다.
+// 깜빡이를 켜고 옮겨 갈 자리에 트럭이 있으면 트럭이 지나간 뒤에 들어간다.
 // 늦어진 차는 기록된 정차 시간을 줄여 원래 시각으로 돌아온다. 신호는 다시 판단하지 않는다.
 #include "city/box.hpp"
 #include "control/lane_gap.hpp"
@@ -47,6 +48,7 @@ private:
     std::vector<Obstacle> obstacles(const Track& track,const Sample& now,const Truck& truck,bool late) const;
     bool meets(const Track& track,const Sample& now,double t,const std::vector<Obstacle>& obstacles) const;
     double safe_speed(const Track& track,const Sample& now,double t,const std::vector<Obstacle>& obstacles) const;
+    double give_way(const Track& track,double t,double v,const Truck& truck) const;
     void advance(const Track& track,double t,double dt,const Truck& truck);
     void place(double t,const Truck& truck);
     void pass_limits(const Truck& truck);

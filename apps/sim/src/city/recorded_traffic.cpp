@@ -13,6 +13,7 @@ constexpr double standing_mps=.3;
 // SUMO Krauss 추종 모형의 기본값: tau, decel, accel, emergencyDecel.
 constexpr double reaction_s=1,decel_mps2=4.5,accel_mps2=2.6,emergency_mps2=9;
 constexpr double min_gap_m=1;
+constexpr double signal_s=3,entry_s=3;
 constexpr double limit_reach_m=30;
 }
 
@@ -70,6 +71,10 @@ std::vector<RecordedTraffic::Obstacle> RecordedTraffic::obstacles(const Track& t
         const auto& other=(*tracks_)[active_[i]];
         if(other.group==track.group || (!late && !late_.contains(other.group))) continue;
         const auto& o=objects_[i];
+        // 서로 길이 겹친 두 차는 앞에 있는 쪽이 먼저 간다. 연결 차량은 맨 앞 차로 견준다.
+        const auto lead=std::find_if(objects_.begin(),objects_.end(),[&](const TrafficObject& q) {return q.id==other.group;});
+        const auto& head=lead==objects_.end()?o:*lead;
+        if((head.x-now.x)*std::cos(now.yaw)+(head.y-now.y)*std::sin(now.yaw)<0) continue;
         add({o.x,o.y,o.yaw,o.length,o.width},o.speed,o.z);
     }
     return result;
@@ -115,6 +120,39 @@ double RecordedTraffic::safe_speed(const Track& track,const Sample& now,double t
     }
 }
 
+// 기록에서 곧 깜빡이를 켜고 트럭의 앞길로 들어올 때, 트럭 뒤로 들어가는 데 필요한 감속도. 필요 없으면 0.
+double RecordedTraffic::give_way(const Track& track,double t,double v,const Truck& truck) const {
+    const auto& s=track.samples;
+    const auto after=[&](double time) {return std::lower_bound(s.begin(),s.end(),time,[](const Sample& q,double value) {return q.t<value;});};
+    const auto first=after(t),signal=std::find_if(first,after(t+signal_s),[](const Sample& q) {return q.blinker==1 || q.blinker==2;});
+    if(v<=standing_mps || signal==after(t+signal_s)) return 0;
+    double length=0;
+    for(const auto& other:*tracks_) if(other.group==track.group && at(other,t).t==t) length+=other.length;
+    const double ahead=truck.v*(signal_s+entry_s);
+    double travelled=0;
+    Sample last=at(track,t);
+    for(auto next=first,end=after(signal->t+entry_s);next!=end;last=*next++) {
+        travelled+=std::hypot(next->x-last.x,next->y-last.y);
+        if(std::abs(next->z-truck.z)>other_level_m) continue;
+        // 트럭의 앞이 이 자리에 닿는 때와 뒤가 벗어나는 때.
+        double reached=INFINITY,left=0;
+        for(const auto& b:truck.boxes) {
+            const double c=std::cos(b.yaw),n=std::sin(b.yaw);
+            if(!overlap({next->x,next->y,next->yaw,track.length,track.width},{b.x+c*ahead/2,b.y+n*ahead/2,b.yaw,b.length+ahead,b.width})) continue;
+            const double front=(next->x-b.x)*c+(next->y-b.y)*n+track.length/2;
+            const double speed=std::max(truck.v,.01);
+            reached=std::min(reached,(front-length-min_gap_m-b.length/2)/speed);
+            left=std::max(left,(front+min_gap_m+b.length/2)/speed);
+        }
+        if(!std::isfinite(reached)) continue;
+        const double arrival=travelled/v;
+        if(arrival<reached || arrival>=left) return 0;
+        const double brake=2*(v*left-travelled)/(left*left);
+        return brake*left>v?v*v/(2*std::max(travelled,.1)):brake;
+    }
+    return 0;
+}
+
 void RecordedTraffic::advance(const Track& track,double t,double dt,const Truck& truck) {
     const auto found=late_.find(track.group);
     const bool late=found!=late_.end();
@@ -125,9 +163,10 @@ void RecordedTraffic::advance(const Track& track,double t,double dt,const Truck&
         const auto blocking=obstacles(track,now,truck,late);
         if(late || meets(track,now,from,blocking)) safe=safe_speed(track,now,from,blocking);
     }
+    const double before=late?found->second.v:now.v,brake=give_way(track,from,before,truck);
+    if(brake>0) safe=std::min(safe,std::max(0.,before-brake*dt));
     if(!late && safe>=now.v) return;
     auto& p=late?found->second:late_[track.group];
-    const double before=late?p.v:now.v;
     double to=from+dt;
     if(now.v>standing_mps) {
         const double v=std::max({0.,before-emergency_mps2*dt,std::min({now.v,before+accel_mps2*dt,safe})});
