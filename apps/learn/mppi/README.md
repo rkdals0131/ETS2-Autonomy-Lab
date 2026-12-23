@@ -7,7 +7,7 @@
 - `road.py`가 경로 좌표, 차로와 물체 가설을 정리한다. 같은 방향 합류와 교차 물체의 시간 여유가 다르다. 도로 정지 의무에는 상위 판단의 정지점이 포함된다.
 - `native.py`는 `MPPI_WORLD_DLL` 또는 `apps/sim/build/mppi_world.dll`을 찾는다. 없으면 NumPy로 장면을 만든다. [하나의 C++ 구현](../../../ros2/src/ets2_autonomy/src/planning/mppi_world.hpp)이 게임과 실험의 기본 장면 준비에 쓰인다.
 - `near.py`와 GPU 계산은 근거리 격자, 차체·트레일러, 진행·제어 비용을 평가한다. CUDA 캐시 생성과 정상 추론 시간을 분리한다. 응답 시간은 장면 조립과 프로세스 통신을 포함해 재생에서 측정한다.
-- 게임의 `drive`는 첫 조향·가속을 직접 적용하며 제어권과 비상 판단은 `drive_speed`에 남는다. `shadow`는 요청을 기록한다. [레이아웃](../../../bridge/config/foxglove-mppi.json)은 후보를 실제로 구독한 경우에만 다발을 보여 준다. 후보 수집 비용은 별도 측정한다.
+- 게임의 `drive`는 첫 조향·가속을 직접 적용하며 제어권과 비상 판단은 `drive_speed`에 남는다. `shadow`는 요청을 기록한다. [레이아웃](../../../bridge/config/foxglove.json)은 후보를 실제로 구독한 경우에만 다발을 보여 준다. 후보 수집 비용은 별도 측정한다.
 
 ## 게임 없는 실행
 
