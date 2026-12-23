@@ -189,7 +189,7 @@ CityState::CityState(CityConfig config,std::shared_ptr<const Graph> graph):
         recorded_=RecordedTraffic(cfg_.recorded_traffic);
         if(cfg_.episode_s>recorded_.duration()) throw std::invalid_argument("주행 시간이 녹화 구간보다 깁니다.");
     }
-
+    if(!cfg_.static_world.empty()) static_world_=StaticWorld::shared(cfg_.static_world);
 }
 
 CitySim::CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::unique_ptr<LiveMap> map):
@@ -266,6 +266,7 @@ void CitySim::reset() {
     c.toll_activate=cfg_.closed_tolls;
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
+    c.obstacles=static_world_ && cfg_.near_grid;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
     const auto style=driving_style::named(cfg_.driving_style);
     if(!style) throw std::runtime_error("driving style must be brisk or relaxed");
@@ -321,6 +322,7 @@ void CitySim::reset() {
     held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
+    near_={};near_travelled_=0;
     road_grade_.reset();grade_=0;
     powertrain_.reset(v_,cfg_.start_gear,cfg_.rig_mass_kg,cfg_.trailer,cfg_.tag_down,cfg_.actuation_delay_ms/1000,control_dt);
     policy_clock_={};policy_clock_.latency=std::llround(cfg_.policy_latency_ms*1e6);
@@ -937,7 +939,49 @@ bool CitySim::collides() {
         metrics_.collision["ai_kind"]="recorded";
         return true;
     }
-    return false;
+    return static_world_ && touches_static(eb);
+}
+
+double CitySim::base_z() const {return z_-std::tan(grade_)*ego_front;}
+
+std::optional<std::array<int,2>> CitySim::static_contact(const BodyBoxes& boxes,double x,double y,double yaw,double z,double grade,bool moving) const {
+    // 바퀴가 넘는 연석은 세지 않고, 근거리 격자가 장애물로 세는 높이부터 지붕까지 본다.
+    const double low=perception::Params{}.min_height,high=4,slope=std::tan(grade);
+    for(size_t k=0;k<boxes.count;++k) {
+        const auto& p=boxes.parts[k];
+        const double ground=z+slope*((p[0]-x)*std::cos(yaw)+(p[1]-y)*std::sin(yaw)-ego_front);
+        if(const int i=static_world_->touches({p[0],p[1],p[2],p[3],p[4]},ground,slope,low,high,moving);i>=0) return std::array{int(k),i};
+    }
+    return std::nullopt;
+}
+
+bool CitySim::touches_static(const BodyBoxes& boxes) {
+    if(const auto hit=static_contact(boxes,x_,y_,yaw_,z_,grade_,true)) {
+        const auto& o=static_world_->objects()[size_t((*hit)[1])];
+        metrics_.knocked.try_emplace(o.uid,o.name);
+    }
+    const auto hit=static_contact(boxes,x_,y_,yaw_,z_,grade_);
+    if(!hit) return false;
+    const auto& o=static_world_->objects()[size_t((*hit)[1])];
+    metrics_.collision={{"t",round_to(t_,.01)},{"ai_kind","static"},{"source",o.source},{"uid",o.uid},{"name",o.name},
+                        {"part",(*hit)[0]==0?"tractor":"trailer"},{"x",round_to(x_,.01)},{"y",round_to(y_,.01)},
+                        {"ego_lane",c1_lane_>=0?graph_.lanes[size_t(c1_lane_)].id:std::string()},
+                        {"ego_speed",round_to(v_,.01)},{"hitch_deg",round_to(hitch_*180/std::numbers::pi,.1)}};
+    return true;
+}
+
+void CitySim::sense_near() {
+    const auto t0=std::chrono::steady_clock::now();
+    auto rig=control::rig_model_for_tag_axle(cfg_.tag_down);
+    rig.front_m=ego_front;
+    std::vector<std::array<double,2>> path;
+    if(const auto& lane=planner_->drive.lane) {
+        const double s0=lane->ego_projection(x_,y_,lane->progress,20,yaw_).s;
+        for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=1) {const auto q=lane->at(s);path.push_back({q.x,q.y});}
+    } else for(double s=0;s<=120;s+=1) path.push_back({x_+s*std::cos(yaw_),y_+s*std::sin(yaw_)});
+    near_.update(t_,*static_world_,{x_,y_,base_z(),yaw_,grade_,cfg_.trailer?yaw_-hitch_:NAN,rig},objects_,path);
+    near_travelled_=travelled_;
+    metrics_.near_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
 
 // An AI vehicle's plan as the game's intent would give it (world.hpp's AiIntent, core 0.69.0's rules):
@@ -1000,6 +1044,11 @@ void CitySim::plan_tick() {
     input.t=t_;input.stamp_ns=std::llround(t_*1e9);
     input.policy_drives=has_policy() && cfg_.direct_control && !stack_turn_;
     observe_ego();
+    if(static_world_ && cfg_.near_grid) {
+        if(near_.age_s(t_)>NearSensor::period_s-control_dt/2) sense_near();
+        input.near_map=&near_.map();input.near_age_s=near_.age_s(t_);
+        input.blocked_m=near_.blocked_m()-(travelled_-near_travelled_);
+    }
     input.objects=objects_;
     input.parked.clear();
     for(const auto& o:objects_) if(o.parked) input.parked.push_back(o.id);
@@ -2122,10 +2171,16 @@ nlohmann::json CitySim::run_branches(const nlohmann::json& branches,double durat
         }
         Json frames=Json::array();
         double induced=0,min_sep=INFINITY,first_col=-1;
+        auto road=road_grade_;
         for(int step=1;step<=steps;++step) {
             const size_t i=size_t(step);
             if(present) branch_mover(movers.front(),path,i,graph_,plan,cfg_.traffic_params.ego_path_m);
             branch.step(control_dt,stamp+(step-1)*control_dt,movers);
+            if(present && static_world_ && first_col<0) {
+                const auto& f=path[i];
+                const auto grade=road.update(f.x,f.y,f.z);
+                if(static_contact(f.boxes,f.x,f.y,f.yaw,f.z,std::isfinite(grade)?grade:0)) first_col=step*control_dt;
+            }
             const bool sample=step%25==0;
             if(!sample && (!present || first_col>=0)) continue;
             std::map<uint64_t,double> sampled_v;
@@ -2306,6 +2361,7 @@ void CitySim::finish() {
                 {"interrupted",lc.changes_interrupted},{"withdrawn",q.withdrawn},{"pending",q.pending!=0}}}};
     }
     if(!metrics_.collision.is_null()) m["collision"]=metrics_.collision;
+    if(static_world_) m["static_world"]={{"file",cfg_.static_world},{"objects",static_world_->objects().size()},{"near_grid",cfg_.near_grid},{"knocked",metrics_.knocked}};
     m["rig"]={{"trailer",cfg_.trailer},{"tag_down",cfg_.tag_down},{"mass_kg",cfg_.rig_mass_kg},{"start_gear",cfg_.start_gear},{"front_m",ego_front}};
     m["sim_s"]=round_to(metrics_.sim_s,.01);m["wall_s"]=round_to(metrics_.wall_s,.01);m["realtime_factor"]=round_to(metrics_.realtime_factor(),.01);
     m["distance_m"]=round_to(metrics_.distance_m,.1);m["mean_speed_kmh"]=round_to(metrics_.sim_s>0?metrics_.distance_m/metrics_.sim_s*3.6:0,.1);
@@ -2336,7 +2392,7 @@ void CitySim::finish() {
     m["counts"]={{"control_steps",metrics_.control_steps},{"planner_ticks",metrics_.planner_ticks},{"provider_calls",metrics_.provider_calls},{"lane_reloads",metrics_.lane_reloads},
                  {"planner_lane_loads",metrics_.planner_lane_loads}};
     m["provider_start_ms"]=round_to(metrics_.provider_start_ms,1);
-    m["phase_ms"]={{"graph_load",round_to(graph_load_ms_,.1)},{"reset",round_to(metrics_.reset_ms,.1)},{"scene",round_to(metrics_.scene_ms,.1)},
+    m["phase_ms"]={{"graph_load",round_to(graph_load_ms_,.1)},{"near",round_to(metrics_.near_ms,.1)},{"reset",round_to(metrics_.reset_ms,.1)},{"scene",round_to(metrics_.scene_ms,.1)},
                    {"policy_first",round_to(metrics_.policy_first_ms,.1)},{"samples",round_to(metrics_.samples_ms,.1)}};
     m["yield_intent"]={{"mode",cfg_.yield_intent},{"match",cfg_.intent_match},{"uid",cfg_.intent_uid},{"vehicles",cfg_.intent_vehicles},
                        {"junction_ticks",metrics_.intent_junction_ticks},{"differs_ticks",metrics_.intent_differs_ticks},

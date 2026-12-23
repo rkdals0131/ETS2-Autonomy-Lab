@@ -160,6 +160,14 @@
 
 초속 25 m로 직진하는 모의 주행에서 60 m 앞 장애물이 한 번 감지되고 다음 0.1초 주기에 사라지면 차로 유지 상태를 계속한다.
 
+#### REQ-ETS-STATIC-WORLD
+
+길을 막은 고정 물체 앞에서 정지
+
+[고정 물체](../apps/sim/src/city/static_world.hpp) · [가상 라이다](../apps/sim/src/city/near_sensor.hpp) · [장애물 정지](../ros2/src/ets2_autonomy/src/planning/obstacle_stop.hpp)
+
+경량 시뮬은 게임 지도의 벽과 구조물을 가상 라이다로 본다. 차로를 가로막은 벽 앞에서는 닿지 않고 멈춘다. 라이다를 끄면 앞범퍼가 벽에 닿는 자리에서 주행이 끝난다. 4.6 m 높이의 지붕과 0.15 m 턱은 지나가고, 밀리는 고깔은 치고 지나간 기록만 남긴다.
+
 ### 선행차 추종
 
 #### REQ-ETS-CUT-IN

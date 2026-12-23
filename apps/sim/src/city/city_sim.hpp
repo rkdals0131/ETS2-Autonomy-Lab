@@ -5,6 +5,7 @@
 #include "city/city_traffic.hpp"
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
+#include "city/near_sensor.hpp"
 #include "city/recorded_traffic.hpp"
 #include "city/signals.hpp"
 #include "city/truck_plant.hpp"
@@ -52,6 +53,8 @@ struct CityConfig {
     double episode_s=900;
     uint64_t seed=1;
     bool traffic=true;TrafficParams traffic_params;
+    std::string static_world;                  // 지도 고정 물체 (city_strips.py objects). 접촉하면 주행이 끝난다.
+    bool near_grid=true;                       // static_world를 가상 라이다로 본 점유 격자와 막힌 거리를 계획에 준다.
     std::string recorded_traffic;              // 녹화한 주변 차량 (python/bag_replay.py). AI 교통과 함께 쓰지 않는다.
     std::string out_dir;double log_dt=.2,log_radius_m=160;bool samples=true;
     // Training samples (C7 v2): a scene every sample_every_s with the future every
@@ -209,6 +212,8 @@ struct CityMetrics {
     std::vector<StopEvent> stops;
     std::string end_reason;
     nlohmann::json collision;                  // The collision's record (who, which part, where); null without
+    std::map<std::string,std::string> knocked;  // 밀어낸 가벼운 물체: 지도 uid와 이름
+    double near_ms=0;
     // Per junction span of the followed lane the truck drove through (CitySim::watch_turns, every 0.1 s
     // from its front 40 m before the span until its rear is past it). The truck's outline (tractor corners and side
     // middles, trailer sides every 2.3 m) against the C1 lanes: its own (every lane the C1 tracker was on, had
@@ -281,6 +286,9 @@ protected:
     double graph_load_ms_=0;
     std::shared_ptr<const Graph> graph_owner_;
     const Graph& graph_;
+    std::shared_ptr<const StaticWorld> static_world_;
+    NearSensor near_;
+    double near_travelled_=0;                  // near_를 잰 때의 travelled_
     Signals signals_;CityTraffic traffic_;RecordedTraffic recorded_;
     struct GateCycle {int index;uint64_t owner=0;double open_at=INFINITY,previous=NAN;};
     std::vector<GateCycle> gates_;
@@ -394,6 +402,11 @@ private:
     // The truck's boxes along its plan ahead (Mover::path), made every 0.1 s.
     void predict_path(Mover& m) const;
     bool collides();                           // fills metrics_.collision
+    // z: 앞범퍼가 놓인 차로의 높이. 닿은 {부분, 물체}. moving이면 밀리는 물체만 본다.
+    std::optional<std::array<int,2>> static_contact(const BodyBoxes& boxes,double x,double y,double yaw,double z,double grade,bool moving=false) const;
+    bool touches_static(const BodyBoxes& boxes);
+    double base_z() const;
+    void sense_near();
     RecordedTraffic::Truck recorded_truck() const;
     void refresh_objects();
     void measure_stops();

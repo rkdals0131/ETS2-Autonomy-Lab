@@ -78,6 +78,8 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 | `--policy-latency-ms` | 추론 한 건의 가상 처리 시간. 기본값 0 |
 | `--policy-service-us` | 외부 정책의 작업별 처리 시간. 예를 들어 `[160000,180000,40000]`은 세 작업에 160, 180, 40 ms를 쓴다. 고정 지연만 교체한다. 대기 중 폐기한 장면에는 값을 쓰지 않으며 입력을 소진하면 오류로 종료한다. |
 | `--actuation-delay-ms` | 조향과 종방향 명령 전달 시간. 20 ms 제어 주기 단위로 올림하며 기본값은 0 |
+| `--static-world <띠.objects.bin>` | 지도에 놓인 고정 물체. 트럭이나 트레일러가 닿으면 주행을 끝낸다. |
+| `--no-near-grid` | 고정 물체와의 접촉만 보고 가상 라이다 격자는 만들지 않는다. |
 
 `sim_city`, `closed_loop.py`, `vec_eval.py`의 MPPI·V3 교사·V3 주행은 `--ets2-parity`가 기본이다. 10 Hz로 정책에 요청하고 응답은 48 ms 뒤, 차량 명령은 18 ms 뒤부터 적용한다. 자동 가속 입력은 없다. 규칙 스택은 자체 정지 해제 판단을 따른다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
 
@@ -85,9 +87,21 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 
 처리 시간 배열을 쓰면 `execution.ets2_parity=false`, `policy_latency_ms=null`로 기록하고 `policy_service_samples`와 `policy_service_used`에 전체 길이와 실제 사용 수를 남긴다. `--summary-only`의 `episodes.jsonl`에서도 `age_ms`, `dropped`, `gate_frames`를 확인할 수 있다. `drive_events.stale`은 전환 횟수, `gate_frames.stale`은 해당 상태에 머문 제어 주기 수다.
 
-[공용 계획](../../ros2/src/ets2_autonomy/src/planning/planner_core.hpp)은 내비게이션 경로, 주변 차로, 교통, 근거리 격자를 별도 관측으로 받는다. 직접 제어의 차로 관측은 지도 제공기의 차로 파일과 교차로 곡선을 쓴다. 규칙 주행에서 수집하는 학습 표본은 그래프 차로를 쓴다. 도시 교통의 방향지시등은 AI의 진행 경로가 교차로에서 회전하는 방향과 진입 거리로 결정한다. 실제 게임의 관측값은 SDK가 제공한다. 도시 SIL에는 근거리 점유 격자나 야드 우회 작업자가 없다.
+[공용 계획](../../ros2/src/ets2_autonomy/src/planning/planner_core.hpp)은 내비게이션 경로, 주변 차로, 교통, 근거리 격자를 별도 관측으로 받는다. 직접 제어의 차로 관측은 지도 제공기의 차로 파일과 교차로 곡선을 쓴다. 규칙 주행에서 수집하는 학습 표본은 그래프 차로를 쓴다. 도시 교통의 방향지시등은 AI의 진행 경로가 교차로에서 회전하는 방향과 진입 거리로 결정한다. 실제 게임의 관측값은 SDK가 제공한다. 근거리 점유 격자는 `--static-world`를 줄 때 가상 라이다로 만든다. 야드 우회 작업자는 없다.
 
 [공용 주행 제어](../../ros2/src/ets2_autonomy/src/control/drive_core.hpp)는 차량마다 하나씩 두고 `DriveInput`의 시각에 맞춰 실행한다. GPU에서 여러 장면을 병렬로 계산하더라도 세계·차량 상태 갱신과 정책 추론만 묶고, 차로 전환이나 페달 결정은 각 차량의 코어가 수행한다.
+
+### 고정 물체와 가상 라이다
+
+```powershell
+apps\learn\.venv-cuda\Scripts\python apps/sim/python/city_strips.py objects --maps apps/sim/out/maps-s42 --strips s42-drive4-town
+```
+
+[지도 추출기](../../research/map_objects/README.md#경량-시뮬의-고정-물체)가 차로에서 40 m 안에 있는 건물, 벽, 울타리, 난간, 나무, 표지, 짐의 삼각형을 `<띠>.objects.bin`에 쓰고 띠 파일의 `static_world`에 적는다. `city_batch.py`는 이 항목이 있으면 `--static-world`를 붙인다.
+
+[고정 물체](src/city/static_world.hpp)는 바닥에서 0.5~4 m 높이만 차체와 견준다. 연석은 넘어가고, 표지나 고깔처럼 밀리는 물체는 `metrics.json`의 `static_world.knocked`에 남기고 지나간다. 벽에 닿으면 `collision`에 물체의 종류, 이름, 지도 번호를 적는다. 미래를 갈라 보는 `run_branches`도 같은 판정을 쓴다.
+
+[가상 라이다](src/city/near_sensor.hpp)는 게임의 라이다 3대와 같은 자리, 각도, 5 Hz로 광선을 쏘고, 게임과 같은 [점유 분석](../../ros2/src/ets2_autonomy/src/perception/occupancy.hpp)으로 격자를 만든다. 철망과 나뭇잎은 광선의 절반이 통과한다. 격자는 MPPI의 `near` 입력과 규칙 주행의 장애물 정지에 들어간다. V3 신경망의 입력에는 격자가 없으므로 `city_vec` 묶음 실행은 접촉만 판정한다.
 
 ## 녹화와 SIL 대조
 
@@ -140,7 +154,7 @@ $out = 'apps/sim/out/replay-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 
 ## 녹화한 구간을 정책으로 다시 달리기
 
-[구간 추출기](python/bag_replay.py)는 녹화에서 자율주행으로 달린 구간을 잘라 도시 SIL의 실행 계획으로 만든다. 지도는 설치된 게임 파일에서 새로 뽑으므로 `test-city` 외에 [지도 제공기](../../bridge/map_lane_provider/)와 게임이 필요하다.
+[구간 추출기](python/bag_replay.py)는 녹화에서 자율주행으로 달린 구간을 잘라 도시 SIL의 실행 계획으로 만든다. 지도는 설치된 게임 파일에서 새로 뽑으므로 `test-city` 외에 [지도 제공기](../../bridge/map_lane_provider/), 빌드한 [지도 물체 추출기](../../research/map_objects/README.md), 게임이 필요하다. 그 길의 고정 물체도 함께 넣는다.
 
 ```powershell
 $py = 'apps/learn/.venv-cuda/Scripts/python.exe'

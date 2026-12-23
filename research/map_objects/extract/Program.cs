@@ -1,6 +1,9 @@
 // Static map objects near a driven path, from the installed game (read only; the game process is never opened).
 //
 //   map_objects_extract --game <dir> --path <path.json> --out <raw.json> [--margin-m 25]
+//   map_objects_extract --game <dir> --path <path.json> --mesh <x.objects.bin> [--margin-m 60]
+//
+// --mesh writes the placed triangles instead (StaticMesh.cs): what a LiDAR on the path sees and a truck hits.
 //
 // path.json: {"points": [[x, y, z], ...]} in the ROS world (x = SCS X, y = -SCS Z, z = SCS Y). Every item with a
 // part within the margin of a point is written to raw.json, coordinates in the same frame, metres:
@@ -27,14 +30,15 @@ using Sign = TruckLib.ScsMap.Sign;
 
 var options = new Dictionary<string, string>();
 for (int i = 0; i + 1 < args.Length; i += 2) options[args[i]] = args[i + 1];
-if (!options.TryGetValue("--game", out var game) || !options.TryGetValue("--path", out var pathFile) || !options.TryGetValue("--out", out var outFile))
+options.TryGetValue("--mesh", out var meshFile);
+if (!options.TryGetValue("--game", out var game) || !options.TryGetValue("--path", out var pathFile) || (!options.TryGetValue("--out", out var outFile) && meshFile is null))
 {
     Console.Error.WriteLine("map_objects_extract --game <dir> --path <path.json> --out <raw.json> [--margin-m 25]");
     return 2;
 }
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-float margin = float.Parse(options.GetValueOrDefault("--margin-m", "25"));
+float margin = float.Parse(options.GetValueOrDefault("--margin-m", meshFile is null ? "25" : "60"));
 var watch = System.Diagnostics.Stopwatch.StartNew();
 
 var archives = new List<IHashFsReader>();
@@ -60,7 +64,7 @@ var mapFs = new AssetLoader(maps.ToArray());
 // Definition units: unit name -> attribute text (lists joined by ';').
 var defs = new Dictionary<string, Dictionary<string, string>>();
 static string Text(object? v) => v is string s ? s : v is System.Collections.IEnumerable e ? string.Join(";", e.Cast<object>().Select(o => Text(o))) : v?.ToString() ?? "";
-foreach (var file in fs.GetFiles("/def/world/").Where(f => Regex.IsMatch(Path.GetFileName(f), @"^(prefab|model|sign|curve_model|building_scheme|building_model|railing|road_\w+)\b") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
+foreach (var file in fs.GetFiles("/def/world/").Where(f => Regex.IsMatch(Path.GetFileName(f), @"^(prefab|model|sign|curve_model|building_scheme|building_model|vegetation_model|railing|hinge|road_\w+)\b") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
 {
     try
     {
@@ -168,6 +172,13 @@ List<object> Pieces(Model model, string look, string variant, Func<Vector3, Vect
         }
     }
     return pieces;
+}
+
+if (meshFile is not null)
+{
+    StaticMesh.Write(meshFile, map, path, margin, fs, Load, Def, Linked, Textures, VisibleParts);
+    Console.Error.WriteLine($"{meshFile} ({watch.ElapsedMilliseconds} ms)");
+    return 0;
 }
 
 var prefabs = new List<object>();
@@ -295,8 +306,8 @@ static object? Box(Model? m) => m is null ? null : new
     max = new[] {m.BoundingBox.End.X, m.BoundingBox.End.Y, m.BoundingBox.End.Z},
 };
 
-Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outFile))!);
-File.WriteAllText(outFile, JsonSerializer.Serialize(new
+Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outFile!))!);
+File.WriteAllText(outFile!, JsonSerializer.Serialize(new
 {
     format = "ets2-map-objects-raw", margin_m = margin, path_points = path.Count, counts, prefabs, models, lines, roads,
 }));

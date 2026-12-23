@@ -116,7 +116,7 @@ if(Python3_FOUND)
   set_property(TEST ProfileChain APPEND PROPERTY LABELS "실행 구간별 소요 시간 집계")
 endif()
 
-add_library(ets2sim_city STATIC src/city/city_options.cpp src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/recorded_traffic.cpp src/city/lane_source.cpp src/city/city_sim.cpp)
+add_library(ets2sim_city STATIC src/city/city_options.cpp src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/recorded_traffic.cpp src/city/lane_source.cpp src/city/static_world.cpp src/city/near_sensor.cpp src/city/city_sim.cpp)
 target_include_directories(ets2sim_city PUBLIC src)
 target_link_libraries(ets2sim_city PUBLIC ets2sim_core sim_lcc_controller)
 target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}" ETS2_REPO="${REPO}")
@@ -186,10 +186,11 @@ foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress Cit
              CityAiKeepsOffNoVehicleRoads CityAiFollowsThroughJunction CityRecordedTraffic CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch
              CityDirectKeepsTheTargetLane CityDirectDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSignalHold CityDirectSearchStop
-             CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse CityRecordedStart)
+             CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse CityRecordedStart CityStaticWorld)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 set_property(TEST CityRecordedStart APPEND PROPERTY LABELS "실측 시작 자세와 적용 조향 보존 및 다음 표지에서 SDK 제한속도 교체" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityStaticWorld APPEND PROPERTY LABELS "길을 막은 고정 물체 앞 정지와 접촉 판정, 지붕과 턱 통과" "통합 시험" REQ-ETS-STATIC-WORLD)
 set_property(TEST CityRouteProgress APPEND PROPERTY LABELS "교차하는 GPS 경로에서 남은 거리 연속성과 새 경로 반영" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityRouteExit APPEND PROPERTY LABELS "출구와 연결되지 않는 차로의 경로 표시와 목적지 정지선 판정" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityGraphOffset APPEND PROPERTY LABELS "두 진입 차로의 이음과 도로 이탈, 대기한 부스의 차단기 개방 구분" "통합 시험" REQ-ETS-TRAJECTORY REQ-ETS-TOLL)

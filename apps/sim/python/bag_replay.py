@@ -2,7 +2,7 @@
 
 주변 차량은 기록된 경로와 시각을 따르고 트럭만 정책이 몬다. 트럭이 길을 막을 때만 주변 차가
 속도를 줄인다. 신호는 기록된 주기와 그 순간의 위상을, 트럭은 기록된 자세와 속도, 기어,
-조향, 질량을 쓴다. 도로는 기록된 경로를 게임 지도에서 잘라 만든다.
+조향, 질량을 쓴다. 도로와 고정 물체는 기록된 경로를 게임 지도에서 잘라 만든다.
 
     python apps/sim/python/bag_replay.py bridge/recordings/<세션>/bag <폴더> --at 200 260 --seconds 60
 
@@ -248,6 +248,9 @@ def extract(bag, folder, at, seconds, game, cache, *, margin_m=500.):
                 raise
     if strip is None:
         raise ValueError("트럭이 선 도로를 게임 지도에서 만들지 못했습니다.")
+    maps = folder/f"map-{item}"
+    strips.objects(argparse.Namespace(maps=maps, strips=name, jobs=1, game=game, dotnet=strips.DEFAULT_DOTNET, force=False))
+    strip = json.loads((maps/f"{name}.strip.json").read_text(encoding="utf8"))
     length = min(seconds, math.floor(10*driven[-1][0])/10)
     paths = dict(traffic=folder/"traffic.json", signals=folder/"signals.json")
     paths["traffic"].write_text(json.dumps(dict(source=str(bag), at_s=at, duration_s=length, speed_limits=limits, tracks=tracks),
@@ -264,9 +267,9 @@ def extract(bag, folder, at, seconds, game, cache, *, margin_m=500.):
         args += ["--mass-kg", f"{start['mass']:.0f}"]
     if start["limit"] > 0:
         args += ["--start-limit-kmh", f"{start['limit']*3.6:.3f}", "--speed-offset-percent", "9"]
-    for key in ("graph", "junctions", "route"):
+    for key in ("graph", "junctions", "route", "static_world"):
         if strip.get(key):
-            args += ["--"+key, strip[key]]
+            args += ["--"+key.replace("_", "-"), strip[key]]
     print(f"{name}: 주변 차 {len({t['id'] for t in tracks})}대, 신호 {len(plans)}개"
           f"{'' if agreement is None else f' (기록과 일치 {agreement:.1%})'}, {length:g}초")
     return dict(name=name, base=name, strip=name, case="recorded", lane=0, route_kind="own", turn="own", overtake="auto",

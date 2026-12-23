@@ -710,6 +710,78 @@ city::CityConfig ego_config(const std::filesystem::path& dir,const std::string& 
     return cfg;
 }
 
+// 도로를 가로지르는 y -6~6의 판. 추출기가 쓰는 파일 형식 그대로 저장한다.
+struct Plate {std::string name;double x,low,high;bool solid=true,dynamic=false;std::string layer="opaque";};
+std::string write_plates(const std::filesystem::path& file,const std::vector<Plate>& plates) {
+    const double ox=-100,oy=20,oz=3;
+    json objects=json::array();std::vector<float> v;
+    for(const auto& p:plates) {
+        const int first=int(v.size()/9);
+        const double corners[4][2]{{-6,p.low},{6,p.low},{6,p.high},{-6,p.high}};
+        for(const int k:{0,1,2,0,2,3}) for(const double c:{p.x-ox,corners[k][0]-oy,corners[k][1]-oz}) v.push_back(float(c));
+        objects.push_back({{"source","model"},{"uid",p.name},{"name",p.name},{"layer",p.layer},{"solid",p.solid},{"dynamic",p.dynamic},{"first",first},{"count",2}});
+    }
+    const std::string header=json{{"origin",{ox,oy,oz}},{"triangles",v.size()/9},{"objects",objects}}.dump();
+    std::ofstream out(file,std::ios::binary);
+    const std::int32_t length=std::int32_t(header.size());
+    out<<"ETS2OBJ1";out.write(reinterpret_cast<const char*>(&length),sizeof length);out<<header;
+    out.write(reinterpret_cast<const char*>(v.data()),std::streamsize(v.size()*sizeof(float)));
+    return file.string();
+}
+
+// 길을 막은 벽 앞에서는 가상 라이다로 보고 서고, 라이다가 없으면 벽에 닿는 자리에서 주행이 끝난다.
+// 지붕(4.6 m)과 턱(0.15 m)은 지나가고, 밀리는 고깔은 기록만 남긴다.
+void CityStaticWorld() {
+    const auto dir=folder("static_world");
+    const Plate roof{"roof",-150,4.6,6},curb{"curb",-120,0,.15},wall{"wall",-80,0,2.5};
+    const auto world=city::StaticWorld::load(write_plates(dir/"rays.bin",{{"fence",-100,0,2,false,false,"porous"},{"proxy",-105,0,2,true,false,"proxy"},wall}));
+    const auto from=world->local(-110,1,1);
+    const auto fence=world->cast(from,{1,0,0},50),behind=world->cast(from,{1,0,0},50,true);
+    CHECK(fence && behind && !world->cast(from,{-1,0,0},50) && !world->cast(from,{1,0,0},9));
+    if(fence) CHECK_NEAR(fence->distance,10,1e-4);
+    if(behind) CHECK_NEAR(behind->distance,30,1e-4);
+    // 위로 10% 오르는 6 m 상자의 앞 끝은 0.3 m 높다: 2.5 m 벽은 바닥에서 2.2 m까지만 겹친다.
+    CHECK(world->touches({-83.01,0,0,6,2.5},0,0,.5,4)<0 && world->touches({-82.9,0,0,6,2.5},0,0,2.4,4)>=0);
+    CHECK(world->touches({-82.9,0,0,6,2.5},0,.1,2.4,4)<0);
+
+    auto cfg=ego_config(dir,crossing(),json::array());
+    // 3.07 m 높이의 앞 라이다는 13°까지만 내려다봐, 6 m 앞의 1.2 m 벽은 보이지 않는다.
+    for(const auto& [file,height]:{std::pair{"low.bin",1.2},{"road.bin",2.5}}) {
+        cfg.static_world=write_plates(dir/file,{roof,curb,{"wall",-80,0,height}});
+        city::CitySim sim(cfg);
+        sim.reset();
+        while(sim.time()<90 && sim.step()) {}
+        const double front=sim.ego().x+4.658;
+        std::printf("stopped with the front bumper %.2f m before the %.1f m wall\n",-80-front,height);
+        CHECK(sim.metrics().collisions==0 && sim.ego().v<.05);
+        CHECK(front<-80 && front>-95);
+    }
+    {
+        // 갈라 본 미래는 앞범퍼가 벽을 넘는 4.02초에 부딪히고, 원래 주행의 격자와 상태는 그대로다.
+        auto near=cfg;
+        near.static_world=write_plates(dir/"near.bin",{{"wall",-160,0,2.5}});
+        city::CitySim sim(near),control(near);
+        for(auto* p:{&sim,&control}) {p->reset();for(int i=0;i<25;++i) p->step();}
+        const double travel=-160-(sim.ego().x+4.658)-.001;
+        const auto fork=sim.run_branches(json::array({json{{4.,travel,0.,0.,travel/4},{8.,2*travel,0.,0.,travel/4}}}));
+        CHECK(fork.at("candidates").at(0).at("collision")==true);
+        CHECK_NEAR(fork.at("candidates").at(0).at("first_col_s").get<double>(),4.02,1e-8);
+        for(int i=0;i<200;++i) {
+            CHECK(sim.step()==control.step());
+            CHECK(sim.ego().x==control.ego().x && sim.ego().v==control.ego().v && sim.decision()==control.decision());
+        }
+    }
+    cfg.near_grid=false;
+    cfg.static_world=write_plates(dir/"cone.bin",{roof,curb,{"cone",-100,0,.7,true,true},wall});
+    city::CitySim sim(cfg);
+    sim.reset();
+    while(sim.step()) {}
+    const auto& m=sim.metrics();
+    CHECK(m.end_reason=="collision" && m.collision.value("name","")=="wall" && m.collision.value("part","")=="tractor");
+    CHECK_NEAR(sim.ego().x+4.658,-80,.3);
+    CHECK(m.knocked.size()==1 && m.knocked.contains("cone"));
+}
+
 // 4.5 m 어긋난 두 진입 차로가 같은 요금소 곡선으로 합류한다. 두 번째 곡선에서도
 // 지도 공급기가 연결한 중심선을 따라야 하고, 실제 도로 바깥을 차로로 인정해선 안 된다.
 void CityGraphOffset() {
@@ -2593,7 +2665,7 @@ int main(int argc,char** argv) {
         {"CityGraphOffset",CityGraphOffset},{"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSignalHold",CityDirectSignalHold},{"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
-        {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},{"CityRecordedStart",CityRecordedStart},
+        {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},{"CityRecordedStart",CityRecordedStart},{"CityStaticWorld",CityStaticWorld},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityOpenRoadQuality",CityOpenRoadQuality},{"CityTollPassage",CityTollPassage},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},

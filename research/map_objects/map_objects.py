@@ -403,13 +403,13 @@ def road_objects(r):
             if not box:
                 continue
             lo, hi = box["min"], box["max"]
-            line = offset_line(r["points"], sign * (half + shoulder + rail["offset"]))
+            line = offset_line(r["points"], sign * (num("road_offset") + rail["offset"]))
             if line is None:
                 continue
             poly = band(line[0], float(np.clip((hi[0] - lo[0]) / 2, 0.1, 1.0)))
             out.append(entry(item_kind(rail["pmd"]) if item_kind(rail["pmd"]) != "object" else "barrier", "road_railing", r["uid"],
                              f"railing {rail['model']} {rail['pmd']}", (poly, []), float(np.median(line[0][:, 2])), max(lo[1], 0.0), hi[1],
-                             note="road edge + shoulder + railing offset"))
+                             note="railing offset from road_offset beside the road reference line"))
         for mdl in s["models"]:
             box = mdl.get("box")
             if not box or mdl["distance"] <= 0:

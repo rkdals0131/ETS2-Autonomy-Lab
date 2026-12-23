@@ -8,12 +8,17 @@ and the planner changes lanes for them.
   city_strips.py cut  --route <file> --out <x.route.json> [--from-item a] [--to-item b]
   city_strips.py make --route <file> --name <n> --maps <dir> [--from-item a] [--to-item b]
                       [--provider <dll>] [--game <folder>] [--dotnet <exe>] [--sdmap-cache <bin>]
+  city_strips.py objects --maps <dir> --strips a,b [--jobs 2] [--force]
   city_strips.py c1route --graph <C1> --junctions <dump> --name <n> --maps <dir> [--signals <plans>]
   city_strips.py info --strip <maps>/<n>.strip.json
 
 make writes <maps>/<n>.route.json (the cut route), <n>.json (C1), <n>.junctions.json (prefab dump)
 and <n>.strip.json (paths, start poses per lane of the first road, lane counts). The provider is
 only run, never changed. Items are cut at item boundaries; gaps (ferries) end a cut.
+
+objects writes <maps>/<n>.objects.bin, the triangles of the map's static objects within 40 m of the strip's
+lanes (research/map_objects/extract --mesh), and names it in the strip file; city_batch.py gives it to
+sim_city --static-world.
 
 c1route is for a strip exported without a route (the walker's default choices): the route file is
 the strip's own path, built from the C1 graph and the dump (prefab uid, entry node, exit node: the
@@ -31,6 +36,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -366,6 +373,45 @@ def make(args) -> dict:
     return strip
 
 
+EXTRACTOR = ROOT / "research/map_objects/build/extract/Release/net10.0/map_objects_extract.dll"
+OBJECTS_MARGIN_M = 40   # the LiDAR grid reaches 20 m to each side
+
+
+def lane_points(graph: dict, step_m: float = 10.0) -> list[list[float]]:
+    """One lane point per step_m cube: where the static objects are wanted."""
+    seen: dict[tuple, list[float]] = {}
+    for lane in graph["lanes"]:
+        for p in lane["points"]:
+            seen.setdefault(tuple(round(v / step_m) for v in p[:3]), p[:3])
+    return list(seen.values())
+
+
+def objects(args) -> list[str]:
+    """Write <n>.objects.bin (the static map objects near the strip's lanes) for the strips and name it in <n>.strip.json."""
+    maps = Path(args.maps)
+
+    def one(name: str) -> str | None:
+        f = maps / f"{name}.strip.json"
+        strip = json.loads(f.read_text(encoding="utf-8"))
+        out = maps / f"{name}.objects.bin"
+        if out.exists() and strip.get("static_world") and not args.force:
+            return None
+        graph = json.loads((ROOT / strip["graph"]).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "path.json"
+            path.write_text(json.dumps({"points": lane_points(graph)}), encoding="utf-8")
+            part = out.with_suffix(".part")
+            run([str(args.dotnet), str(EXTRACTOR), "--game", args.game, "--path", str(path), "--mesh", str(part), "--margin-m", str(OBJECTS_MARGIN_M)])
+            part.replace(out)
+        strip["static_world"] = out.resolve().relative_to(ROOT).as_posix()
+        f.write_text(json.dumps(strip, indent=1), encoding="utf-8", newline="\n")
+        print(name, out.stat().st_size // 1_000_000, "MB", flush=True)
+        return name
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        return [n for n in pool.map(one, args.strips.split(",")) if n]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -390,6 +436,13 @@ def main() -> int:
     r.add_argument("--signals", default=None)
     r.add_argument("--name", required=True)
     r.add_argument("--maps", required=True)
+    o = sub.add_parser("objects")
+    o.add_argument("--maps", required=True)
+    o.add_argument("--strips", required=True)
+    o.add_argument("--jobs", type=int, default=2)
+    o.add_argument("--game", default=DEFAULT_GAME)
+    o.add_argument("--dotnet", default=str(DEFAULT_DOTNET))
+    o.add_argument("--force", action="store_true")
     i = sub.add_parser("info")
     i.add_argument("--strip", required=True)
     args = ap.parse_args()
@@ -400,6 +453,8 @@ def main() -> int:
         print(json.dumps(cut["cut"] | {"length_m": cut["length_m"], "items": len(cut["items"])}))
     elif args.cmd == "make":
         make(args)
+    elif args.cmd == "objects":
+        objects(args)
     elif args.cmd == "c1route":
         graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
         route = c1_route(graph, json.loads(Path(args.junctions).read_text(encoding="utf-8")))

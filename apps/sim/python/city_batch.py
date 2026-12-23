@@ -81,6 +81,8 @@ def plan(args) -> list[dict]:
             base += ["--junctions", s["junctions"]]
         if s.get("signals"):
             base += ["--signals", s["signals"]]
+        if s.get("static_world"):
+            base += ["--static-world", s["static_world"]]
         for base_seed in _seeds(args.seeds):
             for ri, (kind, route, opts) in enumerate(routes):
                 # --traffic-per-route: each route its own traffic (seed 1000 x seed + route index), so a turn

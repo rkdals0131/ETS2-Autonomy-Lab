@@ -24,7 +24,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     for(int i=0;i<argc;++i) {
         std::string a=argv[i];
         if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
-        static const std::vector<std::string> flags{"--closed-tolls","--no-traffic","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
+        static const std::vector<std::string> flags{"--closed-tolls","--no-traffic","--no-near-grid","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
                                                     "--turn-conflicts","--junction-c9","--make-room","--ets2-parity","--direct-control"};
         if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
         if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
@@ -104,6 +104,9 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
         if(!cfg.closed_tolls || !std::isfinite(cfg.manual_toll_delay_s) || cfg.manual_toll_delay_s<0)
             throw std::invalid_argument("--manual-toll-delay-s requires --closed-tolls and a nonnegative delay");
     }
+    cfg.static_world=get("--static-world");
+    // 도시 풀의 관측에는 격자가 없어 접촉만 본다.
+    cfg.near_grid=!batch && !opt.count("--no-near-grid");
     cfg.recorded_traffic=get("--recorded-traffic");
     if(!cfg.recorded_traffic.empty() && (!opt.count("--no-traffic") || !cfg.injections.empty()))
         throw std::invalid_argument("--recorded-traffic needs --no-traffic and no --inject");
