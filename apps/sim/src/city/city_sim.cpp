@@ -8,6 +8,7 @@
 #include "planning/lane_files.hpp"
 #include "planning/mppi_scene.hpp"
 #include "planning/planner_debug.hpp"
+#include "planning/zone_detour_runner.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
@@ -323,6 +324,8 @@ void CitySim::reset() {
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
     near_={};near_travelled_=0;
+    zone_=static_world_ && cfg_.near_grid?std::make_unique<planning::ZoneDetourRunner>(control::rig_model_for_tag_axle(cfg_.tag_down),
+        planning::ZoneDetourSettings{},near_.map().settings()):nullptr;
     road_grade_.reset();grade_=0;
     powertrain_.reset(v_,cfg_.start_gear,cfg_.rig_mass_kg,cfg_.trailer,cfg_.tag_down,cfg_.actuation_delay_ms/1000,control_dt);
     policy_clock_={};policy_clock_.latency=std::llround(cfg_.policy_latency_ms*1e6);
@@ -979,7 +982,15 @@ void CitySim::sense_near() {
         const double s0=lane->ego_projection(x_,y_,lane->progress,20,yaw_).s;
         for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=1) {const auto q=lane->at(s);path.push_back({q.x,q.y});}
     } else for(double s=0;s<=120;s+=1) path.push_back({x_+s*std::cos(yaw_),y_+s*std::sin(yaw_)});
-    near_.update(t_,*static_world_,{x_,y_,base_z(),yaw_,grade_,cfg_.trailer?yaw_-hitch_:NAN,rig},objects_,path);
+    // 녹화한 라이다 점에서 잰 닫힌 팔: 차단기 자리에서 0.35 m 뒤, 왼쪽 2.25 m부터 오른쪽 0.45 m까지, 높이 0.92~1.16 m.
+    std::vector<NearSensor::Bar> arms;
+    for(const auto& gate:gates_) {
+        const auto& b=graph_.signals[gate.index];
+        if(signals_.at(gate.index,t_).state!=Signals::BarrierOpen)
+            arms.push_back({{b.x+.35*std::cos(b.yaw)-.9*std::sin(b.yaw),b.y+.35*std::sin(b.yaw)+.9*std::cos(b.yaw),b.yaw,.1,2.7},.92,1.16});
+    }
+    near_.update(t_,*static_world_,{x_,y_,base_z(),yaw_,grade_,cfg_.trailer?yaw_-hitch_:NAN,rig},objects_,arms,path);
+    if(zone_) zone_->on_grid(near_.frame(),t_);
     near_travelled_=travelled_;
     metrics_.near_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
@@ -1301,7 +1312,20 @@ void CitySim::control() {
     if(cfg_.closed_tolls) input.activate_requests=P.c.toll.presses;
     const auto previous_gate=P.out.why;
     const bool wide=!P.out.junction.wide.empty();
+    input.zone_t=t_;
+    if(zone_) input.zone=[this](const control::RigModel& rig,const planning::ZoneRunnerInput& in) {
+        zone_->set_model(rig);
+        auto out=zone_->step(in);
+        zone_->wait_for_pending();               // 같은 시드가 같은 결과를 내도록 작업은 다음 주기 전에 끝난다.
+        return out;
+    };
     P.out=drive_tick(P.drive,input,applied);
+    if(P.out.zone_ended) zone_->detour_ended(*P.out.zone_ended);
+    if(log_ && zone_) {
+        std::istringstream lines(P.out.log);
+        for(std::string line;std::getline(lines,line);) if(line.starts_with("Zone detour"))
+            log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","zone detour"},{"log",line}}.dump()<<"\n";
+    }
     // Count entries, not the duration at 50 Hz. Use the same diagnostic as
     // drive.log for file swaps, including the case where the old path is kept.
     if(P.out.log.find("Lane file belongs to another path")!=std::string::npos) ++P.events["lane_file_other_path"];

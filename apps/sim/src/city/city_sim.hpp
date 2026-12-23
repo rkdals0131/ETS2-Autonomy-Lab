@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+namespace planning {class ZoneDetourRunner;}
+
 namespace city {
 
 struct CityConfig {
@@ -380,6 +382,7 @@ public:
 private:
     CitySim(const CitySim& src,CitySim* previous);
     struct Planner;std::unique_ptr<Planner> planner_;
+    std::unique_ptr<planning::ZoneDetourRunner> zone_;   // 가상 라이다 격자가 있을 때만. 분기한 미래에는 없다.
     std::unique_ptr<LiveMap> live_;
     std::unique_ptr<LaneSource> lanes_;
     struct Log;std::unique_ptr<Log> log_;

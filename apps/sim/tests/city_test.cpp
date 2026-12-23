@@ -3,6 +3,7 @@
 // crossing in the C1 format (no game, no provider: the ego's lane file is written here and served
 // by StaticLaneSource). The crossing: a west-east road through prefab "abc" (curve 0) and a
 // south-north road through it (curve 1), crossing at the origin; roads 290 m long each side.
+#include "city/near_sensor.hpp"
 #include "city/city_sim.hpp"
 #include "city/drive_adapter.hpp"
 #include "city/planner_adapter.hpp"
@@ -743,6 +744,20 @@ void CityStaticWorld() {
     // 위로 10% 오르는 6 m 상자의 앞 끝은 0.3 m 높다: 2.5 m 벽은 바닥에서 2.2 m까지만 겹친다.
     CHECK(world->touches({-83.01,0,0,6,2.5},0,0,.5,4)<0 && world->touches({-82.9,0,0,6,2.5},0,0,2.4,4)>=0);
     CHECK(world->touches({-82.9,0,0,6,2.5},0,.1,2.4,4)<0);
+
+    // 녹화한 톨게이트의 닫힌 팔(길이 2.7 m)에는 31.4 m 앞에서 스캔마다 1 m에 약 18점이 찍히고, 8.4 m 앞에서는 라이다 아래로 숨는다.
+    for(const auto& [ahead,seen]:{std::pair{31.4,true},{8.4,false}}) {
+        const auto road=city::StaticWorld::load(write_plates(dir/"arm.bin",{roof}));
+        const auto rig=control::rig_model_for_tag_axle(true);
+        const double x=-100-ahead;
+        std::vector<std::array<double,2>> path;
+        for(int k=0;k<=120;++k) path.push_back({x+k,0.});
+        city::NearSensor sensor;
+        sensor.update(0,*road,{x,0,0,0,0,NAN,rig},{},{{{-100,.9,0,.1,2.7},.92,1.16}},path);
+        const auto on=std::ranges::count_if(sensor.points(),[](const auto& p) {return std::abs(p.x+100)<.1 && p.z>.9 && p.z<1.2;});
+        CHECK_NEAR(double(on),seen?18*2.7:0,seen?10:0);
+        if(seen) CHECK_NEAR(sensor.blocked_m(),ahead,.3);
+    }
 
     auto cfg=ego_config(dir,crossing(),json::array());
     // 3.07 m 높이의 앞 라이다는 13°까지만 내려다봐, 6 m 앞의 1.2 m 벽은 보이지 않는다.
