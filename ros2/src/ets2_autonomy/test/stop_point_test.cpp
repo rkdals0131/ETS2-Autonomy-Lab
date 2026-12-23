@@ -31,6 +31,17 @@ TEST(StopPoint,VirtualLeadPlacement) {
     EXPECT_NE(lane_end_lead_id,stop_point_lead_id);
 }
 
+TEST(StopPoint,CreepPastTheStopPositionEndsBeforeTheLine) {
+    // An amber told late in the simulator: 0.63 m/s, 0.4 m left to the line, the ACC asking for 0.33 m/s^2
+    // only. A stop in half of what is left takes 0.63^2/0.4 = 0.992 m/s^2.
+    StopPointBrake brake;
+    const double gap=.4+acc_standstill_gap_m-2;
+    EXPECT_NEAR(brake.update(true,gap,.63,2,-.33,false,3),-.992,1e-3);
+    // Before the stop position at this speed, or with the ACC braking harder, nothing.
+    EXPECT_TRUE(std::isnan(StopPointBrake{}.update(true,acc_standstill_gap_m+.4,.63,2,-.1,false,3)));
+    EXPECT_TRUE(std::isnan(StopPointBrake{}.update(true,gap,.63,2,-1.2,false,3)));
+}
+
 TEST(StopPoint,InForceUntilCancelledOnItsPathOnly) {
     StopPointState stops;
     // No message at all: nothing, ever.

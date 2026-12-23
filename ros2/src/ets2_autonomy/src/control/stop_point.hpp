@@ -172,9 +172,13 @@ public:
     // acceleration request, NaN none.
     double update(bool stop_lead,double gap,double v,double margin,double last_a_des,bool emergency,double limit) {
         const bool own=!(std::isfinite(given_) && last_a_des==given_);
-        if(!stop_lead || emergency || !(std::isfinite(v) && v>=stop_assist_mps)) {on_=false;return NAN;}
-        const double need=stop_line_decel(v,gap-acc_standstill_gap_m+margin,margin);
-        if(!on_ && own && last_a_des<0 && need>-last_a_des && need>approach_decel_mps2) {on_=true;own_=last_a_des;}
+        const double line=gap-acc_standstill_gap_m+margin;
+        // Rolling on past the stop position the ACC lets the truck creep over the line: half of what is left
+        // to the line is the room then.
+        const bool past=std::isfinite(v) && v>=.1 && v<stop_assist_mps && line>0 && line<margin;
+        if(!stop_lead || emergency || !(past || (std::isfinite(v) && v>=stop_assist_mps))) {on_=false;return NAN;}
+        const double need=past?v*v/line:stop_line_decel(v,line,margin);
+        if(!on_ && own && last_a_des<0 && need>-last_a_des && (past || need>approach_decel_mps2)) {on_=true;own_=last_a_des;}
         if(on_ && !(need>-own_)) on_=false;
         if(!on_) return NAN;
         given_=-std::min(need,limit);
