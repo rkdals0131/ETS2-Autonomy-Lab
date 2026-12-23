@@ -645,7 +645,8 @@ inline int lane_end_side(const World& w,double range_m,double signal_m=0,int hol
 }
 
 // The first vehicle ahead on a lane (in it and going its way as lane_gap counts them, on the
-// truck's level) whose rear is 0 to range m ahead of the front bumper and that the truck, picking up
+// truck's level; up to one and a half lanes to its right, too, where the lane is the road's rightmost by
+// the time that vehicle has driven within_s: an entry joins it there) whose rear is 0 to range m ahead of the front bumper and that the truck, picking up
 // speed towards its set speed at free_accel_mps2, comes up to (lane_gap's distance ahead) within
 // within_s; its id, none when there is none. AI trailers are boxes of their own (their tractor's speed).
 inline std::optional<uint64_t> vehicle_reached_ahead(const World& w,const LanePath& lane,double range,double within_s,double free_accel_mps2) {
@@ -654,9 +655,11 @@ inline std::optional<uint64_t> vehicle_reached_ahead(const World& w,const LanePa
     const double way=v*within_s+free_accel_mps2*up*(within_s-up/2);
     for(const auto& a:w.objects) {
         const auto p=lane.project(a.x,a.y,std::max(0.0,s-50),s+w.gap_front_m+range+50);
-        if(!(p.d<=(lane.width+a.width)/2) || other_level(a,w.z,w.grade,p.s-s) || p.segment+1>=lane.points.size()) continue;
+        const auto lanes=lane.lanes_at(p.s+lane.start_s+std::max(0.,a.speed)*within_s);
+        const bool entry=p.offset<0 && p.d<=1.5*lane.width && lanes.rank>=0 && lanes.rank==lanes.count-1;
+        if(!(entry || p.d<=(lane.width+a.width)/2) || other_level(a,w.z,w.grade,p.s-s) || p.segment+1>=lane.points.size()) continue;
         const auto& A=lane.points[p.segment];const auto& B=lane.points[p.segment+1];
-        if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=0) continue;
+        if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=(entry?.7:0)) continue;
         const double ahead=p.s-a.length/2-(s+w.gap_front_m);
         if(ahead>=0 && ahead<=range && way-a.speed*within_s>ahead-(5+.5*v)) return a.id;
     }

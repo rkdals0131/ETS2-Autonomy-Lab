@@ -42,6 +42,12 @@ struct LanePath {
     struct RouteNeed {double s;std::vector<int> lanes_ok;int lane;double leave_s=NAN;std::string prefab,exit_node;};
     int lane_rank=-1,lane_count=-1;
     std::vector<LaneCount> lane_counts;
+    // The lane's rank from the left and the count at provider path s.
+    LaneCount lanes_at(double s) const {
+        LaneCount out{0,lane_rank,lane_count};
+        for(const auto& c:lane_counts) {if(c.s>s) break;out=c;}
+        return out;
+    }
     std::vector<RouteNeed> route_needs;
     // The provider has already chosen a truck arm on this path. Reserve
     // the approach to the fan-out for settling onto its centreline. A

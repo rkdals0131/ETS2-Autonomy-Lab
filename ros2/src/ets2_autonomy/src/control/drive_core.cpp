@@ -37,6 +37,7 @@ struct DriveEpoch {
     LccMpc lcc_mpc;
     RoadGrade grade;
     acc_leads::LeadChoice lead_choice;
+    cut_in::History traffic_history;
     acc_leads::HoldRelease hold_release;
     LeadTracker::Lead last_lead;
     StopPointBrake stop_brake;
@@ -846,7 +847,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // From an infinite target, then the lower of it and the target so far (the same as from the
         // target so far): the PID's lead cap on its own for the record. The nearest vehicle alone;
         // the virtual car is weighed against it below.
-        auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade},follow,
+        traffic_history.update(frame.t,frame.actors);
+        auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade,merge.has_value(),&traffic_history,frame.t},follow,
                                {std::numeric_limits<double>::infinity(),std::nullopt,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),0});
         if(!mpc && std::isfinite(found.speed_target)) dbg.caps.set(drive_debug::Lead,found.speed_target);
         speed_target=std::min(speed_target,found.speed_target);
@@ -985,6 +987,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             const double brake=stop_brake.update(acc_run && lead.valid && lead.id==stop_point_id,lead.gap_m,frame.speed,settings->stop_margin_m,
                                                  acc_mpc.output().a_des_mps2,acc_mpc.output().mode==AccMpc::Emergency,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg));
             if(std::isfinite(brake)) in.accel_request_mps2=brake;
+            if(const double overlap=acc_leads::overlap_brake(dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,frame.speed,
+                                                             AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg));std::isfinite(overlap))
+                in.accel_request_mps2=std::isfinite(in.accel_request_mps2)?std::min(in.accel_request_mps2,overlap):overlap;
             if(stop_brake.on() && !was) log<<"ACC braking for the stop point at "<<-brake<<" m/s^2 (the MPC asked "<<stop_brake.own()<<", "<<lead.gap_m<<" m gap at "<<frame.speed<<" m/s)"<<'\n';
         }
         in.engine_rpm=frame.engine_rpm;in.gear=frame.gear;

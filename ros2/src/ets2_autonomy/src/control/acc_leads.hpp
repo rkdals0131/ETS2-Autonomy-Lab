@@ -99,6 +99,13 @@ inline double protect_vehicle(double request,double gap,double lead_speed,double
     return request;
 }
 
+// The generated ACC reads a bumper gap of 0 or less as no lead and cruises on: a vehicle that already
+// overlaps the front bumper gets protect_vehicle's braking instead. NaN: none is needed.
+inline double overlap_brake(double gap,double lead_speed,double ego_speed,double brake_limit=AccMpc::comfort_decel_mps2) {
+    const double brake=gap>0?INFINITY:protect_vehicle(INFINITY,gap,lead_speed,ego_speed,brake_limit);
+    return std::isfinite(brake)?brake:NAN;
+}
+
 // A lead goes to the ACC if moving, or stopped within stopped_lead_range.
 inline bool lead_given(double gap,double lead_speed,double v,uint8_t mode,double th,bool followed=false) {
     if(!std::isfinite(gap)) return false;

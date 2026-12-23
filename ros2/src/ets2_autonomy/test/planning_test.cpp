@@ -329,6 +329,20 @@ TEST(BehaviorTree,KeepRightWaitsForTheRightLaneToBeClearOfSlowerVehicles) {
     EXPECT_EQ(r.run(0,100),60);
 }
 
+/// 진입로의 느린 차가 우측 차로로 들어오기 전에는 그 차로로 복귀하지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-cut-in)
+TEST(BehaviorTree,KeepRightWaitsForAnEntryBesideTheRightLane) {
+    // 54 km/h on a lane right of the right lane that ends 60 m ahead of it.
+    const auto start=[](int count_after) {
+        KeepRightPlanner p("auto");
+        p.c.w.right->lane_rank=1;p.c.w.right->lane_count=3;p.c.w.right->lane_counts={{p.c.w.right->start_s+170,1,count_after}};
+        p.c.w.objects={{5,110,-7,0,15,5,2}};
+        return p.run(0,100);
+    };
+    EXPECT_EQ(start(2),-1);
+    EXPECT_EQ(start(3),60);   // the lane goes on: the vehicle stays in it
+}
+
 /// @brief 경로를 벗어나는 우측 복귀 방지
 TEST(BehaviorTree,KeepRightNotAgainstTheRoute) {
     KeepRightPlanner p("auto");

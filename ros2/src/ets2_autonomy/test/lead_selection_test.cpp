@@ -54,6 +54,60 @@ TEST(LeadSelection,BrakeForStoppedCarAtIdle) {
     EXPECT_EQ(acc.output().throttle,0);
 }
 
+/// 회전교차로에서 앞 모서리에 걸쳐 선 차의 범퍼 간격이 음수일 때 정속 주행으로 다가가지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
+TEST(LeadSelection,StoppedCarOverlapsTheFrontBumper) {
+    // The bumper gap and the truck's speed 1.5, 1.1 and 0.3 s before a contact in the simulator.
+    for(const auto [gap,speed]:{std::array{-1.8,.33},std::array{-2.0,.51},std::array{-2.5,.86}}) {
+        AccMpc acc;AccMpc::Input in;
+        in.enable=true;in.set_speed_mps=8;in.ego_speed_mps=speed;in.gear=1;in.engine_rpm=900;
+        in.lead_valid=true;in.lead_gap_m=gap;
+        in.accel_request_mps2=acc_leads::overlap_brake(gap,0,speed);
+        for(int i=0;i<5;++i) acc.update(in,i*.05);
+        EXPECT_GT(acc.output().brake,0);
+        EXPECT_EQ(acc.output().throttle,0);
+    }
+    EXPECT_TRUE(std::isnan(acc_leads::overlap_brake(2,0,1)));
+    EXPECT_TRUE(std::isnan(acc_leads::overlap_brake(-2,3,1)));
+}
+
+/// 합류로에서 돌아 들어오는 차를 차로 폭 안에 들어오기 전에 앞차로 본다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-cut-in)
+TEST(LeadSelection,VehicleTurningIntoTheLane) {
+    auto lane=straight(0);
+    auto view=on_lane(lane,0,0);
+    constexpr double deg=std::numbers::pi/180;
+    // 11.4 m/s, 9.4 m to the right and 30.8 deg across the lane, 2.2 s before a contact in the simulator.
+    const auto lead=[&](double y,double angle,double rate) {
+        const TrafficObject now{3,22,y,angle*deg,11.4,5,2};
+        auto before=now;before.yaw=(angle-.25*rate)*deg;before.x-=2.45;before.y-=1.5;
+        cut_in::History history;history.update(0,{before});history.update(.25,{now});
+        view.history=&history;view.t=.25;
+        return select_lead({now},view,mpc(15.8,5.7),{25});
+    };
+    // Turning 9.7 deg/s back towards the lane: 8.2 m to the left in 2 s.
+    const auto joins=lead(-9.4,30.8,-9.7);
+    EXPECT_EQ(joins.id,3u);EXPECT_NEAR(joins.speed,9.8,.05);EXPECT_NEAR(joins.gap,22.5-2.5-5.7,.1);
+    EXPECT_FALSE(lead(-9.4,30.8,-20).id);   // turned along the lane after 1.5 s, 4.6 m further left
+    EXPECT_FALSE(lead(-3.7,0,0).id);        // along the lane beside
+    EXPECT_FALSE(lead(-3.7,-5,0).id);       // away from it
+    lane.lane_rank=0;lane.lane_count=2;     // another lane between: it enters that one first
+    EXPECT_FALSE(lead(-9.4,30.8,-9.7).id);
+    EXPECT_FALSE(lead(-3.6,11,3.4).id);
+    EXPECT_EQ(lead(-3.4,11,0).id,3u);       // 4.35 m further left from that lane's near half
+}
+
+/// 차로를 바꾸는 트럭은 아직 옆에 있어도 들어갈 차로의 앞차를 따른다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-cut-in)
+TEST(LeadSelection,LeadInTheLaneBeingEntered) {
+    auto lane=straight(-4.5,4.5);
+    auto view=on_lane(lane,0,0);
+    const std::vector<TrafficObject> actors{{3,40,-4.5,0,15,5,2},{4,1,-4.5,0,15,5,2}};
+    EXPECT_FALSE(select_lead(actors,view,mpc(24,5.7),{25}).id);
+    view.entering=true;
+    EXPECT_EQ(select_lead(actors,view,mpc(24,5.7),{25}).id,3u);
+}
+
 /// @brief 같은 차로에서 가장 가까운 앞차의 후미를 기준으로 거리 계산
 TEST(LeadSelection,LeadInTheLaneAndTheNearestWins) {
     auto lane=straight(0);
