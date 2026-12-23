@@ -398,7 +398,17 @@ inline void exit_requirement(nlohmann::json& data,const World& w) {
 
 // 한 차로 파일에는 여러 갈림길이 들어간다. 같은 교차로를 지나는 이웃 차로의
 // lanes_ok를 입구 순위와 대조하여 그 다음 분기의 요구를 앞 구간에 적용하지 않는다.
+// 정책이 그 차로에서 출구 쪽으로 옮기기 시작할 거리에 추월할 시간을 더한 것보다 먼 출구는 아직 그 차로를 떠날 이유가 아니다.
+inline constexpr double exit_lane_s=45,exit_far_m=1500,pass_s=20;
 inline double on_route_until(const World& w,const LanePath& lane,const std::vector<Junction>& junctions) {
+    const LanePath::RouteNeed* next=nullptr;
+    for(const auto& need:lane.route_needs) if(!need.lanes_ok.empty() && (!next || need.s<next->s)) next=&need;
+    if(next) {
+        int lanes=std::numeric_limits<int>::max();
+        for(int k:next->lanes_ok) lanes=std::min(lanes,std::abs(k-next->lane));
+        const double v=std::max(w.speed,w.set_speed),here=lane.start_s+lane.project(w.x,w.y).s;
+        if(next->s-here>std::min(exit_far_m,exit_lane_s*lanes*v)+pass_s*v) return next->s;
+    }
     double through=-INFINITY;
     for(const auto& j:junctions) {
         if(misses_exit_before(lane,j.s_end)) return through;

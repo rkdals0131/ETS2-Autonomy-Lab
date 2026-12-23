@@ -645,18 +645,20 @@ inline int lane_end_side(const World& w,double range_m,double signal_m=0,int hol
 }
 
 // The first vehicle ahead on a lane (in it and going its way as lane_gap counts them, on the
-// truck's level) whose rear is 0 to range m ahead of the front bumper and that is slower than
-// below_mps; its id, none when there is none. AI trailers are boxes of their own (their
-// tractor's speed).
-inline std::optional<uint64_t> slower_vehicle_ahead(const World& w,const LanePath& lane,double range,double below_mps) {
-    const double s=lane.project(w.x,w.y).s;
+// truck's level) whose rear is 0 to range m ahead of the front bumper and that the truck, picking up
+// speed towards its set speed at free_accel_mps2, comes up to (lane_gap's distance ahead) within
+// within_s; its id, none when there is none. AI trailers are boxes of their own (their tractor's speed).
+inline std::optional<uint64_t> vehicle_reached_ahead(const World& w,const LanePath& lane,double range,double within_s,double free_accel_mps2) {
+    const double s=lane.project(w.x,w.y).s,v=std::max(0.0,w.speed),gain=std::max(0.0,w.set_speed-v);
+    const double up=std::min(within_s,gain/free_accel_mps2);
+    const double way=v*within_s+free_accel_mps2*up*(within_s-up/2);
     for(const auto& a:w.objects) {
         const auto p=lane.project(a.x,a.y,std::max(0.0,s-50),s+w.gap_front_m+range+50);
         if(!(p.d<=(lane.width+a.width)/2) || other_level(a,w.z,w.grade,p.s-s) || p.segment+1>=lane.points.size()) continue;
         const auto& A=lane.points[p.segment];const auto& B=lane.points[p.segment+1];
         if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=0) continue;
         const double ahead=p.s-a.length/2-(s+w.gap_front_m);
-        if(ahead>=0 && ahead<=range && a.speed<below_mps) return a.id;
+        if(ahead>=0 && ahead<=range && way-a.speed*within_s>ahead-(5+.5*v)) return a.id;
     }
     return std::nullopt;
 }

@@ -294,7 +294,7 @@ class DriverInput(unittest.TestCase):
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)
         [출구 접근](traj/cruise.py)
         """
-        from traj.cruise import RoadDemand, required_side
+        from traj.cruise import RoadDemand, required_lanes
         from traj.v3_driver import lane_signals
         o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
         ref = o["corridor"]
@@ -308,7 +308,7 @@ class DriverInput(unittest.TestCase):
         self.assertEqual(float(early.change), -1.)
         self.assertEqual(float(early.request), float(free.request))
         o["corridor_meta"][:, 6] = 1600.
-        self.assertEqual(float(required_side(o)), 0.)
+        self.assertEqual(float(required_lanes(o)), 0.)
         o["corridor_meta"][:, 6] = 639.
 
         s = torch.arange(1, 81)*.7
@@ -319,6 +319,41 @@ class DriverInput(unittest.TestCase):
         self.assertEqual(lever(-1., -1.), -1.)
         self.assertEqual(lever(-1., 0.), 0.)
         self.assertEqual(lever(0., -1.), 0.)
+
+    def test_exit_distances_match_the_map_flags(self):
+        """차로를 옮기기 시작하는 거리와 옆 차로의 경로 표시가 같은 값을 쓴다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from traj import cruise
+        header = Path(__file__).parents[2]/"ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp"
+        text = header.read_text(encoding="utf-8")
+        self.assertIn(f"exit_lane_s={cruise.EXIT_LANE_S:g},exit_far_m={cruise.EXIT_FAR_M:g},pass_s={cruise.PASS_S:g}", text)
+
+    def test_pass_needs_a_better_lane(self):
+        """앞차가 같은 속도로 더 가까이 가는 옆 차로로는 추월하지 않고, 앞이 더 트인 차로로는 추월한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[..., 5], ref[..., 8], ref[..., 9], ref[..., 15] = 4.5, 4.5, 0., 80/3.6
+        o["ego_hist"][:, -1, 3:5] = torch.tensor([53/3.6, 0.])
+        o["corridor_meta"][:, 1], o["corridor_meta"][:, 5] = 1e4, 0.
+        o["agents"].zero_()
+        o["agent_attr"][0, :2, :2] = torch.tensor([4.5, 2.])
+
+        def left(own, beside):
+            for i, (x, y) in enumerate(((own, 0.), (beside, 4.5))):
+                o["agents"][0, i, -1, :7] = torch.tensor([x, y, 1., 0., 45/3.6, 0., 1.])
+            demand = RoadDemand(o)
+            self.assertTrue(bool(demand.passing))
+            return bool(demand.allows_lane(torch.ones(1, 1, 1)))
+
+        self.assertFalse(left(60., 26.))
+        self.assertTrue(left(26., 60.))
+        # 출구 1,333 m 전, 오른쪽으로 한 차로를 옮겨야 한다. 왼쪽으로 가면 두 차로가 된다.
+        o["corridor_meta"][:, 5:7] = torch.tensor([1., 1333.])
+        self.assertFalse(left(26., 60.))
 
     def test_passing_gap(self):
         """카셀에서 추월할 차로의 앞차가 더 가깝거나 뒤차가 접근하면 진입보다 현 차로를 선호한다.

@@ -334,6 +334,23 @@ TEST(MppiScene,RearLaneAfterPathReset) {
     EXPECT_DOUBLE_EQ(S::lane_file_pieces(LanePath::of_data(file),{},"l",-1,true).front().pts.front()[0],0.);
 }
 
+/// 하노버 고속도로에서 18 km/h 앞차를 만난 곳은 출구 1,680 m 앞이다. 왼쪽 차로는 그 출구로 나가지 못하지만
+/// 추월하고 돌아올 거리가 남아 있으므로 경로에 든다. 출구가 가까우면 들지 않는다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(MppiScene,LaneThatMissesAFarExitStaysOnTheRoute) {
+    Fixture f;
+    auto left=*f.c.w.lane;
+    f.c.w.speed=16;f.c.w.set_speed=25;
+    const double here=left.start_s+left.project(f.c.w.x,f.c.w.y).s;
+    left.route_needs={{here+1680,{1},0}};
+    EXPECT_DOUBLE_EQ(S::on_route_until(f.c.w,left,{}),here+1680);
+    // 출구까지 두 차로를 건너야 하면 1,500 m부터 옮기기 시작하므로 추월할 20초(500 m)가 남지 않는다.
+    left.route_needs={{here+1680,{2},0}};
+    EXPECT_EQ(S::on_route_until(f.c.w,left,{}),-INFINITY);
+    left.route_needs={{here+800,{1},0}};
+    EXPECT_EQ(S::on_route_until(f.c.w,left,{}),-INFINITY);
+}
+
 /// @brief 교차로 경계에서 차로 선분 분할
 TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
     Fixture f;
@@ -499,4 +516,23 @@ TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {
     EXPECT_TRUE(is(planning::published_lever(c),-2,B::Junction));
     c.planner_lever.reset();
     EXPECT_TRUE(is(planning::published_lever(c),-2,B::Junction));
+}
+
+/// 2026-12-24 02:34:49 고속도로 왼쪽 차로에서 정책이 차로를 유지하는 동안 규칙의 우측 복귀가 취소됐다.
+/// 우측 복귀만 규칙의 점등이 나가고, 정책이 고른 방향과 경로에 따른 변경은 정책을 따른다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(MppiLever,ReturnToTheRightLaneStaysWithTheTree) {
+    using B=planning::LeverBy;
+    const auto lever=[](const char* reason,std::optional<int> policy) {
+        planning::Context c;
+        planning::LaneChangeFsm::Input in{};
+        in.wanted=true;in.side=1;in.target_lane=true;
+        c.fsm.update(in);
+        c.active_reason=reason;c.planner_lever=policy;
+        const auto out=planning::published_lever(c);
+        return std::pair{out.command,out.by};
+    };
+    EXPECT_EQ(lever("keep right",0),(std::pair{1,B::Tree}));
+    EXPECT_EQ(lever("keep right",-1),(std::pair{-1,B::Mppi}));
+    EXPECT_EQ(lever("route",0),(std::pair{0,B::None}));
 }

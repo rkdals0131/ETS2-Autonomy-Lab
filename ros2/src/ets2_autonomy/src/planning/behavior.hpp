@@ -22,12 +22,13 @@
 namespace planning {
 
 // Returning to the right lane after overtaking (KeepRightReady, keep_right_ready below): no vehicle
-// slower than the set speed less the overtake margin within range_m ahead in the right lane, and
-// the conditions true continuously for hold_s. since: when they began to hold; last: the last tick
-// the node was reached (a gap restarts the hold); failed: the condition that failed at that tick
+// within range_m ahead in the right lane that the truck reaches within clear_s (the German rule of thumb:
+// back to the right where 20 s can be driven without slowing down), and the conditions true
+// continuously for hold_s. free_accel_mps2: a loaded truck picking up speed on a motorway.
+// since: when they began to hold; last: the last tick the node was reached (a gap restarts the hold); failed: the condition that failed at that tick
 // (keep_right_ready's names; "hold": all true for less than hold_s), "" when it held.
 struct KeepRight {
-    double range_m=150,hold_s=6;
+    double range_m=150,hold_s=6,clear_s=20,free_accel_mps2=.3;
     double since=NAN,last=NAN;
     std::string failed;
 };
@@ -191,8 +192,8 @@ inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 // expressway, or outside urban areas), a lane exists to the right, no lane change is under way (the
 // state machine's or drive_speed's), the right lane stays one lane over along the change and
 // keep_right.range_m beyond (lane_beside_problem) and its gap is free (gap_problem, both as LaneFree), no
-// vehicle slower than the set speed less the overtake margin (SlowLead's) is within
-// keep_right.range_m ahead of the front bumper in the right lane, and the route does not want a
+// vehicle within keep_right.range_m ahead in the right lane is reached within keep_right.clear_s
+// (vehicle_reached_ahead), and the route does not want a
 // lane to the left within route_range. Its own lane change keeps it holding through Signal and
 // WaitGap (the conditions still checked but the gap, which the state machine's WaitGap waits for; the
 // hold not) and Execute; after it (Done, Abort) it
@@ -256,9 +257,11 @@ inline LeverCommand lever_command(int tree_command,std::optional<int> planner_le
     return {};
 }
 // The command the planner publishes: the tree's, or with Context::planner_lever that lever in place of the
-// tree's lane change.
+// tree's lane change. The trajectory planner leaves its lane only for the route, a pass or a merge: while it
+// keeps the lane, the return to the right lane stays the tree's.
 inline LeverCommand published_lever(const Context& c) {
-    return lever_command(turn_signal_command(c),c.planner_lever,c.fsm.state()==LaneChangeFsm::Execute,c.fsm.waits_for_lever_off());
+    const bool returning=c.planner_lever==0 && c.active_reason=="keep right";
+    return lever_command(turn_signal_command(c),returning?std::nullopt:c.planner_lever,c.fsm.state()==LaneChangeFsm::Execute,c.fsm.waits_for_lever_off());
 }
 
 // ChangeLane(side, reason): wants a lane change this tick; running while the state machine

@@ -12,6 +12,8 @@ from .v3_obs import CRUISE
 # when the first one closes, for every lane still to be crossed.
 EXIT_LANE_S = 45.
 EXIT_NEAR_M, EXIT_FAR_M = 260., 1500.
+# A pass away from the exit side ends before the way back has to begin.
+PASS_S = 20.
 FOLLOW_BRAKE_MAX = 3.
 HISTORY_STEP_S = .5
 # Beyond this deceleration the neighbour drops in behind the rig instead.
@@ -26,6 +28,8 @@ LEAD_DECEL, COMFORT_BRAKE, STOP_DV = 1.3, 1.2, .6
 PREVIEW_DECEL = .5
 # Time and speed difference for falling back past one vehicle.
 EXIT_GAP_S, GAP_DV = 4., 2.
+# A pass must bring the truck this much faster past the lead within the time.
+PASS_LOOK_S, PASS_DV = 10., 2.
 # Part of the front distance a gap may lack. The truck opens it after moving in.
 GAP_SHORT = .15
 WALKING = 2.
@@ -41,15 +45,20 @@ def driving(o):
     return interpolate(ref[..., 15], station(ref, ahead)), ref[:, 30, 15:16], 1.3, now[:, 4:5]
 
 
-def required_side(o):
-    """Lever direction of the lane change the route needs now, zero for none.
+def exit_reach(o, lanes):
+    """Distance ahead of an exit where crossing that many lanes has to begin.
 
     The posted limit keeps the distance stable while the truck queues or brakes.
     """
-    delta, due = o["corridor_meta"][:, 5:6], o["corridor_meta"][:, 6:7]
     pace = o["ego_hist"][:, -1, 3:4].float().maximum(driving(o)[1])
-    reach = (EXIT_LANE_S*delta.abs()*pace).clamp(EXIT_NEAR_M, EXIT_FAR_M)
-    return torch.where((due >= 0) & (due < reach), delta.sign(), 0.)
+    return (EXIT_LANE_S*lanes*pace).clamp(EXIT_NEAR_M, EXIT_FAR_M), pace
+
+
+def required_lanes(o):
+    """Lanes the route needs crossed now, positive to the right as the lever, zero for none."""
+    delta, due = o["corridor_meta"][:, 5:6], o["corridor_meta"][:, 6:7]
+    reach, _ = exit_reach(o, delta.abs())
+    return torch.where((due >= 0) & (due < reach), delta, 0.)
 
 
 @lru_cache(maxsize=None)
@@ -82,9 +91,11 @@ class RoadDemand:
         self.line = meta[:, 1:2]
         delta, due = meta[:, 5:6], meta[:, 6:7]
         planned = (delta != 0) & (due >= 0)
-        side = required_side(o)
+        side = required_lanes(o).sign()
         self.required = side != 0
         self.near = planned & (due < EXIT_NEAR_M)
+        reach, pace = exit_reach(o, delta.abs()+1)
+        self.bound = torch.where(planned & (due < reach+PASS_S*pace), delta.sign(), 0.)
         # A reference switch reverses the sign of the lateral offset. Use
         # measured motion and the actual blinker only. Do not import the
         # rule planner's requested or executing lane into the policy.
@@ -156,8 +167,13 @@ class RoadDemand:
                 & ((offset.abs() < lane[..., 5]*.52) | closing | merging
                    | ((self.hold != 0) & ((offset-position).abs() < lane[..., 5]*.52))))
         self.distance, j = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
-        self.passing = ((self.distance < (15+4*v).clamp_max(100.))
-                        & (actors[..., 4].gather(1, j)+2. < ref[:, 30, 15:16]))
+        # A lead that pulls away does not hold the truck up.
+        pace = actors[..., 4].gather(1, j)
+        self.passing = (self.distance < (15+4*v).clamp_max(100.)) & (pace+PASS_DV < ref[:, 30, 15:16]) & (pace < v+1.)
+        # Left and right: how far the first vehicle there lets the truck come,
+        # against its own lead.
+        reach = (gap+PASS_LOOK_S*speed.relu())[..., None].masked_fill(~occupied | (gap <= 0)[..., None], torch.inf).amin(1)
+        self.gains = reach > self.distance+PASS_LOOK_S*(pace.relu()+PASS_DV)
         needed = self.closing_brake(gap, speed_diff).masked_fill(~lead, 0.).amax(1, keepdim=True)
         self.follow = -needed.clamp_max(FOLLOW_BRAKE_MAX)
         # During a signalled pass the reference can still be the old lane.
@@ -167,32 +183,37 @@ class RoadDemand:
         width = actors[..., 3].abs()*o["agent_attr"][..., 0]+actors[..., 2].abs()*o["agent_attr"][..., 1]
         aside = (lever*position < 0) & (actors[..., 1]*lever > .5*(scorer.EGO_WIDTH_M+width))
 
-        # Leave a full lateral move before entering the exit horizon.
+        # Leave a full lateral move before entering the exit horizon, and the
+        # same room again for every further lane.
         # No operator speed offset when positioning for a required exit.
-        approach = planned & (due <= EXIT_NEAR_M+4*v)
+        approach = planned & (due <= EXIT_NEAR_M*delta.abs()+4*v)
         there = torch.where(side[..., None] > 0, occupied[..., 1:], occupied[..., :1])[..., 0]
         table, _, headway, _ = driving(o)
         free = (speed+.5*(gap-CFG.lead_gap_m-headway*speed).relu()).masked_fill(~lead, torch.inf)
         free = table[:, 1:2].minimum(free.amin(1, keepdim=True))
         opening = self.gap_speed(there, s-half_length, s+half_length, speed, rear, free)
         opening = torch.where(self.required, opening, torch.inf)
-        self.plan(o, (lead, gap, speed, actors[..., 5], aside), needed, self.exit_speed(ref, delta, due, v), approach, opening)
+        flow = (speed.relu()*there).sum(1, keepdim=True)/there.sum(1, keepdim=True)
+        self.plan(o, (lead, gap, speed, actors[..., 5], aside), needed, self.exit_speed(ref, delta, due, flow), approach, opening)
 
         self.change = torch.where(self.crossing, lever, side)
 
     @staticmethod
-    def exit_speed(ref, delta, due, v):
+    def exit_speed(ref, delta, due, flow):
         """Speed bound on the way to a fork that opens late, as a function of distance.
 
         Only the length shared with the new lane is available for moving
         across. Reserve four seconds per lane, two to settle and the time for
-        a gap to come alongside, with braking up to the opening.
+        a gap to come alongside, with braking up to the opening. Slower than
+        the mean speed of the lane being entered (flow, not finite when it is
+        empty), the gaps only close faster from behind.
         """
         offset = torch.where(delta < 0, ref[..., 8], ref[..., 9]).abs()
         usable = ((offset >= ref[..., 5]*.5) & (offset <= ref[..., 5]*1.6)
                   & (ref[..., 4] >= 0) & (ref[..., 14] > 0))
         begins = ref[..., 4].masked_fill(~usable, torch.inf).amin(-1, keepdim=True)
         pace = ((due-begins).relu()/(4*delta.abs()+2+EXIT_GAP_S)).clamp_min(5.)
+        pace = pace.maximum(torch.where(flow.isfinite(), flow-GAP_DV, 0.))
         return lambda s: (pace.square()+2*CFG.stop_decel*(begins-s).relu()).sqrt()
 
     @staticmethod
@@ -315,8 +336,8 @@ class RoadDemand:
             # Leaving a bend, half a second behind the drive axle still holds the lower speed.
             u = torch.stack((s/spacing, s/spacing-.5)).clamp(0., table.size(1)-1.001)
             cap = interpolate(table, u.transpose(0, 1).flatten(1)).view(len(s), 2, -1).amin(1).maximum(catch)
-            strict = interpolate(ref[..., 15], station(ref, s)).minimum(exit_speed(s).minimum(opening).maximum(gently))
-            cap = torch.where(approach, cap.minimum(strict), cap)
+            strict = interpolate(ref[..., 15], station(ref, s)).minimum(exit_speed(s).maximum(gently))
+            cap = torch.where(approach, cap.minimum(strict), cap).minimum(opening.maximum(gently))
             cap = cap.minimum(before(line-s, stop_decel)).minimum(before(end-s, CFG.stop_decel))
             cap = cap.minimum((v+self.yielding*t.clamp_max(3.)).relu())
             return cap.minimum(lead_speed(s))
@@ -379,8 +400,9 @@ class RoadDemand:
     def allows_lane(self, side):
         """Lateral offsets are positive left, while the lever is positive right."""
         passing = self.passing & (self.line > self.distance+6*self.speed)
+        gains = torch.where(side > 0, self.gains[:, :1, None], self.gains[:, 1:, None]) & (side*self.bound[..., None] <= 0)
         allowed = torch.where(self.change[..., None] != 0, side*self.change[..., None] < 0,
-                              passing[..., None] | (side*self.dodge[..., None] > 0))
+                              (passing[..., None] & gains) | (side*self.dodge[..., None] > 0))
         return torch.where(self.hold[..., None] != 0, side*self.hold[..., None] > 0,
                            allowed & ~self.settling[..., None])
 

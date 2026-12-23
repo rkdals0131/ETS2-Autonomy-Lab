@@ -11,7 +11,7 @@ import torch
 
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3, v3_teacher as teacher
-from .cruise import RoadDemand, driving, required_side
+from .cruise import RoadDemand, driving, required_lanes
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
@@ -71,9 +71,13 @@ def lane_lever(traj, corridor, previous, *, sustain=False):
 
 
 def lane_signals(traj, corridor, previous, intent, zero, speed, *, sustain=True, required=None):
-    """Use the same two-frame confirmation in deployment and fixed-candidate branches."""
+    """Use the same two-frame confirmation in deployment and fixed-candidate branches.
+
+    required: the lanes the route needs crossed now, positive to the right.
+    """
     request = lane_lever(traj, corridor, previous, sustain=sustain)
     if required is not None:
+        required, lanes = required.sign(), required.abs()
         # Waiting in the lane for a gap keeps the signal of a required change.
         # The trajectory still decides when to move across.
         adjacent = torch.where(previous < 0, corridor[:, 30, 8], corridor[:, 30, 9])
@@ -82,8 +86,8 @@ def lane_signals(traj, corridor, previous, intent, zero, speed, *, sustain=True,
         # Signal early enough to move as soon as the required lane opens.
         side = torch.where((required > 0)[:, None], corridor[..., 9], corridor[..., 8]).abs()
         opens = (side >= .5*corridor[..., 5]) & (side <= 1.6*corridor[..., 5]) & (corridor[..., 4] >= 0) & (corridor[..., 14] > 0)
-        # An earlier branch leaves the route.
-        opens &= torch.where((required > 0)[:, None], corridor[..., 12], corridor[..., 11]) > 0
+        # An earlier branch leaves the route. The lanes on the way to a farther one are not marked.
+        opens &= (torch.where((required > 0)[:, None], corridor[..., 12], corridor[..., 11]) > 0) | (lanes > 1)[:, None]
         first = corridor[..., 4].masked_fill(~opens, torch.inf).amin(-1)
         early = (request == 0) & (required != 0) & (first < SIGNAL_LEAD_S*speed)
         request = torch.where(early, required, request)
@@ -154,7 +158,7 @@ def _output(result, obs, state, commands=True):
     traj = torch.where(zero[:, None, None], stop, result["traj"][..., :4])
     controls = torch.where(zero[:, None, None], brake, result["selected_controls"])
     previous = prev.float()
-    required = required_side(obs)[:, 0] if "cruise" in obs else None
+    required = required_lanes(obs)[:, 0] if "cruise" in obs else None
     lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero, speed.float(), sustain="cruise" in obs, required=required)
     a, b, c, d = (heads[..., :4] == 0).unbind(-1)
     mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
@@ -427,7 +431,7 @@ class V3Driver:
             obs["cruise"] = torch.from_numpy(self.rows[rows, WIDTH:])
         zero = torch.zeros(len(paths), dtype=torch.bool)
         lever, request = lane_signals(torch.from_numpy(paths), obs["corridor"], previous, intent, zero, speed, sustain=self.cruise,
-                                      required=required_side(obs)[:, 0] if self.cruise else None)
+                                      required=required_lanes(obs)[:, 0] if self.cruise else None)
         return lever.int().numpy(), request.int().numpy()
 
     def request(self, pool, slots=None):
