@@ -153,7 +153,7 @@ public sealed class NativeFollow
                         api.world.Route = route.Fork();
                     }
                     api.world.Preload(position);
-                    api.follow = new FollowState(api.world, "0", 1000, 180, 600, 300, api.Publish);
+                    api.follow = new FollowState(api.world, "0", FollowState.Distance, 180, FollowState.Distance - FollowState.Extension, 300, api.Publish);
                 }
                 api.follow!.Step((position, forward), t, Stopwatch.GetTimestamp(), null, false);
             }

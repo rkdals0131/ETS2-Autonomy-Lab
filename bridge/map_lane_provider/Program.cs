@@ -48,10 +48,10 @@ try
     if (JunctionDump.Handles(options)) return JunctionDump.Run(options, game);
     if (SpeedLimits.Handles(options)) return SpeedLimits.Run(options, game);
     if (YardExport.Handles(options)) return YardExport.Run(options, game);
-    double distance = Number("--distance-m", 1000);
+    double distance = Number("--distance-m", FollowState.Distance);
     bool follow = options.ContainsKey("--follow");
     // Rolling mode: extend once less than extend-below is left ahead, drop points keep-behind past the truck.
-    double extendBelow = Number("--extend-below-m", Math.Min(600, distance)), keepBehind = Number("--keep-behind-m", 300, 0), period = Number("--period-s", .5);
+    double extendBelow = ExtendBelow(distance), keepBehind = Number("--keep-behind-m", 300, 0), period = Number("--period-s", .5);
     // Follow: the map around the truck for Foxglove (<out>.scene.json); 0 turns it off. Wide:
     // the hud draws a smaller radius around the truck from it until the next rewrite.
     double sceneRadius = Number("--scene-radius-m", 180, 0);
@@ -76,7 +76,7 @@ try
         double heading = placement.GetProperty("euler_rotations")[0].GetDouble() * Math.Tau;
         return (new Vector3(xyz[0].GetSingle(), xyz[1].GetSingle(), xyz[2].GetSingle()), new Vector3(-(float)Math.Sin(heading), 0, -(float)Math.Cos(heading)));
     }
-    double ExtendBelow(double distance) => Number("--extend-below-m", Math.Min(600, distance));
+    double ExtendBelow(double distance) => Number("--extend-below-m", Math.Max(Math.Min(600, distance), distance - FollowState.Extension));
     if (follow && snapshotSource == "-" && options.TryGetValue("--serve", out var pipeName)) return Serve(pipeName);
     // stdin holds the first placement already: its map sectors open together with the archives.
     (Vector3 position, Vector3 forward)? initial = snapshotSource == "-" && (follow || !options.ContainsKey("--from")) ? Placement() ?? throw new InvalidOperationException("No snapshot on stdin") : null;
@@ -153,7 +153,7 @@ try
             Console.SetIn(reader);Console.SetOut(writer);Console.SetError(log);
             try
             {
-                double runDistance = r.GetProperty("distance_m").GetDouble(), runScene = r.GetProperty("scene_radius_m").GetDouble();
+                double runDistance = r.TryGetProperty("distance_m", out var d) ? d.GetDouble() : FollowState.Distance, runScene = r.GetProperty("scene_radius_m").GetDouble();
                 if (!double.IsFinite(runDistance) || runDistance <= 0 || !double.IsFinite(runScene) || runScene < 0) throw new ArgumentException("distance_m > 0 and scene_radius_m >= 0");
                 var start = Placement() ?? throw new InvalidOperationException("No snapshot on stdin");
                 if (world is null) world = new World(game, start.position);
@@ -213,6 +213,8 @@ static JsonDocument ReadSnapshot()
 sealed class FollowState(World world, string output, double distance, double sceneRadius, double extendBelow, double keepBehind,
                          Action<string, object?>? publish = null)
 {
+    // The planner's route range always lies ahead; each extension adds this much lane.
+    public const double Extension = 400, Distance = RouteAhead.Horizon + Extension;
     public static string SidePath(string output, string side) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!, Path.GetFileNameWithoutExtension(output) + "." + side + Path.GetExtension(output));
     // inFile: the lane the main file holds (null: none of this run, or the no-lane file).
     RollingLane? rolling = null, inFile = null;

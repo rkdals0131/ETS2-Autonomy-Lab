@@ -840,7 +840,7 @@ class Controller:
         # without a GPS destination the file says "no route" and the walker keeps its default rule.
         route = output.with_name(output.stem + ".route.json")
         self.follow = self.spawn([str(dotnet), str(provider), "--game", str(game), "--follow", "--game-route", "--route", str(route),
-                                  "--out", str(output), "--distance-m", "1000"], "follow")
+                                  "--out", str(output)], "follow")
         # The yard mode's library for this game version (drive_speed reads it, retrying every 10 s).
         self.yard_game_version = game_file_version(game)
         self.yard_export_args = (dotnet, provider, game)

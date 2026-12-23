@@ -41,7 +41,6 @@ class ProviderLaneSource : public LaneSource {
 public:
     struct Options {
         std::string dotnet,dll,game,out_file,route_file,log_file,pipe;
-        double distance_m=1000;
         double scene_radius_m=0;   // the provider's scene file (<out>.scene.json) radius; 0 none
     };
     explicit ProviderLaneSource(const Options& options);

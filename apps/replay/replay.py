@@ -428,7 +428,7 @@ def replay(args, recording, job, stop):
 
     env = dict(os.environ)
     provider_command = [str(DOTNET), str(provider_dll), "--game", args.game, "--follow", "--snapshot", "-",
-                        "--route", str(route_file), "--out", str(lane_file), "--distance-m", "1000",
+                        "--route", str(route_file), "--out", str(lane_file),
                         "--scene-radius-m", "180" if args.mppi != "off" else "0"]
     run["recorded_map"] = args.recorded_map
     run["provider_command"] = None if args.recorded_map else provider_command

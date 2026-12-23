@@ -34,11 +34,11 @@ ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options)
         process_=LineProcess::connect(options.pipe,120);
         process_->send(nlohmann::json{{"out",options.out_file},{"route",options.route_file},
                                       {"log",options.log_file.empty()?options.out_file+".provider.log":options.log_file},
-                                      {"distance_m",int(options.distance_m)},{"scene_radius_m",int(options.scene_radius_m)}}.dump());
+                                      {"scene_radius_m",int(options.scene_radius_m)}}.dump());
         return;
     }
     std::string command=LineProcess::quote(options.dotnet)+" "+LineProcess::quote(options.dll)+" --game "+LineProcess::quote(options.game)+" --follow --snapshot - --out "+
-                        LineProcess::quote(options.out_file)+" --distance-m "+std::to_string(int(options.distance_m))+" --scene-radius-m "+std::to_string(int(options.scene_radius_m));
+                        LineProcess::quote(options.out_file)+" --scene-radius-m "+std::to_string(int(options.scene_radius_m));
     if(!options.route_file.empty()) command+=" --route "+LineProcess::quote(options.route_file);
     SetEnvironmentVariableW(L"DOTNET_CLI_TELEMETRY_OPTOUT",L"1");
     process_=std::make_unique<LineProcess>(command,options.log_file.empty()?options.out_file+".provider.log":options.log_file);
