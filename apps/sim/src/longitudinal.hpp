@@ -154,15 +154,20 @@ struct Powertrain {
         static constexpr double b[]{0,.02,.05,.1,.2,.3,.4,.5,.75,1};
         static constexpr double low[]{0,.36,.85,1.7,3.25,3.95,4.25,5.45,7.2,8.5};
         static constexpr double high[]{0,.48,1.17,2.29,3.3,4.15,4.9,6,8.5,9.6};
-        double decel;
-        if(trailer) decel=std::lerp(table(pedal,b,low),table(pedal,b,high),std::clamp((v-5.6)/6.4,0.,1.))*20300/mass;
-        else {
-            // 단독 측정은 타력을 포함한 총 감속이므로 70→20 구간의 타력을 뺀다.
-            static constexpr double p[]{0,.05,.1,.2,.3,.5,1};
-            static constexpr double up[]{0,.75,1.35,2.37,3.57,5.10,8.67};
-            static constexpr double down[]{0,1.09,2.02,4.03,5.38,6.49,8.63};
-            decel=table(pedal,p,lowered?down:up)*11967/mass;
+        // 단독 측정은 타력을 포함한 총 감속이므로 70→20 구간의 타력을 뺀다.
+        static constexpr double p[]{0,.05,.1,.2,.3,.5,1};
+        static constexpr double up[]{0,.75,1.35,2.37,3.57,5.10,8.67};
+        static constexpr double down[]{0,1.09,2.02,4.03,5.38,6.49,8.63};
+        constexpr double tractor=11967,empty=20300;
+        double force=table(pedal,p,lowered?down:up)*tractor;
+        if(trailer) {
+            // 빈 트레일러는 페달 0.2 부근부터 바퀴가 잠겨 힘이 늘지 않는다. 실은 무게만큼
+            // 접지력이 커지면 같은 잠김 비율에 이르는 페달과 힘이 함께 커진다.
+            const double load=std::max(1.,(mass-tractor)/(empty-tractor)),share=pedal/load;
+            const double both=std::lerp(table(share,b,low),table(share,b,high),std::clamp((v-5.6)/6.4,0.,1.))*empty;
+            force+=load*std::max(0.,both-table(share,p,up)*tractor);
         }
+        const double decel=force/mass;
         // 1.6배는 9 km/h 이하의 바퀴 토크 측정값이다. 미세 제동에서는 바퀴 토크와
         // 차체 감속도가 비례하지 않아 기본 감속 표를 유지한다.
         const double low_speed=std::clamp(1.-(v-2.53)/(5.6-2.53),0.,1.);
