@@ -198,6 +198,7 @@ sealed class PrefabPart(PrefabView view)
 {
     public readonly PrefabView View = view;
     public readonly SortedSet<int> Curves = new();
+    public readonly HashSet<int> Starts = new();   // the entry curves of the included paths
     public readonly HashSet<int> OnRoute = new();
     public readonly Dictionary<int, HashSet<int>> Nodes = new();   // curve -> descriptor nodes of the included paths through it
     public readonly Dictionary<int, GraphLane> Lanes = new();
@@ -355,6 +356,17 @@ sealed class LaneGraph(World world, bool routed)
             // A route item back out by its entry node (a turn back through a roundabout, P1-7) takes those paths.
             var fromEntry = kIn >= 0 ? Paths(view, Inputs(view, kIn), kIn, exitOf, uturn: kOut == kIn) : Paths(view, [s.StartCurve], -1, exitOf);
             var onRoute = fromEntry.Where(p => p.exit == kOut).ToList();
+            if (onRoute.Count == 0)
+            {
+                // The game's GPS sends the player's truck along small-vehicle curves where no other curve reaches the exit.
+                foreach (int c in kIn >= 0 ? Inputs(view, kIn) : [s.StartCurve])
+                {
+                    var fallback = RouteFallback(view, c, kIn, kOut);
+                    int Small((int start, List<int> curves, int exit, float length) p) => p.curves.Count(x => !view.Valid(x));
+                    onRoute.AddRange(fallback.Where(p => Small(p) == Small(fallback[0])));
+                }
+                fromEntry.AddRange(onRoute);
+            }
             if (onRoute.Count == 0) throw new InvalidOperationException($"prefab {prefab.Uid:x}: no curves from node {s.Entry:x} to {s.Exit:x}");
             foreach (var p in fromEntry) Include(part, p, kIn, onRoute: p.exit == kOut);
             SpineLength += onRoute.Min(p => p.length);
@@ -435,6 +447,8 @@ sealed class LaneGraph(World world, bool routed)
             if (kIn >= 0) set.Add(kIn);
             set.Add(path.exit);
         }
+        part.Starts.Add(path.curves[0]);
+        part.ExitOf.TryAdd(path.curves[^1], path.exit);
     }
 
     RoadPart AddRoad(Road road, bool inc, float t0, float t1, bool branch)
@@ -542,7 +556,7 @@ sealed class LaneGraph(World world, bool routed)
             {
                 var node = prefab.Nodes[view.MapIndex(k)];
                 var o = Lane.Flat(view.ToWorld(d.Nodes[k].Position));var dir = view.Direction(c, 1);
-                var offsets = d.Nodes[k].OutputLines.Where(view.Valid).Distinct().Select(x => Left(Lane.Flat(view.Point(x, 1)), o, dir)).ToList();
+                var offsets = d.Nodes[k].OutputLines.Where(x => view.Valid(x) || part.Curves.Contains(x)).Distinct().Select(x => Left(Lane.Flat(view.Point(x, 1)), o, dir)).ToList();
                 lane.EndNode = node;lane.EndFrom = prefab.Uid;lane.EndHeading = dir;
                 lane.EndRank = Rank(Left(Lane.Flat(view.Point(c, 1)), o, dir), offsets);
             }
@@ -578,7 +592,7 @@ sealed class LaneGraph(World world, bool routed)
         if (lane.Part is PrefabPart own && !own.ExitOf.ContainsKey(lane.Curve))
         {
             // An inner curve: its NextLines within the prefab.
-            foreach (var n in own.View.D.NavCurves[lane.Curve].NextLines.Where(own.View.Valid).Distinct())
+            foreach (var n in own.View.D.NavCurves[lane.Curve].NextLines.Distinct())
                 if (own.Lanes.TryGetValue(n, out var to)) Link(lane, to, 0);
             lane.BeyondIncluded = true;
             return;
@@ -635,7 +649,7 @@ sealed class LaneGraph(World world, bool routed)
         if (!inputs.Any(pp.Curves.Contains)) return;
         lane.BeyondIncluded = true;
         // LaneWalker.CrossPrefab: the nearest entry curve, one that reaches an exit first, within one lane.
-        var reachable = Paths(view, inputs, kIn, pp.ExitOf).Select(p => p.start).ToHashSet();
+        var reachable = Paths(view, inputs, kIn, pp.ExitOf).Select(p => p.start).Concat(pp.Starts).ToHashSet();
         var entryPoint = Lane.Flat(end);
         var ranked = inputs.OrderBy(c => Vector2.Distance(Lane.Flat(view.Point(c, 0)), entryPoint)).ToList();
         int start = ranked.Where(reachable.Contains).DefaultIfEmpty(ranked[0]).First();
@@ -788,7 +802,7 @@ sealed class LaneGraph(World world, bool routed)
                 w.WriteNumber("width_m", R(l.Width));
                 w.WriteString("class", l.Class);
                 w.WriteNumber("speed_mps", R(l.Speed));
-                w.WriteBoolean("small_vehicles_only", false);
+                w.WriteBoolean("small_vehicles_only", l.Part is PrefabPart curves && !curves.View.Valid(l.Curve));
                 w.WriteNumber("length_m", R(len));
                 if (l.Curveless) w.WriteBoolean("curveless", true);
                 // Added field (P1-7): a wall the game puts across this lane for the player only (AI traffic

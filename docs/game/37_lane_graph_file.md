@@ -15,7 +15,7 @@ provider가 실제 지도의 한 띠를 이 파일로 내보내고(`--export-lan
 | `on_route` | 다음 경로 출구까지 차로 변경 없이 갈 수 있으면 참(경로 파일 `lanes_ok`와 같은 뜻). 경로가 없으면 띠 차로는 모두 참 |
 | `route_item` | 띠 자체의 차로(띠 도로의 모든 같은 방향 차로, 진입 node에서 띠 출구로 가는 곡선)면 참. 곁가지는 거짓 |
 | `width_m`, `class`, `speed_mps` | 차로 폭, provider의 차로 종류(`motorway`, `expressway`, `local`, `slow_road`, `no_vehicles` 등. 곡선은 붙은 도로 중 가장 빠른 종류), 그 종류의 SD 지도 주행 속도(표지판 제한속도가 아님) |
-| `small_vehicles_only` | 늘 거짓(소형차 전용 곡선은 넣지 않음) |
+| `small_vehicles_only` | 소형차 전용 곡선. 경로가 지나는 교차로에서 다른 곡선으로는 경로의 출구에 닿지 못할 때만 넣는다. 이때는 게임의 경로 안내도 트럭을 이리로 보낸다 |
 | `length_m` | `points`를 이은 3D 길이. `semaphores`의 `s`·`s_locator`는 차로 파일처럼 2D 거리 |
 | `points` | 차로 중심선, 진행 방향 순서, 간격 5 m 이하, 2개 이상. 첫·끝 점은 차로 양 끝(곁가지를 300 m에서 자른 곳은 예외) |
 | `next`, `prev` | 끝에서 이어지는 차로, 시작으로 들어오는 차로. 파일 안 id만, 서로 대칭 |

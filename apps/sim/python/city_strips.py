@@ -302,7 +302,7 @@ def run(cmd: list[str], out: Path | None = None) -> str:
 
 
 def curveless_item(items: list[dict], error: str) -> int | None:
-    """The item the exporter found no truck curves for. A route can cross one prefab twice."""
+    """The item the exporter found no curves for. A route can cross one prefab twice."""
     m = re.search(r"prefab ([0-9a-f]+): no curves from node ([0-9a-f]+) to ([0-9a-f]+)", error)
     if not m:
         return None
@@ -327,12 +327,11 @@ def make(args) -> dict:
             out = run(base + ["--export-lane-graph", "--from", f"{x:.2f},{y:.2f},{h:.2f}", "--route", str(route_file.resolve()),
                               "--out", str(graph_file.resolve())] + cache)
         except RuntimeError as e:
-            # A prefab the route crosses without truck curves (the game GPS also takes small-vehicle
-            # curves): the strip ends before it.
+            # 경로의 출구에 닿는 곡선이 소형차 전용까지 쳐도 없는 교차로에서는 그 앞에서 끝낸다.
             k = curveless_item(cut["items"], str(e))
             if not k:
                 raise
-            print(f"prefab {cut['items'][k]['uid']} (item {cut['cut']['from_item'] + k}) has no truck curves on the route: cut before it", file=sys.stderr)
+            print(f"prefab {cut['items'][k]['uid']} (item {cut['cut']['from_item'] + k}) has no curves to the route's exit: cut before it", file=sys.stderr)
             cut = cut_route(route, args.from_item, cut["cut"]["from_item"] + k)
             route_file.write_text(json.dumps(cut, separators=(",", ":")), encoding="utf-8", newline="\n")
             continue

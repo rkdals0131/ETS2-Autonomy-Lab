@@ -243,7 +243,7 @@ def extract(bag, folder, at, seconds, game, cache, *, margin_m=500.):
                                                    sdmap_cache=cache, force=False))
             break
         except RuntimeError as error:
-            # 게임 경로에는 트럭용 곡선이 없는 교차로가 들어 있을 수 있다. 트럭이 이미 지난 항목이면 뺀다.
+            # 게임 경로에는 출구로 가는 곡선이 없는 교차로가 들어 있을 수 있다. 트럭이 이미 지난 항목이면 뺀다.
             if "no curves from node" not in str(error):
                 raise
     if strip is None:
