@@ -6,6 +6,7 @@
 //            [--start-speed 30] [--start-offset-m 0] [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
 //            [--closed-tolls [--manual-toll-delay-s 4]]
 //            [--no-samples] [--no-goal] [--ai-speed 50|map] [--ai-style normal|yielding|assertive|mixed]
+//            [--recorded-traffic <python/bag_replay.py's traffic.json> (with --no-traffic: the recorded vehicles and speed limits)]
 //            [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
 //            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]

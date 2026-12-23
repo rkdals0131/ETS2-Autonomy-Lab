@@ -294,6 +294,15 @@ def run(cmd: list[str], out: Path | None = None) -> str:
     return r.stdout
 
 
+def curveless_item(items: list[dict], error: str) -> int | None:
+    """The item the exporter found no truck curves for. A route can cross one prefab twice."""
+    m = re.search(r"prefab ([0-9a-f]+): no curves from node ([0-9a-f]+) to ([0-9a-f]+)", error)
+    if not m:
+        return None
+    crossing = [(it["uid"].lstrip("0"), str(it.get("entry_node", "")).lstrip("0"), str(it.get("exit_node", "")).lstrip("0")) for it in items]
+    return crossing.index(m.groups()) if m.groups() in crossing else None
+
+
 def make(args) -> dict:
     maps = Path(args.maps)
     maps.mkdir(parents=True, exist_ok=True)
@@ -313,12 +322,10 @@ def make(args) -> dict:
         except RuntimeError as e:
             # A prefab the route crosses without truck curves (the game GPS also takes small-vehicle
             # curves): the strip ends before it.
-            m = re.search(r"prefab ([0-9a-f]+): no curves from node", str(e))
-            uids = [it["uid"].lstrip("0") for it in cut["items"]]
-            if not m or m.group(1) not in uids or uids.index(m.group(1)) == 0:
+            k = curveless_item(cut["items"], str(e))
+            if not k:
                 raise
-            k = uids.index(m.group(1))
-            print(f"prefab {m.group(1)} (item {cut['cut']['from_item'] + k}) has no truck curves on the route: cut before it", file=sys.stderr)
+            print(f"prefab {cut['items'][k]['uid']} (item {cut['cut']['from_item'] + k}) has no truck curves on the route: cut before it", file=sys.stderr)
             cut = cut_route(route, args.from_item, cut["cut"]["from_item"] + k)
             route_file.write_text(json.dumps(cut, separators=(",", ":")), encoding="utf-8", newline="\n")
             continue

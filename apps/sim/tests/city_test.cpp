@@ -470,20 +470,24 @@ void CityAiQueueHeadGoes() {
     std::printf("head in the prefab at %.2f s, the car behind at %.2f s\n",head_in,behind_in);
 }
 
+city::Graph merging(json side) {
+    json lanes=json::array();
+    lanes.push_back(lane("j:d1:0","junction","d1",0,true,line(-60,0,10,0,1),{"r:b:f:0"},{}));
+    lanes.push_back(lane("j:d1:1","junction","d1",1,false,side,{"r:b:f:0"},{}));
+    lanes.push_back(lane("r:b:f:0","road","b1",0,true,line(10,0,300,0),{},{"j:d1:0","j:d1:1"}));
+    return city::Graph::from_json(json{{"format","ets2-lane-graph"},{"version",1},{"frame_id","world"},
+        {"route",{{"source","none"},{"start",{-60,0}},{"goal",{300,0}}}},{"lanes",lanes},
+        {"entries",{"j:d1:0","j:d1:1"}},{"exits",{"r:b:f:0"}}}.dump());
+}
+
 // S47: a slow car about to merge into the truck's lane (inside one prefab) falls in behind the truck when the
 // truck gets to the merge within 3 s. The truck at 20 m/s on the straight curve, its front 3 s before the
 // curves get closer than the widths (x -1.6); the car's front 6 m before that at 6 m/s. Before S47 the car
 // took the predicted boxes for a leader at the truck's speed and merged in front of it (drive4-road2).
 void CityAiMergesBehindTheEgo() {
-    json lanes=json::array();
     json side=line(-60,-4,-10,-4,1);
     for(const auto& p:line(-10,-4,10,0,1)) if(p[0].get<double>()>-10) side.push_back(p);
-    lanes.push_back(lane("j:d1:0","junction","d1",0,true,line(-60,0,10,0,1),{"r:b:f:0"},{}));
-    lanes.push_back(lane("j:d1:1","junction","d1",1,false,side,{"r:b:f:0"},{}));
-    lanes.push_back(lane("r:b:f:0","road","b1",0,true,line(10,0,300,0),{},{"j:d1:0","j:d1:1"}));
-    const auto g=city::Graph::from_json(json{{"format","ets2-lane-graph"},{"version",1},{"frame_id","world"},
-        {"route",{{"source","none"},{"start",{-60,0}},{"goal",{300,0}}}},{"lanes",lanes},
-        {"entries",{"j:d1:0","j:d1:1"}},{"exits",{"r:b:f:0"}}}.dump());
+    const auto g=merging(side);
     city::Signals s;s.reset(g,1);
     city::TrafficParams p;p.spawn=false;
     city::CityTraffic t;t.reset(&g,&s,p,1);
@@ -507,6 +511,109 @@ void CityAiMergesBehindTheEgo() {
     CHECK(car_at_merge>0 && ego_rear_at_merge>0 && car_at_merge>ego_rear_at_merge);
     CHECK(max_lead<0);      // never beside the trailer where the curves are closer than the widths
     std::printf("the truck's rear past the merge at %.2f s, the car's front at %.2f s\n",ego_rear_at_merge,car_at_merge);
+}
+
+// 합류 곡선에 선 12 m 차의 앞부분만 본선에 걸쳐 있다. 앞범퍼의 중심은 본선에서 1.55 m, 차체의 중심은 2.26 m 떨어져 있다.
+// 본선의 차는 그 앞에서 멈추고, 길이 열리면 부딪치지 않고 뒤따라 나간다.
+void CityAiFollowsThroughJunction() {
+    const auto g=merging(line(-40,-6,10,0,1));
+    city::Signals lights;lights.reset(g,1);
+    city::TrafficParams p;p.spawn=false;
+    city::CityTraffic t;t.reset(&g,&lights,p,1);
+    auto first=car(1,g.find("j:d1:1"),37.36,0),second=car(2,g.find("j:d1:0"),10,12);
+    first.plan.push_back(g.find("r:b:f:0"));second.plan.push_back(g.find("r:b:f:0"));
+    first.length=12;first.standing=true;
+    t.vehicles={first,second};
+    const auto inside=[&](size_t i) {return g.lanes[size_t(t.vehicles[i].plan[0])].junction;};
+    for(int i=0;i<10*50;++i) t.step(.02,i*.02,{});
+    CHECK(t.ai_contacts==0);
+    CHECK(t.vehicles.size()==2 && inside(0) && inside(1) && t.vehicles[1].v<.1);
+    t.vehicles[0].standing=false;
+    for(int i=10*50;i<25*50;++i) t.step(.02,i*.02,{});
+    CHECK(t.ai_contacts==0);
+    CHECK(t.vehicles.size()==2 && !inside(0) && !inside(1));
+}
+
+json recorded_track(uint64_t id,uint64_t group,double length,const std::vector<std::array<double,3>>& points) {
+    auto samples=json::array();
+    for(const auto& [t,x,v]:points) samples.push_back({t,x,0.,0.,0.,v,0.,0});
+    return {{"id",id},{"group",group},{"towed_by",group==id?0:group},{"parked",false},{"size",{length,2.,3.}},{"samples",samples}};
+}
+
+void CityRecordedTraffic() {
+    const auto dir=folder("recorded");
+    const auto file=(dir/"traffic.json").string();
+    std::vector<std::array<double,3>> lead,trailer,queue,near;
+    for(int i=0;i<=600;++i) {
+        const double t=i*.1;
+        lead.push_back({t,-100+10*t,10});trailer.push_back({t,-110+10*t,10});
+        // 10 m/s로 와서 15초에 멈추고 40초에 다시 출발한다.
+        queue.push_back({t,t<=15?-150+10*t:t<=40?0:10*(t-40),t<15 || t>40?10.:0.});
+        if(t>=30) near.push_back({t,0,1});
+    }
+    const auto write_tracks=[&](json tracks) {write(file,json{{"duration_s",60},{"tracks",std::move(tracks)}}.dump());};
+    const auto find=[](const city::RecordedTraffic& r,uint64_t id) {
+        for(const auto& o:r.objects()) if(o.id==id) return o;
+        return TrafficObject{};
+    };
+    const city::RecordedTraffic::Truck away{{{0,500,0,7,2.5}},0,0};
+
+    write_tracks(json::array({recorded_track(1,1,6,lead),recorded_track(2,1,12,trailer)}));
+    city::RecordedTraffic free(file);free.start(away);
+    for(int i=0;i<30*50;++i) free.step(i*.02,.02,away);
+    CHECK_NEAR(find(free,1).x,200,1e-6);
+    CHECK(free.delayed.empty());
+
+    // 원점에 선 트럭 앞에서 멈추고, 10초 뒤 트럭이 비키면 같은 길을 이어 간다.
+    const city::RecordedTraffic::Truck standing{{{0,0,0,7,2.5}},0,0};
+    city::RecordedTraffic held(file);held.start(standing);
+    double front=-INFINITY;
+    for(int i=0;i<20*50;++i) {held.step(i*.02,.02,standing);front=std::max(front,find(held,1).x+3);}
+    CHECK(front<-3.5 && front>-3.5-3);
+    CHECK_NEAR(find(held,1).speed,0,.05);
+    CHECK_NEAR(find(held,1).x-find(held,2).x,10,1e-6);
+    for(int i=20*50;i<59*50;++i) held.step(i*.02,.02,away);
+    CHECK(find(held,1).x>200 && find(held,1).speed==10);
+    CHECK_NEAR(find(held,1).x,-100+10*(59-held.max_delay_s),.01);
+    CHECK(held.delayed.size()==1);
+
+    // 정차가 있는 차는 늦게 도착해도 기록된 출발 시각에 떠난다.
+    write_tracks(json::array({recorded_track(3,3,6,queue)}));
+    city::RecordedTraffic recovered(file);recovered.start(away);
+    const city::RecordedTraffic::Truck across{{{-60,0,0,7,2.5}},0,0};
+    for(int i=0;i<50*50;++i) {recovered.step(i*.02,.02,i<14*50?across:away);if(i==14*50) CHECK(find(recovered,3).x<-60);}
+    CHECK(recovered.max_delay_s>3);
+    CHECK_NEAR(find(recovered,3).x,100,1e-6);
+
+    // 트럭이 선 자리에서 나타나는 차는 겹쳐 놓지 않는다.
+    write_tracks(json::array({recorded_track(4,4,6,near)}));
+    city::RecordedTraffic covered(file);covered.start(standing);
+    for(int i=0;i<40*50;++i) covered.step(i*.02,.02,standing);
+    CHECK(covered.objects().empty() && covered.dropped==1);
+
+    // 제한 속도는 기록된 트럭이 새 값을 받은 자리를 지날 때 바뀐다. 멀리 떨어진 나란한 길에서는 바뀌지 않는다.
+    write(file,json{{"duration_s",60},{"tracks",json::array()},{"speed_limits",{{0,0,0,8.333},{100,0,0,22.222},{200,0,0,nullptr}}}}.dump());
+    const auto limit_at=[&](std::vector<std::array<double,2>> path) {
+        city::RecordedTraffic r(file);r.start({{{path[0][0],path[0][1],0,7,2.5}},8,0});
+        for(const auto& p:path) r.step(0,.02,{{{p[0],p[1],0,7,2.5}},8,0});
+        return *r.speed_limit_mps();
+    };
+    CHECK_NEAR(limit_at({{0,0},{99,3}}),8.333,1e-9);
+    CHECK_NEAR(limit_at({{0,0},{99,3},{101,3}}),22.222,1e-9);
+    CHECK_NEAR(limit_at({{0,0},{101,60}}),8.333,1e-9);
+    CHECK(std::isnan(limit_at({{0,0},{101,0},{201,0}})));
+    CHECK(!held.speed_limit_mps());
+
+    // 같은 신호의 기록 두 번: 녹색 6.299초 남음, 19.849초 뒤 적색 21.499초 남음.
+    const auto g=city::Graph::from_json(crossing(true,true));
+    const auto plans=(dir/"signals.json").string();
+    write(plans,json{{"plans",{{{"prefab",prefab},{"semaphore",0},{"green_s",24.},{"amber_s",3.},{"red_s",32.},{"red_amber_s",1.},
+                                {"cycle_s",60.},{"offset_s",0.},{"origin_s",24-6.299}}}}}.dump());
+    city::Signals lights;lights.reset(g,7,plans);
+    const int k=g.signal_index(city::parse_uid(prefab),0);
+    CHECK(lights.at(k,0).state==city::Signals::Green);
+    CHECK(lights.at(k,19.849).state==city::Signals::Red);
+    CHECK_NEAR(lights.at(k,19.849).remaining,21.499,.1);
 }
 
 // S47: no AI vehicle on a road whose traffic lane type is no_vehicles (the game runs no AI traffic there):
@@ -2494,7 +2601,8 @@ int main(int argc,char** argv) {
         {"CityPlantTurns",CityPlantTurns},{"CityEgoTracksTheLane",CityEgoTracksTheLane},{"CityEgoTurnsAtTheJunction",CityEgoTurnsAtTheJunction},
         {"CityEgoChangesLane",CityEgoChangesLane},{"CitySamplesV2",CitySamplesV2},
         {"CityAiKeepsOutOfTheEgoSweep",CityAiKeepsOutOfTheEgoSweep},{"CityAiQueueHeadGoes",CityAiQueueHeadGoes},
-        {"CityAiMergesBehindTheEgo",CityAiMergesBehindTheEgo},
+        {"CityAiMergesBehindTheEgo",CityAiMergesBehindTheEgo},{"CityAiFollowsThroughJunction",CityAiFollowsThroughJunction},
+        {"CityRecordedTraffic",CityRecordedTraffic},
         {"CityTrafficWindow",CityTrafficWindow},
         {"CityAiKeepsOffNoVehicleRoads",CityAiKeepsOffNoVehicleRoads},{"CityInjectedVehicle",CityInjectedVehicle},
         {"CityTurnWaitsForOncoming",CityTurnWaitsForOncoming},{"CityTurnGoesPastFarStandingCar",CityTurnGoesPastFarStandingCar},

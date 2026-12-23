@@ -104,6 +104,9 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
         if(!cfg.closed_tolls || !std::isfinite(cfg.manual_toll_delay_s) || cfg.manual_toll_delay_s<0)
             throw std::invalid_argument("--manual-toll-delay-s requires --closed-tolls and a nonnegative delay");
     }
+    cfg.recorded_traffic=get("--recorded-traffic");
+    if(!cfg.recorded_traffic.empty() && (!opt.count("--no-traffic") || !cfg.injections.empty()))
+        throw std::invalid_argument("--recorded-traffic needs --no-traffic and no --inject");
     cfg.traffic=!opt.count("--no-traffic");cfg.samples=!opt.count("--no-samples");cfg.route_goal=!opt.count("--no-goal");
     cfg.traffic_params.density_per_km=std::stod(get("--density","10"));
     cfg.traffic_params.spawn_per_hour_route=std::stod(get("--spawn-route","420"));

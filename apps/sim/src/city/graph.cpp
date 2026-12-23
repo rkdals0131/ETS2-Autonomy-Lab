@@ -210,6 +210,7 @@ void Graph::finish(const std::string& dump_text) {
     std::map<uint64_t,std::vector<int>> by_prefab;
     for(int i=0;i<int(lanes.size());++i) if(lanes[size_t(i)].junction) by_prefab[lanes[size_t(i)].item].push_back(i);
     for(const auto& [prefab,list]:by_prefab) build_conflicts_geometric(prefab,list);
+    measure_conflicts();
     for(int c=0;c<int(conflicts.size());++c) {conflicts_of[size_t(conflicts[size_t(c)].a)].push_back(c);conflicts_of[size_t(conflicts[size_t(c)].b)].push_back(c);}
     build_priorities();
     build_signals();
@@ -500,6 +501,24 @@ void Graph::build_conflicts_geometric(uint64_t,const std::vector<int>& list) {
             }
             if(found) break;
         }
+    }
+}
+
+void Graph::measure_conflicts() {
+    constexpr double touch=2.6,step=.5;   // the widest vehicle (2.55 m) beside a car, and their mirrors
+    const auto reach=[&](int lane,int other,double s,double dir) {
+        const double end=dir<0?0:lanes[size_t(lane)].length;
+        while((end-s)*dir>0) {
+            const double next=dir<0?std::max(end,s-step):std::min(end,s+step);
+            const auto p=at(lane,next);
+            if(project(other,p.x,p.y).d>=touch) break;
+            s=next;
+        }
+        return s;
+    };
+    for(auto& c:conflicts) {
+        c.a_in=reach(c.a,c.b,c.sa,-1);c.a_out=reach(c.a,c.b,c.sa,1);
+        c.b_in=reach(c.b,c.a,c.sb,-1);c.b_out=reach(c.b,c.a,c.sb,1);
     }
 }
 

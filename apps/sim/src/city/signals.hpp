@@ -30,7 +30,7 @@ class Signals {
 public:
     enum State : uint32_t {AmberToRed=1,Red=2,RedAmber=4,Green=8,BarrierClosed=1,BarrierOpen=3};
     // plans_file: JSON {"plans": [{"prefab": hex, "semaphore": n, "green_s", "amber_s", "red_s",
-    // "red_amber_s", "cycle_s", "offset_s"}]} or "" for the defaults.
+    // "red_amber_s", "cycle_s", "offset_s"}]} or "" for the defaults. "origin_s" gives the common time at t=0.
     void reset(const Graph& graph,uint64_t seed,const std::string& plans_file="");
     struct Now {uint32_t state=Green;double remaining=0;};
     Now at(int signal,double t) const;

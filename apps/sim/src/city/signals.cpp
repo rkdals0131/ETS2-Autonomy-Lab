@@ -20,6 +20,7 @@ void Signals::reset(const Graph& graph,uint64_t seed,const std::string& plans_fi
         p.green=16;p.amber=3;p.red=32;p.red_amber=1;p.cycle=52;p.offset=0;
         if(graph.signals[i].type=="TrafficLightMajor") {p.green=24;p.amber=3;p.red=24;p.red_amber=1;p.cycle=52;p.offset=30;}
     }
+    std::vector<double> origins(graph.signals.size(),NAN);
     if(!plans_file.empty()) {
         std::ifstream in(plans_file);
         if(!in) throw std::runtime_error("Cannot open signal plans "+plans_file);
@@ -33,6 +34,7 @@ void Signals::reset(const Graph& graph,uint64_t seed,const std::string& plans_fi
             q.green=num("green_s",p.green);q.amber=num("amber_s",p.amber);q.red=num("red_s",p.red);q.red_amber=num("red_amber_s",0);
             q.cycle=num("cycle_s",q.green+q.amber+q.red+q.red_amber);q.offset=num("offset_s",0);q.recorded=true;
             if(q.cycle>1 && std::isfinite(q.green+q.amber+q.red+q.red_amber+q.offset)) p=q;
+            origins[size_t(k)]=num("origin_s",NAN);
         }
     }
     // One common time origin per prefab.
@@ -44,6 +46,7 @@ void Signals::reset(const Graph& graph,uint64_t seed,const std::string& plans_fi
         const double o=std::uniform_real_distribution<double>(0,1000)(rng);
         by_prefab[graph.signals[i].prefab]=o;origin_[i]=o;
     }
+    for(size_t i=0;i<origins.size();++i) if(std::isfinite(origins[i])) origin_[i]=origins[i];
 }
 
 Signals::Now Signals::at(int k,double t) const {

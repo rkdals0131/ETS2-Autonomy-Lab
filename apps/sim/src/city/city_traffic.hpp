@@ -126,6 +126,7 @@ struct Vehicle {
     std::string why;                     // "red", "amber", "yield <id>", "forced", ""
     double wait_since=-1;                // holding for right of way (or the ego) since; -1 not
     double stop_dist=INFINITY;           // the stop line ahead it holds for (decided at 10 Hz)
+    double blocked_since=-1;             // standing inside a junction for another vehicle since; -1 not
     double shift=0,shift_target=0;       // S47: its offset in the lane (left positive), away from an oncoming ego
     bool merge_ahead=false;              // S47: gives way at a merge ahead: looks at the ego's predicted boxes
     // S51 (43-1s): put in by an injection (CityTraffic::inject): it may drive no_vehicles roads; standing:
@@ -223,6 +224,16 @@ private:
     double boundary_x_=0,boundary_y_=0,boundary_time_=-1;
     void boundary_flow(double t,const std::vector<Mover>& ego);
     void build_occupancy(const std::vector<Mover>& ego);
+    // The vehicles on or before each junction lane: a mover (as Occ) and the distance from its front to
+    // the lane's start, negative once past it.
+    struct Approach {int mover;double to;};
+    std::vector<std::vector<Approach>> approaches_;
+    std::vector<int> approach_lanes_;
+    void build_approaches(const std::vector<Mover>& ego);
+    // Inside a junction the vehicle that reaches a merge or a crossing first goes first and the other follows
+    // it, as SUMO's link leaders do: the acceleration that reaches the shared stretch once the first has left it.
+    // INFINITY: nobody to follow. ego_first: the ego gives it.
+    double follow_through_junction(const Vehicle& v,int self,const std::vector<Mover>& ego,bool& ego_first) const;
     void extend_plan(Vehicle& v);
     int choose_next(int lane,bool any_road=false);
     Vehicle make_vehicle(int lane,double s);

@@ -5,6 +5,7 @@
 #include "city/city_traffic.hpp"
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
+#include "city/recorded_traffic.hpp"
 #include "city/signals.hpp"
 #include "city/truck_plant.hpp"
 #include "city/policy_clock.hpp"
@@ -51,6 +52,7 @@ struct CityConfig {
     double episode_s=900;
     uint64_t seed=1;
     bool traffic=true;TrafficParams traffic_params;
+    std::string recorded_traffic;              // 녹화한 주변 차량 (python/bag_replay.py). AI 교통과 함께 쓰지 않는다.
     std::string out_dir;double log_dt=.2,log_radius_m=160;bool samples=true;
     // Training samples (C7 v2): a scene every sample_every_s with the future every
     // sample_step_s to sample_future_s, the objects' past every sample_past_step_s to sample_past_s;
@@ -279,7 +281,7 @@ protected:
     double graph_load_ms_=0;
     std::shared_ptr<const Graph> graph_owner_;
     const Graph& graph_;
-    Signals signals_;CityTraffic traffic_;
+    Signals signals_;CityTraffic traffic_;RecordedTraffic recorded_;
     struct GateCycle {int index;uint64_t owner=0;double open_at=INFINITY,previous=NAN;};
     std::vector<GateCycle> gates_;
     double t_=0;long long frame_=0;bool done_=false;
@@ -392,6 +394,8 @@ private:
     // The truck's boxes along its plan ahead (Mover::path), made every 0.1 s.
     void predict_path(Mover& m) const;
     bool collides();                           // fills metrics_.collision
+    RecordedTraffic::Truck recorded_truck() const;
+    void refresh_objects();
     void measure_stops();
     void check_intents();
     void inject_due();

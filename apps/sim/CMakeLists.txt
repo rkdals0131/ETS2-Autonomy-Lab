@@ -116,7 +116,7 @@ if(Python3_FOUND)
   set_property(TEST ProfileChain APPEND PROPERTY LABELS "실행 구간별 소요 시간 집계")
 endif()
 
-add_library(ets2sim_city STATIC src/city/city_options.cpp src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/city_sim.cpp)
+add_library(ets2sim_city STATIC src/city/city_options.cpp src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/recorded_traffic.cpp src/city/lane_source.cpp src/city/city_sim.cpp)
 target_include_directories(ets2sim_city PUBLIC src)
 target_link_libraries(ets2sim_city PUBLIC ets2sim_core sim_lcc_controller)
 target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}" ETS2_REPO="${REPO}")
@@ -183,7 +183,7 @@ foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress Cit
              CityLongDriveUpdates CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
-             CityAiKeepsOffNoVehicleRoads CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
+             CityAiKeepsOffNoVehicleRoads CityAiFollowsThroughJunction CityRecordedTraffic CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch
              CityDirectKeepsTheTargetLane CityDirectDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSignalHold CityDirectSearchStop
              CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse CityRecordedStart)
@@ -214,6 +214,8 @@ set_property(TEST CitySamplesV2 APPEND PROPERTY LABELS "장면 표본과 과거 
 set_property(TEST CityAiKeepsOutOfTheEgoSweep APPEND PROPERTY LABELS "교통 차량이 트럭 회전 궤적을 침범하지 않음")
 set_property(TEST CityAiQueueHeadGoes APPEND PROPERTY LABELS "행렬 첫 차량의 진입 순서 유지")
 set_property(TEST CityAiMergesBehindTheEgo APPEND PROPERTY LABELS "트럭 후미가 지난 다음 뒤쪽으로 합류")
+set_property(TEST CityAiFollowsThroughJunction APPEND PROPERTY LABELS "교차로 안에서 합류하는 앞차와 트레일러 뒤에 정지" "단위 시험" REQ-ETS-TRAFFIC)
+set_property(TEST CityRecordedTraffic APPEND PROPERTY LABELS "녹화한 주변 차량과 신호, 제한 속도를 기록된 시각과 위치에 재현" "단위 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityAiKeepsOffNoVehicleRoads APPEND PROPERTY LABELS "차량 통행 제한 도로에 교통 차량을 배치하지 않음")
 set_property(TEST CityTrafficWindow APPEND PROPERTY LABELS "자차 주변 교통 생성과 제거 및 주입 차량 유지")
 set_property(TEST CityInjectedVehicle APPEND PROPERTY LABELS "지정 차량의 배치와 이동 및 잘못된 주입 거부")

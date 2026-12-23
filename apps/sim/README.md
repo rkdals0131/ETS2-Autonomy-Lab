@@ -138,6 +138,23 @@ $out = 'apps/sim/out/replay-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 - `comparison.json`의 `all`은 도로 주행 명령 전체다. 우선순위에 따라 파일이 아직 기록되지 않은 차로, 우회 정지, 정지 차량 보호, 차로 반폭 초과를 나눠 싣고 나머지를 `normal`로 구분한다. 파일은 있으나 진입할 차로가 없는 탐색 구간도 포함한다. 진단이 있는 주기에서 게이트를, 양쪽 모두 직접 제어인 경우에만 조향 목표와 가속 요청을 대조한다. 두 기록에는 조향 연결 후의 목표가 없어 `debug.mppi.steer`와 최종 릴레이 명령 `steering`을 따로 비교한다.
 - `CityRecordedDrive`는 두 원본이 있을 때 CTest에서 자동으로 다시 추출하고 `delivered` 조건으로 검사한다. 학습용 Python 환경에 설치된 NumPy, mcap, mcap-ros2-support를 사용한다. 원본이 없는 환경에서는 이 시험만 건너뛴다.
 
+## 녹화한 구간을 정책으로 다시 달리기
+
+[구간 추출기](python/bag_replay.py)는 녹화에서 자율주행으로 달린 구간을 잘라 도시 SIL의 실행 계획으로 만든다. 지도는 설치된 게임 파일에서 새로 뽑으므로 `test-city` 외에 [지도 제공기](../../bridge/map_lane_provider/)와 게임이 필요하다.
+
+```powershell
+$py = 'apps/learn/.venv-cuda/Scripts/python.exe'
+$out = 'apps/sim/out/recorded-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+& $py apps/sim/python/bag_replay.py bridge/recordings/20261222-182549-8518069d/bag $out --at 10 200 370 --seconds 60
+& $py apps/sim/python/vec_eval.py --plan "$out/plan.json" --out "$out/drive" --model apps/learn/runs/v3-stage5/v3/r0_s5/best.pt --mode hybrid
+```
+
+- `--at`은 녹화 시작부터의 초다. 첫 자율주행 프레임의 위치, 방향, 속도, 기어, 조향, 질량, 트레일러 굴절각에서 출발하고 그 뒤는 정책이 폐루프로 운전한다.
+- 주변 차량은 기록된 경로와 시각을 그대로 따른다. 트럭이나 그 때문에 늦어진 차가 앞을 막을 때만 SUMO Krauss 안전 속도로 줄인다. 늦어진 차는 기록된 정차 시간을 줄여 원래 시각으로 돌아오며 신호를 다시 판단하지 않는다.
+- 신호는 게임이 준 주기와 위상으로, 제한 속도는 실제 트럭이 새 값을 받은 위치로 재현한다. 톨게이트는 `--closed-tolls`로 따로 모의한다.
+- 구간 폴더의 `driven.json`은 실제 주행의 `[t, x, y, yaw, v, 자율주행]`이다. `metrics.json`의 `recorded_traffic`에는 늦어진 차량과 최대 지연이 남는다. 지연이 크면 그 뒤의 교통은 기록과 다르다.
+- 근거리 점유 격자, 게임의 프레임 정지, GPS 재탐색, 벌금은 재생하지 않는다. 다른 트럭으로 녹화해도 동역학은 시뮬레이터의 스카니아를 쓴다.
+
 ## 동일 교통에서 판단 비교
 
 [개발 계획](scenarios/)에 지정된 모델과 조건을 사용한다. 실행 중 가중치를 교체하지 않는다.

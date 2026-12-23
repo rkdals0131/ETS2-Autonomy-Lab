@@ -106,19 +106,6 @@ junction_turn::Settings turn_settings(const CityConfig& cfg) {
 std::optional<LanePath> read_lane(const std::string& file) {
     try {return LanePath(file);} catch(const std::exception&) {return std::nullopt;}
 }
-struct Box {double x,y,yaw,length,width;};
-bool overlap(const Box& a,const Box& b) {
-    const double ax[2][2]{{std::cos(a.yaw),std::sin(a.yaw)},{-std::sin(a.yaw),std::cos(a.yaw)}};
-    const double bx[2][2]{{std::cos(b.yaw),std::sin(b.yaw)},{-std::sin(b.yaw),std::cos(b.yaw)}};
-    const double dx=b.x-a.x,dy=b.y-a.y;
-    const double* axes[4]{ax[0],ax[1],bx[0],bx[1]};
-    for(const double* n:axes) {
-        const double ra=a.length/2*std::abs(ax[0][0]*n[0]+ax[0][1]*n[1])+a.width/2*std::abs(ax[1][0]*n[0]+ax[1][1]*n[1]);
-        const double rb=b.length/2*std::abs(bx[0][0]*n[0]+bx[0][1]*n[1])+b.width/2*std::abs(bx[1][0]*n[0]+bx[1][1]*n[1]);
-        if(std::abs(dx*n[0]+dy*n[1])>ra+rb) return false;
-    }
-    return true;
-}
 const char* stop_name(int reason) {
     switch(reason) {
     case 1: return "traffic light";case 2: return "barrier";case 3: return "destination";case 4: return "junction yield";case 5: return "stop sign";
@@ -198,6 +185,10 @@ CityState::CityState(CityConfig config,std::shared_ptr<const Graph> graph):
     for(double delay:{cfg_.actuation_delay_ms,cfg_.policy_latency_ms})
         if(!(delay>=0 && delay<=cfg_.episode_s*1000 && std::isfinite(delay)))
             throw std::invalid_argument("지연은 0 이상이며 주행 시간 이내여야 합니다.");
+    if(!cfg_.recorded_traffic.empty()) {
+        recorded_=RecordedTraffic(cfg_.recorded_traffic);
+        if(cfg_.episode_s>recorded_.duration()) throw std::invalid_argument("주행 시간이 녹화 구간보다 깁니다.");
+    }
 
 }
 
@@ -436,7 +427,8 @@ void CitySim::reset() {
     // 직접 제어는 첫 관측부터 추론을 예약한다. 응답이 도착하기 전에는 같은 게이트가 ACC를 선택한다.
     const bool direct=has_policy() && cfg_.direct_control;
     if(direct) inject_due();
-    objects_.clear();traffic_.objects(x_,y_,std::max(300.,cfg_.sample_radius_m+60),objects_);
+    recorded_.start(recorded_truck());
+    refresh_objects();
     plan_tick();
     if(direct) record_observation();
     wall_start_=std::chrono::steady_clock::now();
@@ -899,26 +891,51 @@ std::vector<Mover> CitySim::ego_movers() const {
     return out;
 }
 
+RecordedTraffic::Truck CitySim::recorded_truck() const {
+    RecordedTraffic::Truck truck{{},v_,z_};
+    for(const auto& p:ego_boxes_at(x_,y_,yaw_,hitch_)) truck.boxes.push_back({p[0],p[1],p[2],p[3],p[4]});
+    return truck;
+}
+
+void CitySim::refresh_objects() {
+    objects_.clear();
+    const double radius=std::max(300.,cfg_.sample_radius_m+60);
+    traffic_.objects(x_,y_,radius,objects_);
+    for(const auto& o:recorded_.objects()) if(std::hypot(o.x-x_,o.y-y_)<=radius) objects_.push_back(o);
+}
+
 // The truck's boxes against the AI's, not across levels (drive2-exit: an AI on the motorway under the
 // local road the truck was on), and the collision's record kept.
 bool CitySim::collides() {
     const auto eb=ego_boxes_at(x_,y_,yaw_,hitch_);
+    const auto touched=[&](const Box& o,double z) {
+        if(std::hypot(o.x-x_,o.y-y_)>40 || std::abs(z-z_)>cfg_.traffic_params.level_dz_m) return -1;
+        for(size_t k=0;k<eb.count;++k) if(overlap({eb.parts[k][0],eb.parts[k][1],eb.parts[k][2],eb.parts[k][3],eb.parts[k][4]},o)) return int(k);
+        return -1;
+    };
+    const auto record=[&](int part,const Box& o,double z,uint64_t id,double speed) {
+        metrics_.collision={{"t",round_to(t_,.01)},{"ai",id},{"ai_speed",round_to(speed,.01)},{"part",part==0?"tractor":"trailer"},
+                            {"relative_heading_deg",round_to(std::remainder(o.yaw-eb.parts[size_t(part)][2],2*std::numbers::pi)*180/std::numbers::pi,.1)},
+                            {"dz",round_to(z-z_,.01)},{"ego_lane",c1_lane_>=0?graph_.lanes[size_t(c1_lane_)].id:std::string()},
+                            {"ego_speed",round_to(v_,.01)},{"hitch_deg",round_to(hitch_*180/std::numbers::pi,.1)}};
+    };
     for(const auto& v:traffic_.vehicles) {
         const auto b=traffic_.box(v);
-        if(std::hypot(b.x-x_,b.y-y_)>40) continue;
-        if(std::abs(b.z-z_)>cfg_.traffic_params.level_dz_m) continue;
         const Box o{b.x,b.y,b.yaw,v.length,v.width};
-        for(size_t k=0;k<eb.count;++k) {
-            const auto& p=eb.parts[k];
-            if(!overlap({p[0],p[1],p[2],p[3],p[4]},o)) continue;
-            const auto& lane=graph_.lanes[size_t(v.plan[0])];
-            metrics_.collision={{"t",round_to(t_,.01)},{"ai",v.id},{"ai_kind",v.kind},{"ai_lane",lane.id},{"ai_junction",lane.junction},
-                                {"ai_why",v.why},{"ai_waiting",v.waiting},{"ai_speed",round_to(v.v,.01)},{"ai_shift",round_to(v.shift,.01)},
-                                {"part",k==0?"tractor":"trailer"},{"relative_heading_deg",round_to(std::remainder(b.yaw-p[2],2*std::numbers::pi)*180/std::numbers::pi,.1)},
-                                {"dz",round_to(b.z-z_,.01)},{"ego_lane",c1_lane_>=0?graph_.lanes[size_t(c1_lane_)].id:std::string()},
-                                {"ego_speed",round_to(v_,.01)},{"hitch_deg",round_to(hitch_*180/std::numbers::pi,.1)}};
-            return true;
-        }
+        const int part=touched(o,b.z);
+        if(part<0) continue;
+        const auto& lane=graph_.lanes[size_t(v.plan[0])];
+        record(part,o,b.z,v.id,v.v);
+        metrics_.collision.update({{"ai_kind",v.kind},{"ai_lane",lane.id},{"ai_junction",lane.junction},{"ai_why",v.why},{"ai_waiting",v.waiting},{"ai_shift",round_to(v.shift,.01)}});
+        return true;
+    }
+    for(const auto& r:recorded_.objects()) {
+        const Box o{r.x,r.y,r.yaw,r.length,r.width};
+        const int part=touched(o,r.z);
+        if(part<0) continue;
+        record(part,o,r.z,r.id,r.speed);
+        metrics_.collision["ai_kind"]="recorded";
+        return true;
     }
     return false;
 }
@@ -1044,7 +1061,7 @@ void CitySim::plan_tick() {
             if(P.initial_limit && e.s>P.limit_origin) P.initial_limit.reset();
         }
     }
-    ego.speed_limit=P.initial_limit.value_or(std::isfinite(limit)?limit:NAN);
+    ego.speed_limit=recorded_.speed_limit_mps().value_or(P.initial_limit.value_or(std::isfinite(limit)?limit:NAN));
     if(!frame_ && P.initial_limit && input.pilot_rule) {
         const auto& p=input.speed_settings;
         ego.set_speed=autopilot::target_speed(*P.initial_limit,NAN,
@@ -1052,6 +1069,8 @@ void CitySim::plan_tick() {
     }
     input.semaphores=signals_.entries(t_,x_,y_,700);
     input.request_scene=cfg_.direct_control && scene_due();
+    input.junction_wait={};
+    if(P.drive.lane && !P.out.junction.creep) input.junction_wait={P.drive.lane->path_id,P.out.junction.wait_line_s};
     auto plan=plan_drive(P.core,input,P.drive,P.wanted);
     P.scene=std::move(plan.scene);
     if(cfg_.junction_c9) {
@@ -1069,8 +1088,6 @@ void CitySim::plan_tick() {
     if(cfg_.turn_predictor=="intent") {
         std::vector<std::pair<double,size_t>> order;
         for(size_t i=0;i<traffic_.vehicles.size();++i) {const auto b=traffic_.box(traffic_.vehicles[i]);order.push_back({std::hypot(b.x-x_,b.y-y_),i});}
-    input.junction_wait={};
-    if(P.drive.lane && !P.out.junction.creep) input.junction_wait={P.drive.lane->path_id,P.out.junction.wait_line_s};
         const size_t n=std::min(order.size(),cfg_.intent_vehicles);
         std::partial_sort(order.begin(),order.begin()+ptrdiff_t(n),order.end());
         std::vector<planning::AiIntent> plans;
@@ -1450,7 +1467,8 @@ bool CitySim::step() {
     metrics_.match_ms+=std::chrono::duration<double,std::milli>(t0-c1).count();
     inject_due();
     traffic_.step(control_dt,t_,ego_movers());
-    objects_.clear();traffic_.objects(x_,y_,std::max(300.,cfg_.sample_radius_m+60),objects_);
+    recorded_.step(t_,control_dt,recorded_truck());
+    refresh_objects();
     metrics_.traffic_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     // The AI held by the ego, the deadlocks and the turns' measures (read only: the episode is the same).
     watch_ai_for_ego();
@@ -1681,6 +1699,8 @@ void CitySim::watch_turns() {
         if(std::hypot(b.x-x_,b.y-y_)>60 || std::abs(b.z-z_)>cfg_.traffic_params.level_dz_m) continue;
         ai.push_back({float(t_),float(b.x),float(b.y),float(b.yaw),float(v.length),float(v.width),v.id});
     }
+    for(const auto& o:recorded_.objects()) if(std::hypot(o.x-x_,o.y-y_)<=60 && std::abs(o.z-z_)<=cfg_.traffic_params.level_dz_m)
+        ai.push_back({float(t_),float(o.x),float(o.y),float(o.yaw),float(o.length),float(o.width),o.id});
     for(auto& u:turns) if(u.open) u.ai.insert(u.ai.end(),ai.begin(),ai.end());
     if(reach.empty()) return;
     // C9's view of the turns in reach: the EgoSweep's out (planned), the decisions (plan, phase, the vehicle, the wait).
@@ -1867,6 +1887,8 @@ void CitySim::write_log() {
         ai.push_back({v.id,round_to(b.x,.01),round_to(b.y,.01),round_to(b.yaw,.001),round_to(v.length,.01),round_to(v.width,.01),round_to(v.v,.01),v.waiting?(v.why.rfind("yield",0)==0?2:1):0,
                       graph_.lanes[size_t(v.plan[0])].id,round_to(v.s,.01),v.why});
     }
+    for(const auto& o:recorded_.objects()) if(std::hypot(o.x-x_,o.y-y_)<=cfg_.log_radius_m)
+        ai.push_back({o.id,round_to(o.x,.01),round_to(o.y,.01),round_to(o.yaw,.001),round_to(o.length,.01),round_to(o.width,.01),round_to(o.speed,.01),0,"",0.,"recorded"});
     r["ai"]=std::move(ai);
     auto lights=nlohmann::json::array();
     for(size_t i=0;i<graph_.signals.size();++i) {
@@ -2030,6 +2052,7 @@ nlohmann::json CitySim::run_branches(const nlohmann::json& branches,double durat
     using Json=nlohmann::json;
     if(!branches.is_array() || !std::isfinite(duration_s) || duration_s<=0 || duration_s>8.)
         throw std::invalid_argument("Expected branch paths and a duration in (0, 8]");
+    if(recorded_) throw std::logic_error("녹화 교통에서는 분기 예측을 지원하지 않습니다.");
     const int steps=int(std::lround(duration_s/control_dt));
     if(std::abs(steps*control_dt-duration_s)>1e-6)
         throw std::invalid_argument("Branch duration must align with the 50 Hz control clock");
@@ -2301,6 +2324,7 @@ void CitySim::finish() {
     m["stops"]=metrics_.stops.size();m["stops_by_cause"]=by_cause;m["stopped_s"]=round_to(stopped_s,.1);m["stop_list"]=stops;
     m["ai"]={{"spawned",traffic_.spawned},{"despawned",traffic_.despawned},{"alive_end",traffic_.vehicles.size()},{"forced_goes",traffic_.forced_goes},
              {"red_passes",traffic_.red_passes},{"contacts",traffic_.ai_contacts}};
+    if(recorded_) m["recorded_traffic"]={{"vehicles",recorded_.vehicles},{"delayed",recorded_.delayed.size()},{"max_delay_s",round_to(recorded_.max_delay_s,.01)},{"dropped",recorded_.dropped}};
     auto contacts=nlohmann::json::array();
     for(const auto& c:traffic_.contact_list)
         contacts.push_back({{"t",round_to(c.t,.1)},{"ids",{c.a,c.b}},{"x",round_to(c.x,.1)},{"y",round_to(c.y,.1)},{"lanes",{c.lane_a,c.lane_b}},{"why",{c.why_a,c.why_b}}});

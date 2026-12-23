@@ -1,4 +1,5 @@
 #include "city/city_traffic.hpp"
+#include "city/box.hpp"
 #include "planning/junction_yield.hpp"
 #include <algorithm>
 #include <cmath>
@@ -9,24 +10,6 @@
 #include <stdexcept>
 
 namespace city {
-
-namespace {
-// Oriented boxes overlap (separating axis test), as sim.cpp's.
-struct Box {double x,y,yaw,length,width;};
-bool overlap(const Box& a,const Box& b) {
-    const double ca=std::cos(a.yaw),sa=std::sin(a.yaw),cb=std::cos(b.yaw),sb=std::sin(b.yaw);
-    const double ax[2][2]{{ca,sa},{-sa,ca}};
-    const double bx[2][2]{{cb,sb},{-sb,cb}};
-    const double dx=b.x-a.x,dy=b.y-a.y;
-    const double* axes[4]{ax[0],ax[1],bx[0],bx[1]};
-    for(const double* n:axes) {
-        const double ra=a.length/2*std::abs(ax[0][0]*n[0]+ax[0][1]*n[1])+a.width/2*std::abs(ax[1][0]*n[0]+ax[1][1]*n[1]);
-        const double rb=b.length/2*std::abs(bx[0][0]*n[0]+bx[0][1]*n[1])+b.width/2*std::abs(bx[1][0]*n[0]+bx[1][1]*n[1]);
-        if(std::abs(dx*n[0]+dy*n[1])>ra+rb) return false;
-    }
-    return true;
-}
-} // namespace
 
 double travel_time(double d,double v,double a,double vmax) {
     if(d<=0) return 0;
@@ -55,6 +38,7 @@ void CityTraffic::reset(const Graph* graph,const Signals* signals,const TrafficP
     ego_releases=short_stops=0;
     const auto& lanes=g_->lanes;
     occ_.assign(lanes.size(),{});occ_lanes_.clear();
+    approaches_.assign(lanes.size(),{});approach_lanes_.clear();
     vcurve_.assign(lanes.size(),{});entry_history_=0;
     for(size_t i=0;i<lanes.size();++i) {
         const auto& lane=lanes[i];
@@ -203,6 +187,77 @@ void CityTraffic::build_occupancy(const std::vector<Mover>& ego) {
     for(int i=0;i<int(vehicles.size());++i) {const auto& v=vehicles[size_t(i)];add(i,v.plan[0],v.s,v.length,v.v,v.back);}
     for(int i=0;i<int(ego.size());++i) {const auto& m=ego[size_t(i)];if(!m.plan.empty()) add(-1-i,m.plan[0],m.s,m.length,m.v,m.back);}
     for(const int lane:occ_lanes_) {auto& o=occ_[size_t(lane)];std::sort(o.begin(),o.end(),[](const Occ& a,const Occ& b){return a.front<b.front;});}
+}
+
+void CityTraffic::build_approaches(const std::vector<Mover>& ego) {
+    constexpr double ahead_m=60;
+    for(const int lane:approach_lanes_) approaches_[size_t(lane)].clear();
+    approach_lanes_.clear();
+    const auto put=[&](int lane,int mover,double to) {
+        if(!g_->lanes[size_t(lane)].junction) return;
+        auto& list=approaches_[size_t(lane)];
+        if(list.empty()) approach_lanes_.push_back(lane);
+        list.push_back({mover,to});
+    };
+    const auto add=[&](int mover,const std::vector<int>& plan,const std::vector<int>& back,double s,double length) {
+        double to=-s;
+        for(const int lane:plan) {
+            if(to>ahead_m) break;
+            put(lane,mover,to);to+=g_->lanes[size_t(lane)].length;
+        }
+        to=-s;
+        for(const int lane:back) {
+            if(to<-length) break;
+            to-=g_->lanes[size_t(lane)].length;put(lane,mover,to);
+        }
+    };
+    for(int i=0;i<int(vehicles.size());++i) {const auto& v=vehicles[size_t(i)];add(i,v.plan,v.back,v.s,v.length);}
+    for(int i=0;i<int(ego.size());++i) {const auto& m=ego[size_t(i)];if(!m.plan.empty()) add(-1-i,m.plan,m.back,m.s,m.length);}
+}
+
+double CityTraffic::follow_through_junction(const Vehicle& v,int self,const std::vector<Mover>& ego,bool& ego_first) const {
+    ego_first=false;
+    double accel=INFINITY,base=-v.s;
+    const double look=std::max(30.0,v.v*v.v/(2*2.0)+10);
+    const auto time_to=[&](double d,double speed) {return travel_time(d,speed,speed<p_.stopped_mps?p_.launch_mps2:1.0,std::max(speed,8.0));};
+    for(const int lane:v.plan) {
+        if(base>look) break;
+        const auto& own=g_->lanes[size_t(lane)];
+        if(own.junction) for(const int ci:g_->conflicts_of[size_t(lane)]) {
+            const auto& c=g_->conflicts[size_t(ci)];
+            const bool a=c.a==lane,merge=c.kind==Conflict::Merge;
+            const double in=base+(a?c.a_in:c.b_in),point=base+(a?c.sa:c.sb);
+            if(in>look || base+(a?c.a_out:c.b_out)<0) continue;
+            for(const auto& q:approaches_[size_t(a?c.b:c.a)]) {
+                if(q.mover==self) continue;
+                const auto* w=q.mover>=0?&vehicles[size_t(q.mover)]:nullptr;
+                const auto* e=w?nullptr:&ego[size_t(-1-q.mover)];
+                const double speed=w?w->v:e->v,length=w?w->length:e->length;
+                const uint64_t id=w?w->id:e->id;
+                const double other_in=q.to+(a?c.b_in:c.a_in),other_point=q.to+(a?c.sb:c.sa);
+                const double clear=(merge?other_in:q.to+(a?c.b_out:c.a_out))+length;
+                if(clear<0 && !merge) continue;
+                const auto& front=g_->lanes[size_t(w?w->plan.front():e->plan.front())];
+                if(other_in>0) {
+                    if(!(front.junction && front.item==own.item) && !(w && w->committed_prefab==own.item)) continue;
+                    if(speed<p_.stopped_mps && (other_in>(w?3:p_.ego_far_m) || (w && w->standing))) continue;
+                }
+                if(in<=0 && other_in<=0) {
+                    if(!merge || std::pair(point,v.id)<std::pair(other_point,id)) continue;
+                } else if(in<=0) continue;
+                else if(other_in>0 && std::pair(time_to(in,v.v),v.id)<std::pair(time_to(other_in,speed),id)) continue;
+                double given;
+                if(in<=0) given=sim::idm_accel(v.idm,v.v,std::max(.1,point-other_point-length),speed);
+                else {
+                    const double d=std::max(.1,in-p_.stop_margin_m),t=time_to(clear,speed)+(merge?v.idm.T:.5);
+                    given=2*d>v.v*t?2*(d-v.v*t)/(t*t):-v.v*v.v/(2*d);
+                }
+                if(given<accel) {accel=given;ego_first=!w;}
+            }
+        }
+        base+=own.length;
+    }
+    return accel;
 }
 
 bool CityTraffic::free_at(int lane,double s,double length) const {
@@ -743,6 +798,7 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
     }
 
     build_occupancy(ego);
+    build_approaches(ego);
     build_obstacles();
     const bool decide=steps_%5==1;
     for(int i=0;i<int(vehicles.size());++i) {
@@ -793,6 +849,16 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
         }
         auto idm=v.idm;idm.v0=free_speed(v);
         v.a=sim::idm_accel(idm,v.v,gap,speed);
+        // A ring of vehicles each waiting for the next is broken by the one that has stood longest.
+        bool ego_first;
+        const double give=follow_through_junction(v,i,ego,ego_first);
+        const bool blocked=v.v<p_.stopped_mps && give<=0;
+        if(!blocked) v.blocked_since=-1;
+        else if(v.blocked_since<0) v.blocked_since=t_;
+        if(give<v.a && !(blocked && t_-v.blocked_since>p_.wait_force_s)) {
+            v.a=std::max(give,-6.0);
+            if(ego_first) v.for_ego=5;
+        }
     }
     for(auto& v:vehicles) {
         if(v.standing) {v.v=0;v.a=0;continue;}

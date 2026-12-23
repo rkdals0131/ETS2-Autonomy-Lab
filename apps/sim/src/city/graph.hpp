@@ -80,6 +80,8 @@ struct Conflict {
     int a=-1,b=-1;double sa=0,sb=0,radius=6;
     enum Kind {Cross,Merge,CrossSameFlow} kind=Cross;
     bool from_dump=false;
+    // The stretch of each lane around the point where vehicles on the two lanes would touch.
+    double a_in=0,a_out=0,b_in=0,b_out=0;
 };
 
 // A semaphore key in the network (prefab, number) and its type.
@@ -133,6 +135,7 @@ private:
     void add_entry(int from,int to);
     void build_grid();
     void build_conflicts_from_dump(const std::string& dump_text);
+    void measure_conflicts();
     void build_conflicts_geometric(uint64_t prefab,const std::vector<int>& lanes_of_prefab);
     void build_priorities();
     void build_signals();

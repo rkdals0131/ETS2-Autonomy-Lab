@@ -143,6 +143,17 @@ class StripTools(unittest.TestCase):
         self.assertNotIn("game_distance_m", cut)
         self.assertEqual(route["items"][1]["s_start_m"], 100)               # the input is left as it was
 
+    def test_curveless_item_on_second_crossing(self):
+        """같은 교차로를 두 번 지나는 경로에서 트럭용 곡선이 없는 통과만 찾음"""
+        # 게임의 mod_ger_49 교차로 4cd14de43ea6a7d2: 0번 노드에서 1번 노드로 가는 곡선은 없다.
+        a, b, c = "4cd14de8b8a6a8fb", "4cd14de82726a8fc", "4cd14de82d66a8fd"
+        items = [dict(uid="4cd14de4a566aa00", entry_node="4cd14de8aae6ac0b", exit_node=b),
+                 dict(uid="4cd14de43ea6a7d2", entry_node=b, exit_node=c),
+                 dict(uid="4cd14de43ea6a7d2", entry_node=a, exit_node=b)]
+        error = f"prefab 4cd14de43ea6a7d2: no curves from node {a} to {b}"
+        self.assertEqual(city_strips.curveless_item(items, error), 2)
+        self.assertIsNone(city_strips.curveless_item(items[:2], error))
+
     def test_c1_route_and_turn_offs(self):
         """주 경로와 분기 경로를 분리하고 회전 방향 확인"""
         graph, dump = strip()
