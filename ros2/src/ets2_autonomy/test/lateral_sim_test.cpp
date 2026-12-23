@@ -208,7 +208,7 @@ TEST(LanePath,WindowedTrackMatchesFullScan) {
     }
 }
 
-/// 한 바퀴 돌아 처음 구간을 다시 지나는 경로에서 처음 잡는 위치는 먼저 지나는 쪽이다.
+/// @brief 한 바퀴 돌아 처음 구간을 다시 지나는 경로에서 먼저 지나는 쪽을 처음 위치로 선택
 TEST(LanePath,CloverleafStartsOnItsFirstPass) {
     std::vector<std::array<double,2>> xy;
     const auto side=[&](double x0,double y0,double x1,double y1,int n) {

@@ -822,7 +822,7 @@ TEST(BehaviorTree,RouteSideSeesAnExitLaneAddedOnTheLeft) {
 // The same file: from s 3322 the exit lane begins 283.19 m on and runs beside for 3768.24-3605.19 = 163.05 m.
 // One change (4 s), its settling (2 s) and a gap to come (4 s) take 10 s: 16.305 m/s there, and at the
 // 0.45 m/s^2 of the speed limits' preview sqrt(16.305^2+2*0.45*283.19) = 22.82 m/s now. In that lane: no cap.
-/// 출구 차로가 열리기 전부터 나란한 구간 안에 옮길 수 있는 속도로 줄인다.
+/// @brief 출구 차로가 열리기 전부터 나란한 구간 안에 옮길 수 있는 속도로 감속
 TEST(BehaviorTree,ExitApproachLeavesTimeToCross) {
     planning::World w;
     w.lane=rank_lane(0);w.lane->lane_rank=2;w.lane->lane_count=3;
