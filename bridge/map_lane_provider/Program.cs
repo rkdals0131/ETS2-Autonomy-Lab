@@ -1272,7 +1272,14 @@ static class Lane
     public static Vector3 Point(Road road, float t, float x)
     {
         var curve = road.InterpolateCurve(t);
-        return curve.Position + Vector3.Transform(Vector3.UnitX, curve.Rotation) * x;
+        float from = Roll(road.Node.Rotation), roll = from + MathF.IEEERemainder(Roll(road.ForwardNode.Rotation) - from, MathF.Tau) * t;
+        return curve.Position + Vector3.Transform(Vector3.UnitX, curve.Rotation) * x - Vector3.UnitY * (x * MathF.Sin(roll));
+    }
+    // The bank a road has between the rolls of its two nodes, positive when its right side is lower; TruckLib's curve has none.
+    static float Roll(Quaternion q)
+    {
+        Vector3 f = Vector3.Transform(-Vector3.UnitZ, q), u = Vector3.Transform(Vector3.UnitY, q), r = Vector3.Normalize(new Vector3(-f.Z, 0, f.X));
+        return MathF.Atan2(Vector3.Dot(u, r), Vector3.Dot(u, Vector3.Cross(r, f)));
     }
     // ROS world plane [SCS X, -SCS Z].
     public static Vector2 Flat(Vector3 v) => new(v.X, -v.Z);
@@ -2686,9 +2693,7 @@ sealed class Scene(string file, double radius, Action<string, object?>? publish 
         var points = bounds.Select(_ => new Vector3[n + 1]).ToArray();
         for (int i = 0; i <= n; ++i)
         {
-            var curve = road.InterpolateCurve((float)i / n);
-            var right = Vector3.Transform(Vector3.UnitX, curve.Rotation);
-            for (int b = 0; b < bounds.Count; ++b) points[b][i] = curve.Position + right * bounds[b].X;
+            for (int b = 0; b < bounds.Count; ++b) points[b][i] = Lane.Point(road, (float)i / n, bounds[b].X);
         }
         return Bound(bounds.Select((b, k) => new Line(b.Kind, points[k], Lengths(points[k]))).ToList(), []);
     }

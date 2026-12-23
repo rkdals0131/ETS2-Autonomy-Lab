@@ -17,7 +17,7 @@ provider가 실제 지도의 한 띠를 이 파일로 내보내고(`--export-lan
 | `width_m`, `class`, `speed_mps` | 차로 폭, provider의 차로 종류(`motorway`, `expressway`, `local`, `slow_road`, `no_vehicles` 등. 곡선은 붙은 도로 중 가장 빠른 종류), 그 종류의 SD 지도 주행 속도(표지판 제한속도가 아님) |
 | `small_vehicles_only` | 소형차 전용 곡선. 경로가 지나는 교차로에서 다른 곡선으로는 경로의 출구에 닿지 못할 때만 넣는다. 이때는 게임의 경로 안내도 트럭을 이리로 보낸다 |
 | `length_m` | `points`를 이은 3D 길이. `semaphores`의 `s`·`s_locator`는 차로 파일처럼 2D 거리 |
-| `points` | 차로 중심선, 진행 방향 순서, 간격 5 m 이하, 2개 이상. 첫·끝 점은 차로 양 끝(곁가지를 300 m에서 자른 곳은 예외) |
+| `points` | 차로 중심선, 진행 방향 순서, 간격 5 m 이하, 2개 이상. 첫·끝 점은 차로 양 끝(곁가지를 300 m에서 자른 곳은 예외). `z`는 도로의 옆 기울기를 넣은 그 차로의 노면 높이 |
 | `next`, `prev` | 끝에서 이어지는 차로, 시작으로 들어오는 차로. 파일 안 id만, 서로 대칭 |
 | `next_offset_m` | `next`와 같은 순서의 어긋난 거리. 어긋난 이음이 있는 차로에만 있고 나머지 값은 0 |
 | `left`, `right` | 전체 길이에 걸쳐 나란한 같은 방향 옆 차로 또는 `null`. 서로 대칭. `junction`은 `null` |

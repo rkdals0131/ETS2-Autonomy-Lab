@@ -26,7 +26,9 @@ using Sign = TruckLib.ScsMap.Sign;
 
 static class StaticMesh
 {
-    const float GroundBeyondM = 12;
+    // The ground beside a road: its plane carried on, in strips, except where a strip would cover another road or prefab.
+    const float GroundStripM = 3;
+    const int GroundStrips = 4;
     // Above the path: over what the grid counts as an obstacle (4.2 m). Below: a road under a bridge.
     const float AboveM = 6, BelowM = 6;
     static readonly Regex NotDrawn = new(@"decal|shadowonly|\.none\.|invis|lightmap", RegexOptions.CultureInvariant);
@@ -67,6 +69,33 @@ static class StaticMesh
         var tris = new List<float>();
         var objects = new List<object>();
         var counts = new SortedDictionary<string, int>();
+        const float SurfaceCell = 16;
+        var surface = new Dictionary<(int, int), List<(Vector3 A, Vector3 B, Vector3 C)>>();
+        var grounds = new List<(Road Road, (Vector3 At, Vector3 Out)[][] Sides)>();
+        static int CellOf(float v) => (int)MathF.Floor(v / SurfaceCell);
+        void Surface(Vector3 a, Vector3 b, Vector3 c)
+        {
+            var lo = Vector3.Min(a, Vector3.Min(b, c));var hi = Vector3.Max(a, Vector3.Max(b, c));
+            for (int x = CellOf(lo.X); x <= CellOf(hi.X); ++x) for (int z = CellOf(lo.Z); z <= CellOf(hi.Z); ++z)
+            {
+                if (!surface.TryGetValue((x, z), out var list)) surface[(x, z)] = list = [];
+                list.Add((a, b, c));
+            }
+        }
+        // A surface at most BelowM under the point: what the point's strip would cover.
+        bool Covers(Vector3 p)
+        {
+            foreach (var (a, b, c) in surface.GetValueOrDefault((CellOf(p.X), CellOf(p.Z))) ?? [])
+            {
+                float d = (b.Z - c.Z) * (a.X - c.X) + (c.X - b.X) * (a.Z - c.Z);
+                if (MathF.Abs(d) < 1e-6f) continue;
+                float u = ((b.Z - c.Z) * (p.X - c.X) + (c.X - b.X) * (p.Z - c.Z)) / d, v = ((c.Z - a.Z) * (p.X - c.X) + (a.X - c.X) * (p.Z - c.Z)) / d;
+                if (u < 0 || v < 0 || u + v > 1) continue;
+                float above = p.Y - (u * a.Y + v * b.Y + (1 - u - v) * c.Y);
+                if (above > .1f && above < BelowM) return true;
+            }
+            return false;
+        }
         void Count(string what) => counts[what] = counts.GetValueOrDefault(what) + 1;
         void Add(Vector3 a, Vector3 b, Vector3 c)
         {
@@ -100,7 +129,7 @@ static class StaticMesh
         }
         int LookOf(Model model, string look) => Math.Max(0, model.Looks.FindIndex(l => l.Name.ToString() == look));
         static bool Proxy(string part) => part.StartsWith("coll", StringComparison.OrdinalIgnoreCase);
-        void Place(Layer layer, Model model, string look, string variant, Func<Vector3, Vector3> toWorld)
+        void Place(Layer layer, Model model, string look, string variant, Func<Vector3, Vector3> toWorld, bool paved = false)
         {
             int li = LookOf(model, look);
             var visible = visibleParts(model, variant);
@@ -110,7 +139,11 @@ static class StaticMesh
                 foreach (var piece in model.Parts[k].Pieces.Where(p => In(layer, model, li, p)))
                 {
                     var world = piece.Vertices.Select(v => toWorld(v.Position)).ToArray();
-                    foreach (var t in piece.Triangles) Add(world[t.A], world[t.B], world[t.C]);
+                    foreach (var t in piece.Triangles)
+                    {
+                        Add(world[t.A], world[t.B], world[t.C]);
+                        if (paved) Surface(world[t.A], world[t.B], world[t.C]);
+                    }
                 }
             }
         }
@@ -246,7 +279,7 @@ static class StaticMesh
                         var o = d.Nodes[p.Origin];
                         var rotation = Quaternion.Normalize(p.Nodes[0].Rotation * Quaternion.Conjugate(MathEx.GetNodeRotation(o.Direction)));
                         Item("prefab", p.Uid, p.Model.ToString(), true, false, false,
-                            layer => Place(layer, model, p.Look.ToString(), p.Variant.ToString(), v => Vector3.Transform(v - o.Position, rotation) + p.Nodes[0].Position));
+                            layer => Place(layer, model, p.Look.ToString(), p.Variant.ToString(), v => Vector3.Transform(v - o.Position, rotation) + p.Nodes[0].Position, layer == Layer.Opaque));
                         break;
                     }
                     case MapModel m when m.Node is not null && NearPath(m.Node.Position, 60):
@@ -334,12 +367,14 @@ static class StaticMesh
                         var rows = Enumerable.Range(0, n + 1).Select(k =>
                         {
                             var o = Frame(r, (float)k / n);
-                            return (L: o.Position - o.Right * (left + GroundBeyondM), R: o.Position + o.Right * (right + GroundBeyondM));
+                            return (L: o.Position - o.Right * left, R: o.Position + o.Right * right, o.Right);
                         }).ToList();
                         Object("road", r.Uid, r.RoadType.ToString(), false, false, Layer.Opaque, () =>
                         {
-                            for (int k = 0; k < n; ++k) {Add(rows[k].L, rows[k].R, rows[k + 1].L);Add(rows[k + 1].L, rows[k].R, rows[k + 1].R);}
+                            for (int k = 0; k < n; ++k)
+                                foreach (var (a, b, c) in new[] {(rows[k].L, rows[k].R, rows[k + 1].L), (rows[k + 1].L, rows[k].R, rows[k + 1].R)}) {Add(a, b, c);Surface(a, b, c);}
                         });
+                        grounds.Add((r, [rows.Select(q => (q.L, -q.Right)).ToArray(), rows.Select(q => (q.R, q.Right)).ToArray()]));
                         // A railing's offset is from road_offset beside the reference line, its model's +x away from the road on the right.
                         foreach (var (side, sign) in new[] {(r.Left, -1), (r.Right, 1)})
                         foreach (var (rail, k) in side.Railings.Models.Select((x, k) => (x, k)).Where(x => x.x.Model.ToString().Length > 0))
@@ -357,6 +392,17 @@ static class StaticMesh
             }
             catch (Exception ex) {Count("error");Console.Error.WriteLine($"{item.GetType().Name} {item.Uid:x16}: {ex.Message}");}
         }
+
+        foreach (var (r, sides) in grounds) Object("ground", r.Uid, r.RoadType.ToString(), false, false, Layer.Opaque, () =>
+        {
+            foreach (var side in sides) for (int k = 0; k + 1 < side.Length; ++k) for (int j = 0; j < GroundStrips; ++j)
+            {
+                Vector3 At(int row, float strip) => side[row].At + side[row].Out * (strip * GroundStripM);
+                var (a, b, c, d) = (At(k, j), At(k, j + 1), At(k + 1, j), At(k + 1, j + 1));
+                if (new[] {a, b, c, d, (a + b + c + d) / 4}.Any(Covers)) continue;
+                Add(a, b, c);Add(c, b, d);
+            }
+        });
 
         var header = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {

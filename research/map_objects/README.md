@@ -71,7 +71,7 @@ apps\learn\.venv-cuda\Scripts\python apps/audit/audit.py bridge/recordings/20261
 
 ## 경량 시뮬의 고정 물체
 
-`map_objects_extract --path <점 목록> --mesh <x.objects.bin> [--margin-m 60]`은 경로 근처 물체의 삼각형을 그대로 냅니다. 시뮬은 `apps/sim/python/city_strips.py objects`로 부르고, 파일 형식은 [StaticMesh.cs](extract/StaticMesh.cs) 머리말에 있습니다. 보이는 면, 철망·나뭇잎처럼 구멍 뚫린 면, 충돌에만 쓰는 부품을 나누어 적습니다.
+`map_objects_extract --path <점 목록> --mesh <x.objects.bin> [--margin-m 60]`은 경로 근처 물체의 삼각형을 그대로 냅니다. 시뮬은 `apps/sim/python/city_strips.py objects`로 부르고, 파일 형식은 [StaticMesh.cs](extract/StaticMesh.cs) 머리말에 있습니다. 보이는 면, 철망·나뭇잎처럼 구멍 뚫린 면, 충돌에만 쓰는 부품을 나누어 적습니다. 도로 옆 땅은 도로 면을 양옆으로 12 m 이어서 대신하고, 다른 도로나 교차로 위를 덮는 조각은 뺍니다.
 
 놓는 규칙은 다음과 같습니다.
 
