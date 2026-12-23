@@ -447,6 +447,32 @@ class DriverInput(unittest.TestCase):
         o["agents"][0, 0, -2, 2:4] = torch.tensor([1., 0.])
         self.assertTrue(v3.slow_contact(o, paths, RoadDemand(o)).item())
 
+    def test_tight_bend_at_standstill(self):
+        """트레일러가 차로를 0.37 m 넘어야 지나는 모퉁이에서 앞이 비었으면 서 있지 않고 가장 적게 넘는 쪽으로 간다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-progress)
+        [후보 선호](traj/cruise.py)
+        """
+        from traj.cruise import RoadDemand
+        o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+        ref = o["corridor"]
+        ref[..., 5], ref[..., 8:10], ref[..., 14], ref[..., 15] = 4.5, 0., 1., 7.
+        o["ego_hist"][:, -1, 3:5] = 0.
+        o["agents"].zero_()
+        # Standing, and two ways past the bend: 8.6 m in eight seconds.
+        paths = torch.zeros(1, 3, 80, 4)
+        paths[0, 1:, :, 0] = torch.arange(80)*8.6/79
+        f, u = torch.zeros(1, 3, 18), torch.zeros(1, 3, 80, 2)
+        f[0, :, 5] = torch.tensor([0., .37, .60])
+        u[0, 1:, :, 1] = .5
+
+        def pick(line, scores=(1., 1., 1.)):
+            o["corridor_meta"][:, 1] = line
+            return int(RoadDemand(o).prefer(o, torch.tensor([scores]), paths, u, f, torch.zeros(1, 3)).argmax())
+        self.assertEqual(pick(1e4), 1)
+        self.assertEqual(pick(1e4, (1., 0., 0.)), 0)
+        # At a stop line the truck keeps standing.
+        self.assertEqual(pick(.5), 0)
+
     def test_fork_entry(self):
         """나중에 열리는 출구는 이동 가능 구간에 맞춰 감속하고, 열린 뒤 첫 인접 차로를 선택한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)

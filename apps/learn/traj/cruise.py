@@ -28,6 +28,7 @@ PREVIEW_DECEL = .5
 EXIT_GAP_S, GAP_DV = 4., 2.
 # Part of the front distance a gap may lack. The truck opens it after moving in.
 GAP_SHORT = .15
+WALKING = 2.
 
 
 def driving(o):
@@ -487,7 +488,14 @@ class RoadDemand:
         settle = forward-10*(offset[..., 2:].abs()/width[..., None]).mean(-1).clamp_max(2.)
         # Continuous risk costs, including uncertainty at the observed end.
         traffic = 6*f[..., 0]+2*(1-f[..., 16])+f[..., 4].clamp_max(4)/4
-        hazard = 25*(f[..., 5]-.03).relu()+3*(f[..., 6]+f[..., 7]+f[..., 15])+traffic
+        hazard = 3*(f[..., 6]+f[..., 7]+f[..., 15])+traffic
+        # At walking pace the path alone decides how far the rig leaves its
+        # lane in a tight bend. A slower candidate only gets there later.
+        overrun = 25*(f[..., 5]-.03).relu()+40*clearance_cost
+        ahead = s[..., -1].relu()*(scores > 0)
+        passes = ahead >= .5*ahead.amax(1, keepdim=True)
+        unavoidable = overrun.masked_fill(~passes, 1e3).amin(1, keepdim=True)
+        overrun = torch.where((self.speed < WALKING) & (self.request > 0), overrun.maximum(unavoidable), overrun)
         # The same preference as for leaving the route, proportional to
         # gap shortfall and how far the candidate crosses the divider.
         outward = torch.stack((offset[..., 2:].amax(-1), -offset[..., 2:].amin(-1)), -1)
@@ -507,5 +515,5 @@ class RoadDemand:
         # Reversing an in-progress pass moves the truck back towards the
         # lead. Give the existing continuity cost its full weight here.
         continuity = torch.where(self.crossing & self.passing & (prev.abs() > width/2), 1., .1)
-        utility = preferred-hazard-continuity*f[..., 14]-40*clearance_cost
+        utility = preferred-hazard-overrun-continuity*f[..., 14]
         return scores*(utility-utility.amax(1, keepdim=True)).clamp_min(-12).exp()
