@@ -292,6 +292,8 @@ V3 Stage 5와 V4 도로 앵커의 [주행용 제안과 선호도](../apps/learn/
 
 [신호에 따른 정지와 재출발](learning/56_interactive_policy.md#req-ets-stop)과 [신호 위반 집계](learning/56_interactive_policy.md#req-ets-red)를 따로 확인한다.
 
+넓게 돌며 다른 차로를 지날 때는 [다른 차들의 앞날](../ros2/src/ets2_autonomy/src/prediction/predict.hpp)을 예측해 먼저 갈지 기다릴지 정한다. 같은 길에서 앞에 있는 차를 지나쳐 오는 차는 없다고 본다. 따라서 양보하려고 선 차 뒤로 새 차가 다가와도 그 차 때문에 더 기다리지 않는다.
+
 #### REQ-ETS-MAKE-ROOM
 
 회전 중 두 차량이 서로 막고 있을 때 후진 공간 확인

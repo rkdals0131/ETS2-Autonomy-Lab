@@ -327,6 +327,30 @@ TEST(Predict,AQueuedCarDoesNotLaunch) {
     EXPECT_EQ(beside.count(2),1u);
 }
 
+/// @brief 달려오는 차가 앞차를 지나가지 않고 그 뒤에 머문다고 예측
+TEST(Predict,AMovingVehicleStaysBehindTheOneAheadOfIt) {
+    const std::vector<pr::Xy> zone{{0,-3},{4,-3},{4,3},{0,3}};
+    pr::PredictContext ctx;ctx.zone=&zone;
+    // Where car 2 (4.5 m long, coming along y = 0 towards the zone at 10 m/s from x = -80) is after t seconds.
+    const auto at=[&](const TrafficObject& ahead,double t) {
+        for(const auto& h:pr::predict(pr::actors_from({ahead,car(2,-80,0,0,10)},nullptr,0),ctx,pr::PredictSettings{}).hypotheses)
+            if(h.actor==2) return double(h.boxes[std::size_t(t*4)].x);
+        return double(NAN);
+    };
+    // Standing 30 m short of the zone (no launch that far off): bumper to bumper behind it, 4.5 m between centres.
+    EXPECT_NEAR(at(car(1,-30,0,0,0),4),-40,1e-3);
+    EXPECT_NEAR(at(car(1,-30,0,0,0),10),-34.5,1e-3);
+    // Ahead at 4 m/s: caught after (50-4.5)/(10-4) = 7.58 s, then behind it.
+    EXPECT_NEAR(at(car(1,-30,0,0,4),7),-10,1e-3);
+    EXPECT_NEAR(at(car(1,-30,0,0,4),10),-30+4*10-4.5,1e-3);
+    // Standing 10 m short: it may launch at 1.5 m/s^2, 12 m on after 4 s, 48 m after 8 s.
+    EXPECT_NEAR(at(car(1,-10,0,0,0),8),0,1e-3);
+    EXPECT_NEAR(at(car(1,-10,0,0,0),4),-40,1e-3);
+    // In the next lane, or coming the other way: not ahead of it.
+    EXPECT_NEAR(at(car(1,-30,3.5,0,0),8),0,1e-3);
+    EXPECT_NEAR(at(car(1,-30,0,pi,0),8),0,1e-3);
+}
+
 // 43-1b: a vehicle behind the truck going its way (its own box meets the truck's body now before any cell)
 // gives no cells; the same vehicle without the truck's body there would.
 /// @brief 자차 뒤를 따르는 차량을 양보 대상으로 오인하지 않음

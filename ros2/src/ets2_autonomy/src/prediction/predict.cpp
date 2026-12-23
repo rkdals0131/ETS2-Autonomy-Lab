@@ -1,4 +1,5 @@
 #include "prediction/predict.hpp"
+#include <functional>
 
 namespace prediction::detail {
 
@@ -141,13 +142,51 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         const double a=s.launch_mps2,vmax=s.launch_max_mps,tv=vmax/a;
         return t<=tv?.5*a*t*t:.5*a*tv*tv+vmax*(t-tv);
     };
-    const auto boxes=[&](const detail::Route& r,auto&& distance) {
+    const auto front_of=[](const Actor& a) {return a.front?a.front:a.id;};
+    const auto speed_of=[](const Actor& a) {return std::isfinite(a.speed)?std::max(0.0,a.speed):0.0;};
+    const auto yields=[&](const Actor& a) {return std::find(c.yielding.begin(),c.yielding.end(),front_of(a))!=c.yielding.end();};
+    const auto boxes=[&](const detail::Route& r,auto&& distance,const std::vector<double>* limit=nullptr,double room=0) {
         std::vector<BoxAt> b;b.reserve(std::size_t(steps)+1);
         for(int k=0;k<=steps;++k) {
-            const double t=k*out.dt_s;const auto q=r.at(distance(t));
+            const double t=k*out.dt_s;const double d=distance(t);
+            const auto q=r.at(limit?std::min(d,room+(*limit)[std::size_t(k)]):d);
             b.push_back({float(t),float(q[0]),float(q[1]),float(q[2])});
         }
         return b;
+    };
+    const auto launches=[&](const Actor& a) {
+        return a.kind!=ParkedKind && !yields(a) && (zr<0 || zone_distance(a)-a.length/2<=s.waiting_m);
+    };
+    // The room to the vehicle ahead on a path, bumper to bumper, and that vehicle.
+    struct Ahead {const Actor* actor=nullptr;double room=INFINITY;};
+    const double same_way=std::cos(s.line_heading_deg*std::numbers::pi/180);
+    const auto ahead_on=[&](const Actor& a,const detail::Route& route) {
+        Ahead out;
+        for(const auto& b:actors) {
+            if(b.id==a.id || front_of(b)==front_of(a) || b.kind==ParkedKind || std::abs(b.z-a.z)>4) continue;
+            const auto q=route.nearest(b.x,b.y);
+            const double room=q.s-(a.length+b.length)/2;
+            if(q.s<=0 || q.d>std::max(a.width,b.width) || std::cos(b.yaw-q.yaw)<same_way || room>=out.room) continue;
+            out={&b,std::max(0.0,room)};
+        }
+        return out;
+    };
+    // How far each vehicle gets by box k at most, along its heading behind the ones ahead of it.
+    std::map<std::uint64_t,std::vector<double>> farthest;
+    const std::function<const std::vector<double>&(const Actor&)> reach_of=[&](const Actor& a) -> const std::vector<double>& {
+        if(const auto it=farthest.find(a.id);it!=farthest.end()) return it->second;
+        auto& own=farthest[a.id];   // entered first: a ring of vehicles ends here
+        own.assign(std::size_t(steps)+1,INFINITY);
+        if(const Actor* front=a.id==front_of(a)?nullptr:out.actor(front_of(a))) return own=reach_of(*front);
+        const double v=speed_of(a);
+        std::vector<double> free(own.size());
+        for(int k=0;k<=steps;++k) {const double t=k*out.dt_s;free[std::size_t(k)]=v>=s.stopped_mps?v*t:launches(a)?launch_s(t):0;}
+        const auto ahead=ahead_on(a,detail::straight(a.x,a.y,a.yaw));
+        if(ahead.actor) {
+            const auto& limit=reach_of(*ahead.actor);
+            for(std::size_t k=0;k<free.size();++k) free[k]=std::min(free[k],ahead.room+limit[k]);
+        }
+        return farthest[a.id]=std::move(free);
     };
     char why[112];
     for(const auto& a:actors) {
@@ -156,11 +195,10 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
             const double ahead=std::isfinite(c.ego_x) && std::isfinite(c.ego_yaw)?(a.x-c.ego_x)*std::cos(c.ego_yaw)+(a.y-c.ego_y)*std::sin(c.ego_yaw):0.0;
             if(std::abs(a.z-a.height/2-(c.ego_z+std::tan(std::isfinite(c.grade)?c.grade:0.0)*ahead))>4) continue;
         }
-        const double speed=std::isfinite(a.speed)?std::max(0.0,a.speed):0.0;
+        const double speed=speed_of(a);
         const bool stopped=speed<s.stopped_mps;
-        const bool yielding=std::find(c.yielding.begin(),c.yielding.end(),a.front?a.front:a.id)!=c.yielding.end();
+        const bool yielding=yields(a);
         const bool parked=a.kind==ParkedKind;
-        const double zone_d=zr>=0?zone_distance(a):0.0;
         // Queued behind another standing vehicle (not of its own combination): no launch.
         const auto held=[&] {
             if(!(s.held_gap_m>0)) return false;
@@ -172,7 +210,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
             }
             return false;
         };
-        const bool launch=stopped && !parked && !yielding && (zr<0 || zone_d-a.length/2<=s.waiting_m) && !held();
+        const bool launch=stopped && launches(a) && !held();
         // Out of reach of the zone within the horizon.
         if(zr>=0) {
             const double reach=stopped?(launch?launch_s(out.horizon_s):0.0):speed*out.horizon_s;
@@ -202,31 +240,26 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
             }
         }
         if(!planned && (s.predictor=="line" || intent) && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
-        if(paths.empty()) {
-            Hypothesis h{a.id,Source::Velocity,false,stopped?"launch from standing":"heading",{}};
-            h.boxes=boxes(detail::straight(a.x,a.y,a.yaw),distance);
-            out.hypotheses.push_back(std::move(h));
-            if(brake>0) {
-                Hypothesis b{a.id,Source::Velocity,false,"braking to a stop",{}};
-                b.boxes=boxes(detail::straight(a.x,a.y,a.yaw),braking);
-                out.hypotheses.push_back(std::move(b));
-            }
-            continue;
-        }
-        const Source source=planned?Source::Intent:Source::Line;
+        const Source source=planned?Source::Intent:paths.empty()?Source::Velocity:Source::Line;
+        if(paths.empty()) paths.emplace_back(detail::straight(a.x,a.y,a.yaw),-1);
         for(const auto& [route,line]:paths) {
+            const auto ahead=ahead_on(a,route);
+            const auto* limit=ahead.actor?&reach_of(*ahead.actor):nullptr;
+            const auto add=[&](std::string text,auto&& way) {
+                Hypothesis h{a.id,source,false,std::move(text),{}};
+                h.boxes=boxes(route,way,limit,ahead.room);
+                out.hypotheses.push_back(std::move(h));
+            };
+            if(line<0) {
+                add(stopped?"launch from standing":"heading",distance);
+                if(brake>0) add("braking to a stop",braking);
+                continue;
+            }
             char tag[48]="";
             if(planned) {const auto& q=(*c.line_tags)[std::size_t(line)];std::snprintf(tag,sizeof tag," (prefab %llx curve %d)",(unsigned long long)q.prefab,q.curve);}
             std::snprintf(why,sizeof why,"%s%sline %d%s",planned?"intent: ":"",stopped?"launch along ":"",line,tag);
-            Hypothesis h{a.id,source,false,why,{}};
-            h.boxes=boxes(route,distance);
-            out.hypotheses.push_back(std::move(h));
-            if(brake>0) {
-                std::snprintf(why,sizeof why,"%sbraking to a stop along line %d%s",planned?"intent: ":"",line,tag);
-                Hypothesis b{a.id,source,false,why,{}};
-                b.boxes=boxes(route,braking);
-                out.hypotheses.push_back(std::move(b));
-            }
+            add(why,distance);
+            if(brake>0) {std::snprintf(why,sizeof why,"%sbraking to a stop along line %d%s",planned?"intent: ":"",line,tag);add(why,braking);}
         }
     }
     return out;

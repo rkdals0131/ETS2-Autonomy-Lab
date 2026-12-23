@@ -37,6 +37,9 @@
 // A standing vehicle with another standing vehicle ahead of it (held_gap_m, 10 m, between them, within the
 // wider's width to the side) is queued: it cannot start before that one, so it gets no launch (43-1b; that
 // one's launch is the queue's).
+// No vehicle drives through the one ahead of it: on each of its paths it goes no farther than the rear of the
+// nearest vehicle there going its way (within the wider's width to the side, line_heading_deg), which itself goes on
+// at its speed, launches (its launch above) or stands, behind the one ahead of it in turn. A parked one holds nobody.
 // Boxes every dt_s (0.25 s) from 0 to horizon_s (30 s); the box's size is the actor's.
 #include "control/lane_gap.hpp"
 #include "prediction/ego_sweep.hpp"
@@ -159,6 +162,17 @@ struct Route {
         else if(d>0) i=std::size_t(std::upper_bound(s.begin(),s.end(),d)-s.begin())-1;
         const double l=s[i+1]-s[i],u=(d-s[i])/l;
         return {p[i][0]+u*(p[i+1][0]-p[i][0]),p[i][1]+u*(p[i+1][1]-p[i][1]),std::atan2(p[i+1][1]-p[i][1],p[i+1][0]-p[i][0])};
+    }
+    // The nearest point: its arc length (0 before the start), the distance to it and the heading there.
+    struct Nearest {double s=0,d=INFINITY,yaw=0;};
+    Nearest nearest(double x,double y) const {
+        Nearest out;
+        for(std::size_t i=0;i+1<p.size();++i) {
+            const double dx=p[i+1][0]-p[i][0],dy=p[i+1][1]-p[i][1],u=std::clamp(((x-p[i][0])*dx+(y-p[i][1])*dy)/(dx*dx+dy*dy),0.0,1.0);
+            const double d=std::hypot(x-p[i][0]-u*dx,y-p[i][1]-u*dy);
+            if(d<out.d) out={s[i]+u*(s[i+1]-s[i]),d,std::atan2(dy,dx)};
+        }
+        return out;
     }
 };
 inline Route straight(double x,double y,double yaw) {Route r;r.add({x,y});r.add({x+std::cos(yaw)*1000,y+std::sin(yaw)*1000});return r;}
