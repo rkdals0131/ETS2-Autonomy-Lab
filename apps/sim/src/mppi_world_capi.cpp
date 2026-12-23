@@ -156,7 +156,7 @@ MPPI_API void v3_history_destroy(v3::History* history) {delete history;}
 MPPI_API int v3_remember(v3::History* history,const char* json,char* error,size_t size) {
     try {
         const auto data=nlohmann::json::parse(json);
-        history->remember(data.at(0),data.at(1));
+        history->remember(data.at(0),data.at(1),data.at(2));
         return 0;
     } catch(const std::exception& e) {
         std::snprintf(error,size,"%s",e.what());
@@ -168,7 +168,7 @@ MPPI_API int v3_observe(const v3::History* history,const char* json,float* dst,s
     try {
         if(width!=v3::observation_width && width!=v3::driving_width) throw std::invalid_argument("V3 관측 버퍼 크기가 다릅니다.");
         auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst));
-        auto* cruise=width==v3::driving_width?dst+v3::observation_width:nullptr;
+        auto* cruise=width==v3::driving_width?std::construct_at(reinterpret_cast<v3::Cruise*>(out+1)):nullptr;
         v3::Details details{};
         const auto input=nlohmann::json::parse(json);
         if(history) history->pack(input.at("scene"),*out,details,input.at("road_input"),cruise);

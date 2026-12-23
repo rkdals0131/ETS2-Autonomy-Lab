@@ -15,11 +15,14 @@ struct Observation {
     float agents[32][5][11],agent_attr[32][12],poses[157][3];
     float corridor[291][16],corridor_meta[7];
 };
-// Optional cruise speeds, observed road limit and headway are outside
-// the checkpoint ABI.
-// Old datasets, callers and observations keep their original row width.
+// Inputs of the longitudinal rules, outside the checkpoint ABI.
+// Datasets keep the row width without them.
+struct Cruise {
+    float speeds[7];  // where the truck is after 0 to 6 s at its present speed, at least 3 m/s
+    float road_limit,headway,request;  // request: the last answer's planned acceleration at this time
+};
 inline constexpr size_t observation_width=sizeof(Observation)/sizeof(float);
-inline constexpr size_t driving_width=observation_width+4;
+inline constexpr size_t driving_width=observation_width+sizeof(Cruise)/sizeof(float);
 struct Details {
     int64_t ids[32];
     int64_t count;
@@ -37,12 +40,14 @@ class History {
     std::deque<Frame> frames_;
     Frame reference_{};
     std::vector<std::array<double,5>> plan_;
+    std::vector<double> requests_;
     void set_plan(const nlohmann::json& scene,const nlohmann::json& path);
     bool follows(double time) const;
 public:
     double previous_time() const {return frames_.empty()?-1.:frames_.back().t;}
-    void remember(const nlohmann::json& scene,const nlohmann::json& path);
-    void pack(const nlohmann::json& scene,Observation& out,Details& details,bool road_input=true,float* cruise=nullptr) const;
-    static void observe(const nlohmann::json& input,Observation& out,Details& details,float* cruise=nullptr);
+    // accel: the answer's requested accelerations, 0.1 s apart from the scene's time.
+    void remember(const nlohmann::json& scene,const nlohmann::json& path,const nlohmann::json& accel);
+    void pack(const nlohmann::json& scene,Observation& out,Details& details,bool road_input=true,Cruise* cruise=nullptr) const;
+    static void observe(const nlohmann::json& input,Observation& out,Details& details,Cruise* cruise=nullptr);
 };
 } // namespace v3

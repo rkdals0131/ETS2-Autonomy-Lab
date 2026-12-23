@@ -132,7 +132,7 @@ class Episode:
         # Compare observations before deceleration relief, also in summary-only runs.
         if packed.size == v3_obs.DRIVING_WIDTH:
             speed = row.v
-            posted = float(packed[v3_obs.WIDTH+2])
+            posted = float(packed[v3_obs.WIDTH+v3_obs.CRUISE["speeds"]])
             if posted > 0:
                 self.posted_samples += 1
                 self.above_posted += int(speed > posted)

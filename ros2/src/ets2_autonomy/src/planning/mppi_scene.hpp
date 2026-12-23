@@ -154,7 +154,8 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     const auto finite_point=[](const std::array<double,2>& p) {return std::isfinite(p[0]) && std::isfinite(p[1]);};
     auto path=nlohmann::json::array();
     const double behind=std::max(settings.route_behind_m,std::ceil(ego.tail_extent_m()/settings.route_step_m)*settings.route_step_m);
-    for(double d=-behind;d<=settings.route_ahead_m;d+=settings.route_step_m) {
+    const double step=settings.route_step_m,phase=std::ceil((route_s-behind)/step)*step-route_s;
+    for(double d=phase;d<=settings.route_ahead_m;d+=step) {
         if(!(route_s+d>=0 && route_s+d<=route.points.back().s)) continue;
         const auto p=route.at(route_s+d);
         if(const auto q=local(p.x,p.y);finite_point(q)) path.push_back(q);
@@ -167,11 +168,11 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
         auto curves=nlohmann::json::array();
         const double end=std::min(route_s+settings.curve_ahead_m,route.points.back().s);
         const double a_lat=std::min(ego.rule.curve_lateral_mps2,settings.curve_observation_mps2);
-        for(double s=route_s;s<=end && settings.curve_step_m>0;s+=settings.curve_step_m) {
+        for(double s=std::floor(route_s/settings.curve_step_m)*settings.curve_step_m;s<=end && settings.curve_step_m>0;s+=settings.curve_step_m) {
             const double k=std::abs(route.curvature(s,settings.curve_window_m));
             if(!(k>1e-6)) continue;
             if(std::isfinite(a_lat) && a_lat>0 && !(std::sqrt(a_lat/k)<finite_or(ego.set_speed,0))) continue;
-            curves.push_back({round_to(s-route_s,.1),round_to(k,1e-5)});
+            curves.push_back({std::max(0.,round_to(s-route_s,.1)),round_to(k,1e-5)});
         }
         scene["curves"]=std::move(curves);
     }

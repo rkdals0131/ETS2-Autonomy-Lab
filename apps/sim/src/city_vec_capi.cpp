@@ -53,7 +53,7 @@ CITY_API int city_vec_pack(Pool* pool,int count,int width,float* dst,v3::Details
             const auto& slot=pool->slots[pool->waiting[i]];
             auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst+i*width));
             slot.observation->pack(slot.sim->requested()->data,*out,details[i],true,
-                                   width==v3::driving_width?dst+i*width+v3::observation_width:nullptr);
+                                   width==v3::driving_width?std::construct_at(reinterpret_cast<v3::Cruise*>(out+1)):nullptr);
         });
     });
 }

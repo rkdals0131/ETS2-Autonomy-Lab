@@ -11,7 +11,7 @@ import torch
 
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3, v3_teacher as teacher
-from .cruise import RoadDemand, required_side
+from .cruise import RoadDemand, driving, required_side
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
@@ -70,7 +70,7 @@ def lane_lever(traj, corridor, previous, *, sustain=False):
     return torch.where(now.abs() >= w/2, torch.where(keep, previous, 0.), requested)
 
 
-def lane_signals(traj, corridor, previous, intent, zero, *, sustain=True, required=None):
+def lane_signals(traj, corridor, previous, intent, zero, speed, *, sustain=True, required=None):
     """Use the same two-frame confirmation in deployment and fixed-candidate branches."""
     request = lane_lever(traj, corridor, previous, sustain=sustain)
     if required is not None:
@@ -79,21 +79,66 @@ def lane_signals(traj, corridor, previous, intent, zero, *, sustain=True, requir
         adjacent = torch.where(previous < 0, corridor[:, 30, 8], corridor[:, 30, 9])
         waiting = (request == 0) & (previous != 0) & (previous == required) & (adjacent != 0)
         request = torch.where(waiting, previous, request)
+        # Signal early enough to move as soon as the required lane opens.
+        side = torch.where((required > 0)[:, None], corridor[..., 9], corridor[..., 8]).abs()
+        opens = (side >= .5*corridor[..., 5]) & (side <= 1.6*corridor[..., 5]) & (corridor[..., 4] >= 0) & (corridor[..., 14] > 0)
+        # An earlier branch leaves the route.
+        opens &= torch.where((required > 0)[:, None], corridor[..., 12], corridor[..., 11]) > 0
+        first = corridor[..., 4].masked_fill(~opens, torch.inf).amin(-1)
+        early = (request == 0) & (required != 0) & (first < SIGNAL_LEAD_S*speed)
+        request = torch.where(early, required, request)
     request = request.masked_fill(zero, 0.)
     lever = torch.where(request == intent, request, previous).masked_fill(zero | (previous*request < 0), 0.)
     return lever, request
 
 
-def _stop(speed, wheel):
+# 후보가 모두 탈락하면 직전 요청에서 이 변화율로 제동을 키운다.
+STOP_JERK = 8.
+# 부드러운 정지가 끝나는 1.5초.
+STOP_STEPS = 15
+# 필요한 차로가 이 시간 안에 열리면 미리 점등한다.
+SIGNAL_LEAD_S = 4.
+
+
+def _needed_brake(o, speed):
+    """앞의 차량이나 정지선에 닿기 전에 멈추는 데 필요한 감속도."""
+    actors, size = o["agents"][:, :, -1], o["agent_attr"]
+    c, s = actors[..., 2].abs(), actors[..., 3].abs()
+    gap = actors[..., 0]-.5*(c*size[..., 0]+s*size[..., 1])-scorer.EGO_FRONT_M
+    across = (actors[..., 1].abs() < .5*(s*size[..., 0]+c*size[..., 1]+scorer.EGO_WIDTH_M)) & (actors[..., 6] > 0) & (gap > -scorer.EGO_FRONT_M)
+    closing = (speed[:, None]-actors[..., 2]*actors[..., 4]).relu()
+    need = (closing.square()/(2*(gap-.1).clamp_min(.1))).masked_fill(~across, 0.).amax(1)
+    line = o["corridor_meta"][:, 1]
+    return need.maximum((speed.square()/(2*(line-.1).clamp_min(.1))).masked_fill(line < 0, 0.))
+
+
+def _stop(speed, wheel, last, needed):
     """배포 경로의 전 후보 탈락 시 정지 궤적과 조향 유지. 계산 중에는 원본 정밀도를 유지한다."""
     v = speed[:, None].clamp_min(0)
-    t = torch.minimum(torch.arange(1, 81, device=v.device, dtype=v.dtype)*.1, v/4.)
-    distance = t*(v-2*t)
+    k = torch.arange(1, 81, device=v.device, dtype=v.dtype)*.1
+    last = last[:, None].to(v.dtype).clamp(-4., 0.)
+    # 4 m/s 아래에서는 약 1초에 멈추는 제동이면 된다. 이미 더 세게 밟고 있으면 유지한다.
+    acc = (last-STOP_JERK*k).maximum(last.minimum(-v.clamp(1., 4.)))
+    acc = acc.minimum(-needed[:, None].to(v.dtype).clamp_max(4.))
+    after = (v+acc.cumsum(1)*.1).clamp_min(0.)
+    distance = (after+torch.cat((v, after[:, :-1]), 1)).cumsum(1)*.05
     yaw = distance*wheel[:, None].tan()/RIG.wheelbase_m
     arc = distance*torch.sinc(yaw/(2*math.pi))
-    traj = torch.stack((arc*(yaw/2).cos(), arc*(yaw/2).sin(), yaw, (v-4*t).clamp_min(0)), -1)
-    ctrl = torch.stack((wheel/P.WHEEL_PER_APPLIED, torch.full_like(wheel, -4.)), -1)
-    return traj.float(), ctrl[:, None].float()
+    traj = torch.stack((arc*(yaw/2).cos(), arc*(yaw/2).sin(), yaw, after), -1)
+    ctrl = torch.stack(((wheel/P.WHEEL_PER_APPLIED)[:, None].expand_as(acc), acc), -1)
+    return traj.float(), ctrl.float()
+
+
+def _emergency_stop(o, speed, wheel):
+    """부드럽게 멈추는 동안 주변 차에 닿으면 가장 센 제동으로 멈춘다."""
+    last, needed = driving(o)[3][:, 0], _needed_brake(o, speed.float())
+    traj, _ = _stop(speed, wheel, last, needed)
+    bodies = torch.atan2(o["rig_bodies"][..., 3], o["rig_bodies"][..., 2])
+    hitch = traj[..., 2]-bodies[:, 1:2]
+    second = (bodies[:, 1:2]-bodies[:, 3:4]).expand_as(hitch)
+    moving = torch.cat((traj, hitch[..., None], second[..., None]), -1)[:, None, :STOP_STEPS]
+    touches = v3.slow_contact(o, moving)[:, 0]
+    return _stop(speed, wheel, last, torch.where(touches, 4., needed))
 
 
 # 결과는 배열별로 이어 붙여 한 번만 전송한다. 앞 n행은 별도 변환 없이 DLL에 전달한다.
@@ -105,12 +150,12 @@ def _output(result, obs, state, commands=True):
     speed, wheel, prev, intent, valid = state.unbind(1)
     scores, heads = result["scores"], result["heads"]
     zero = ~scores.bool().any(1)
-    stop, brake = _stop(speed, wheel)
+    stop, brake = _emergency_stop(obs, speed, wheel)
     traj = torch.where(zero[:, None, None], stop, result["traj"][..., :4])
     controls = torch.where(zero[:, None, None], brake, result["selected_controls"])
     previous = prev.float()
     required = required_side(obs)[:, 0] if "cruise" in obs else None
-    lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero, sustain="cruise" in obs, required=required)
+    lever, request = lane_signals(traj, obs["corridor"], previous, intent, zero, speed.float(), sustain="cruise" in obs, required=required)
     a, b, c, d = (heads[..., :4] == 0).unbind(-1)
     mask = a.int() + 2*b.int() + 4*c.int() + 8*d.int()
     ids = result["ids"].masked_fill(~result["active"], -1)
@@ -182,6 +227,8 @@ class DriveDemand(RoadDemand):
         # Retain the stronger centreline anchor if the gentler trajectory
         # runs wide. Both pass through the normal tracker and physical checks.
         strong = brake.minimum(limits[:, :1])
+        first = torch.where(self.short_horizon, strong[:, :1], self.first[:, 0])
+        self.first = torch.cat((first[:, None], self.first[:, 1:]), 1)
         return torch.cat((torch.where(self.short_horizon, strong, requests[:, 0])[:, None],
                           requests[:, 1:-1],
                           torch.where(self.short_horizon, brake, requests[:, -1])[:, None]), 1)
@@ -374,12 +421,12 @@ class V3Driver:
     def fixed_signals(self, paths, start=0):
         """Re-evaluate a fixed plan on the current lane after each branch step."""
         rows = slice(start, start+len(paths))
-        previous, intent = torch.from_numpy(self.state[rows, 2:4]).float().unbind(1)
+        speed, _, previous, intent = torch.from_numpy(self.state[rows, :4]).float().unbind(1)
         obs = {k: torch.from_numpy(x) for k, x in views(self.rows[rows]).items()}
         if self.cruise:
             obs["cruise"] = torch.from_numpy(self.rows[rows, WIDTH:])
         zero = torch.zeros(len(paths), dtype=torch.bool)
-        lever, request = lane_signals(torch.from_numpy(paths), obs["corridor"], previous, intent, zero, sustain=self.cruise,
+        lever, request = lane_signals(torch.from_numpy(paths), obs["corridor"], previous, intent, zero, speed, sustain=self.cruise,
                                       required=required_side(obs)[:, 0] if self.cruise else None)
         return lever.int().numpy(), request.int().numpy()
 
@@ -497,10 +544,8 @@ class V3Driver:
                 np.copyto(dst, obs[key])
         ego = obs["ego_hist"][-1]
         if self.cruise:
-            # Archived training observations have no operator setting.
-            ref = obs["corridor"]
-            preview = np.interp([0., ego[3]], ref[:, 4], ref[:, 15])
-            self.rows[0, WIDTH:] = obs.get("cruise", (*preview, -1., 1.3))
+            archived = {k: torch.from_numpy(x[None]) for k, x in views(self.rows[0]).items()}
+            self.rows[0, WIDTH:] = np.concatenate([np.ravel(x) for x in driving(archived)])
         self.state[0] = ego[3], ego[6], 0, 0, 1
         a = self.replay(1)
         return int(a.choice[0]), a.scores[0].copy(), a.traj[0].copy(), a.controls[0].copy(), a.commands[0].copy() if a.commands is not None else None
@@ -549,7 +594,7 @@ class V3Driver:
         self.commands = actions.commands[0] if actions.commands is not None else None
         self.intent = int(actions.intent[0])
         self.last = actions.metrics(keys, 0, self.hybrid, (observed-start)*1000, (inferred-observed)*1000, self.architecture)
-        self.history.remember(scene, answer["traj"])
+        self.history.remember(scene, answer["traj"], answer["controls"]["accel"])
         self.last["inference_ms"] = (time.perf_counter()-start)*1000
         if self.decoder:
             choice, traj, commands = int(actions.choice[0]), actions.traj[0], actions.commands[0]

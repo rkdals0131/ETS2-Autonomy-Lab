@@ -224,8 +224,9 @@ def finite_scene(scene):
         out["junctions"] = junctions
     if "speed_limits" in out:
         out["speed_limits"] = [r for r in out["speed_limits"] or [] if len(r) >= 2 and _finite(r[0]) and _finite(r[1])]
-    if "curves" in out:
-        out["curves"] = [r for r in out["curves"] or [] if len(r) >= 2 and _finite(r[0]) and _finite(r[1])]
+    for name in ("curves", "exit_curves"):
+        if name in out:
+            out[name] = [r for r in out[name] or [] if len(r) >= 2 and _finite(r[0]) and _finite(r[1])]
     goal = out.get("goal")
     if isinstance(goal, dict) and not all(_finite(goal.get(k)) for k in ("d_m", "x", "y")):
         out["goal"] = None

@@ -205,6 +205,18 @@ nlohmann::json PlannerCore::make_scene(const PlanningInput& input,std::string& w
         if(given<0 || d<given) data["stop"]={{"reason",int(stop_reason::yield)},{"distance_m",d}};
     }
     scene::exit_requirement(data,w);
+    // The followed lane passes the required exit. Its own bends start after the change.
+    if(const auto need=data.find("exit_need");need!=data.end() && std::abs(need->at("delta").get<int>())==1) {
+        const auto& lane=need->at("delta").get<int>()>0?w.right:w.left;
+        if(lane && lane->points.size()>1) {
+            const double at=lane->ego_projection(ego.x,ego.y,w.path_s-lane->start_s,std::abs(rear),ego.yaw).s;
+            const double step=settings.curve_step_m,end=std::min(at+settings.curve_ahead_m,lane->points.back().s);
+            auto curves=nlohmann::json::array();
+            for(double s=std::ceil((at+need->at("distance_m").get<double>())/step)*step;step>0 && s<=end;s+=step)
+                if(const double k=std::abs(lane->curvature(s,settings.curve_window_m));k>1e-6) curves.push_back({s-at,k});
+            data["exit_curves"]=std::move(curves);
+        }
+    }
     if(route.end_reason=="player_blocked" || route.end_reason=="road_end")
         data["road_end"]={{"reason",route.end_reason},{"distance_m",route.points.back().s-route_s}};
     data["pose"]={ego.x,ego.y,ego.yaw};

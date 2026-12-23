@@ -15,9 +15,10 @@ P0_SHAPES = dict(ego_hist=(5, 10), prev_plan=(16, 5), prev_valid=(16,), rig_bodi
 # Preserve the metre grid, including the rear overhang and the entire 260 m horizon.
 SHAPES = dict(P0_SHAPES, corridor=(291, 16), corridor_meta=(7,))
 WIDTH = sum(math.prod(shape) for shape in SHAPES.values())
-# Optional speeds now and 1 s ahead, observed road limit and headway.
-# The checkpoint, P0 data and archived observation layouts stay unchanged.
-DRIVING_WIDTH = WIDTH + 4
+# The longitudinal rules' own inputs (v3::Cruise). The checkpoint and the
+# datasets do not have them.
+CRUISE = dict(speeds=7, road_limit=1, headway=1, request=1)
+DRIVING_WIDTH = WIDTH + sum(CRUISE.values())
 
 
 def views(buffer):
@@ -52,7 +53,7 @@ def _packer():
 # 녹화나 교사 장면에 포함될 수 있는 미래 정답은 전송하지 않는다.
 _HISTORY = ("t", "stamp_s", "pose", "ego", "objects")
 _SCENE = (*_HISTORY, "objects_past", "blinker_state", "route", "lanes", "speed_limits", "curves",
-          "junctions", "goal", "lights", "semaphores", "stop", "exit_need")
+          "exit_curves", "junctions", "goal", "lights", "semaphores", "stop", "exit_need")
 
 
 def _encode(value):
@@ -69,9 +70,9 @@ class History:
         weakref.finalize(self, _packer().v3_history_destroy, self.ptr)
         self.t = None
 
-    def remember(self, scene, path):
+    def remember(self, scene, path, accel=()):
         error = ct.create_string_buffer(512)
-        data = _encode([{k: scene[k] for k in _HISTORY if k in scene}, path])
+        data = _encode([{k: scene[k] for k in _HISTORY if k in scene}, path, accel])
         if _packer().v3_remember(self.ptr, data, error, len(error)):
             raise ValueError(error.value.decode("utf8", "replace"))
         self.t = scene["t"]

@@ -83,7 +83,7 @@ void Slot::submit(const Action& action) {
     Json reply={{"branch",hybrid?"v3-hybrid":"v3-raw"},{"lever",action.lever},
         {"traj",std::move(path)},{"controls",{{"dt",.1},{"steer",std::move(steer)},{"accel",std::move(accel)}}}};
     if(action.all_zero) reply["all_zero"]=true;
-    observation->remember(sim->requested()->data,reply.at("traj"));
+    observation->remember(sim->requested()->data,reply.at("traj"),reply.at("controls").at("accel"));
     sim->submit(std::move(reply));
     lever=action.lever;intent=action.intent;
 }

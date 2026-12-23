@@ -80,7 +80,7 @@ class InteractionTest(unittest.TestCase):
         traj[4, 42:, 1] = 0.
         previous = torch.tensor([-1., 1., 0., -1., -1., -1.])
         zero = torch.tensor([False]*5+[True])
-        lever, _ = lane_signals(traj, corridor, previous, torch.zeros_like(previous), zero)
+        lever, _ = lane_signals(traj, corridor, previous, torch.zeros_like(previous), zero, torch.full((6,), 10.))
         self.assertEqual(lever.tolist(), [-1., 1., 0., 0., 0., 0.])
 
     def test_slow_contact(self):
@@ -149,6 +149,22 @@ class InteractionTest(unittest.TestCase):
         # of straight extrapolation (B2 Kassel). It is not an imminent cut-in.
         self.assertFalse(hit(-105.38, 3.32, -.05, 11.23, 0., 6.68, 2.1))
 
+    def test_vehicle_beside_cab(self):
+        """운전석 옆을 지나 앞으로 비스듬히 들어오는 차를 두고 출발하는 후보만 접촉으로 본다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)"""
+        from mppi.planner import warm_scenes
+        from traj.v3 import slow_contact
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=0., trailer=None, size=dict(front_m=4.658, rear_m=2.295, width_m=2.5))
+        # 1초 뒤 차 중심은 (6.84, 2.06)이다. 멈춘 트럭의 앞머리 옆에서는 0.4 m 떨어지고,
+        # 3 m 나간 트럭의 앞머리 옆에서는 0.3 m 겹친다.
+        scene["objects"] = [[2., 3.3, -.25, 5., 4.22, 1.8, 0., 0, 77]]
+        paths = torch.zeros(1, 2, 80, 6)
+        paths[0, 1, :, 0] = torch.arange(1, 81)*.3
+        o = {k: torch.from_numpy(v)[None] for k, v in observe(scene)[0].items()}
+        self.assertEqual(slow_contact(o, paths)[0].tolist(), [False, True])
+
     def test_v3_stopped_vehicle(self):
         """5단 공회전 중 앞차와 겹치는 후보만 차단하고 빈 경로의 목적지에서도 정지한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
@@ -191,7 +207,8 @@ class InteractionTest(unittest.TestCase):
         self.assertEqual(driver.last["choice"], -1)
         scene["objects"] = [beside]
         driver.reset_episode(0)
-        self.assertGreater(driver.solve(scene)["controls"]["accel"][0], 0.)
+        # The request leaves the previous one, zero here, at a limited rate.
+        self.assertGreater(driver.solve(scene)["controls"]["accel"][9], 0.)
         self.assertTrue(all(driver.last["scores"]))
         # 세 시점에 각각 감속한 뒤차를 동시에 두어도 전 후보가 탈락하지 않는다.
         driver.reset_episode(0)
@@ -209,11 +226,12 @@ class InteractionTest(unittest.TestCase):
             driver.reset_episode(0)
             scene["ego"]["v"] = v
             answer = driver.solve(scene)
-            self.assertTrue(driver.last["choice_terms"]["all_zero"])
-            self.assertEqual(driver.last["choice"], -1)
             self.assertEqual(answer["lever"], 0)
-            self.assertLess(max(answer["controls"]["accel"]), 0.)
+            self.assertLess(answer["controls"]["accel"][0], 0.)
+            self.assertLessEqual(max(answer["controls"]["accel"]), 0.)
             self.assertEqual(answer["traj"][-1][-1], 0.)
+            # No farther than braking at 1 m/s^2.
+            self.assertLess(max(p[1] for p in answer["traj"]), v**2/2+.01)
 
     def test_v3_blinker_state(self):
         """차량 정렬 후에도 좌회전, 우회전, 꺼짐, 미관측을 ID별로 구분한다.

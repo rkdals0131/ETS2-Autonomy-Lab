@@ -341,6 +341,8 @@ class Proposal(nn.Module):
                    demand.requests(o, self.cruise_limits(), residual))
         req = F.interpolate(torch.cat((request[..., :1], request), -1), size=81,
                             mode="linear", align_corners=True)[..., 1:].flatten(0, 1)
+        if demand is not None:
+            req = demand.start(req.view(b, K, 80)).flatten(0, 1)
         # Same lag and steering law as tracker_seed, with a batched current-lane reference.
         controls = torch.stack((torch.zeros_like(req), req), -1)
         speed = rollout(o, controls.view(b, K, 80, 2), False)[0][..., 3].flatten(0, 1)
@@ -456,12 +458,15 @@ def slow_contact(o, paths, demand=None):
                & (gap > speed*stopping))
     velocity = now[..., 7:9].masked_fill(following[..., None], 0.)
     t = torch.arange(1, paths.size(2)+1, device=paths.device) * .1
-    travel = torch.where(bending[..., None], torch.minimum(t, stopping[..., None]), t)
+    # A vehicle about to stop only covers its stopping distance.
+    halting = moving_slowly & (now[..., 5] < -.3)
+    travel = torch.where((bending | halting)[..., None], torch.minimum(t, stopping[..., None]), t)
     xy = now[:, :, None, :2] + velocity[:, :, None]*travel[..., None]
     # Fast overtakers are not slow followers. Check near-term side impact
-    # when their centres start outside the rig and move up from behind.
+    # until they are clear of the front bumper.
     closing = now[..., 7] - o["ego_hist"][:, -1, 3:4]
-    passing = (now[..., 6].bool() & (now[..., 4] > 2.) & (now[..., 0] < 0)
+    tail = now[..., 0] - (now[..., 2:4].abs()*o["agent_attr"][..., :2]).sum(-1)/2
+    passing = (now[..., 6].bool() & (now[..., 4] > 2.) & (tail < rig[:, :1, 0]+rig[:, :1, 4])
                & (now[..., 1].abs() > half_width) & (closing > 0) & (now[..., 2] > 0))
 
     angle = o["poses"][:, 5:37, 2]

@@ -192,18 +192,21 @@ struct Roads {
     std::vector<road::LaneInfo> info;
     struct Limit {double d,v;bool zone;};
     std::vector<Limit> limits;
-    std::vector<std::pair<double,double>> curves;
+    std::vector<std::pair<double,double>> curves,exit_curves;
     std::vector<Junction> caps;
 
     explicit Roads(const Json& scene) {
         for(const auto& p:field(scene,"route")) route.push_back({p[0],p[1]});
-        if(route.empty()) route={{0,0},{260,0}};
+        if(route.size()<2) route={{0,0},{260,0}};
         station.resize(route.size());
-        double nearest=kInf,start=0.;
-        for(size_t i=0;i<route.size();++i) {
-            const auto [x,y]=route[i];
-            if(i) station[i]=station[i-1]+std::sqrt(sq(x-route[i-1][0])+sq(y-route[i-1][1]));
-            if(sq(x)+sq(y)<nearest) {nearest=sq(x)+sq(y);start=station[i];}
+        double nearest=sq(route[0][0])+sq(route[0][1]),start=0.;
+        for(size_t i=1;i<route.size();++i) {
+            const auto [x,y]=route[i-1];
+            const double ex=route[i][0]-x,ey=route[i][1]-y,length=std::sqrt(sq(ex)+sq(ey));
+            station[i]=station[i-1]+length;
+            if(!(length>0)) continue;
+            const double u=std::clamp(-(x*ex+y*ey)/sq(length),0.,1.),d=sq(x+u*ex)+sq(y+u*ey);
+            if(d<nearest) {nearest=d;start=station[i-1]+u*length;}
         }
         for(auto& d:station) d-=start;
         for(const auto& lane:field(scene,"lanes")) {
@@ -218,6 +221,7 @@ struct Roads {
             return a.d<b.d || (a.d==b.d && a.v<b.v);
         });
         for(const auto& row:field(scene,"curves")) if(zero(row[1])>0) curves.emplace_back(row[0],row[1]);
+        for(const auto& row:field(scene,"exit_curves")) if(zero(row[1])>0) exit_curves.emplace_back(row[0],row[1]);
         for(const auto& j:field(scene,"junctions")) if(number(j,"cap_mps")>0) {
             const double d=j.at("d_m");
             caps.push_back({d,number(j,"end_m",d+10),number(j,"cap_mps")});
@@ -406,10 +410,9 @@ double measured_edge(const Json& ego,const Projector& project,const road::Statio
     return edge;
 }
 
-// First-second cruise request from the same scene as the driver. Keep the
-// posted limit and 1.5 m/s² curve profile in the scorer and its training data.
-void cruise_preview(const Json& ego,const Roads& data,double line,const double* heading,
-                    const std::vector<double>& s,road::Params params,float* out) {
+// Speeds the longitudinal rules may drive ahead, from the same scene as the
+// driver. The scorer and its training data keep the posted limit and 1.5 m/s².
+void cruise_preview(const Json& ego,const Roads& data,road::Params params,Cruise& out) {
     const auto& rule=field(ego,"limit_rule");
     const double tolerance=number(rule,"tolerance"),margin=number(rule,"margin_mps");
     const double top=positive(number(rule,"max_mps"),kInf);
@@ -419,16 +422,24 @@ void cruise_preview(const Json& ego,const Roads& data,double line,const double* 
         return zone?v:std::clamp(v*(1+tolerance)-margin,0.,top);
     };
     params.lat_accel_max=positive(number(field(ego,"style"),"curve_lateral_mps2"),params.lat_accel_max);
-    const auto speeds=road::curve_speeds(heading,s.size(),number(ego,"set_speed"),params);
+    // Stations fixed to the road, between the route's points. Sliding along
+    // with the truck, the same bend would measure differently every frame.
+    const double phase=data.station.front()+.5,first=phase+std::ceil(-30-phase);
+    const auto path=road::path_stations(data.route,-first,260,1);
+    const auto speeds=road::curve_speeds(path.h.data(),path.h.size(),number(ego,"set_speed"),params);
+    const auto curve=[&](double x) {
+        const double at=std::clamp(x-path.s.front(),0.,double(speeds.size()-1));
+        const auto i=std::min(size_t(at),speeds.size()-2);
+        return speeds[i]+(speeds[i+1]-speeds[i])*(at-double(i));
+    };
     const auto& zone=field(ego,"zone_approach");
     const double zone_start=number(zone,"distance_m",kInf),zone_speed=number(zone,"speed_mps"),zone_decel=number(zone,"deceleration_mps2");
     const auto& green=field(ego,"green_approach");
     const double to_clear=number(green,"distance_m",kInf)-number(green,"clear_m");
     const double crossing=number(green,"speed_mps",kInf);
-    for(int j=0;j<2;++j) {
-        const double x=j*std::max(0.,number(ego,"v"));
-        const auto i=std::min(size_t(std::nearbyint(x-s.front())),s.size()-1);
-        double target=speeds[i],current=limit(number(ego,"speed_limit"),false);
+    for(int j=0;j<7;++j) {
+        const double x=j*std::max(3.,number(ego,"v"));
+        double target=curve(x),current=limit(number(ego,"speed_limit"),false);
         for(const auto& l:data.limits) {
             const double v=limit(l.v,l.zone);
             if(l.d<=x) current=v;
@@ -436,21 +447,19 @@ void cruise_preview(const Json& ego,const Roads& data,double line,const double* 
         }
         target=std::min(target,current);
         if(std::isfinite(zone_start)) target=std::min(target,std::sqrt(sq(zone_speed)+2*zone_decel*std::max(0.,zone_start-x)));
-        for(const auto& [d,k]:data.curves) if(d>=x)
+        for(const auto* bends:{&data.curves,&data.exit_curves}) for(const auto& [d,k]:*bends) if(d>=x)
             target=std::min(target,std::sqrt(params.lat_accel_max/k+2*params.preview_decel*(d-x)));
         for(const auto& c:data.caps) if(c.end>=x)
             target=std::min(target,std::sqrt(sq(c.cap)+2*params.preview_decel*std::max(0.,c.start-x)));
-        constexpr double brake=1.5,dv=brake*.4;
         if(crossing>0 && std::isfinite(to_clear))
-            target=std::min(target,std::sqrt(sq(crossing)+2*brake*std::max(0.,to_clear-x)));
-        const double stop=std::sqrt(sq(dv)+2*brake*std::max(0.,line-x-2))-dv;
-        out[j]=float(std::min(target,stop));
+            target=std::min(target,std::sqrt(sq(crossing)+2*1.5*std::max(0.,to_clear-x)));
+        out.speeds[j]=float(target);
     }
-    out[2]=float(number(ego,"speed_limit",-1.));
-    out[3]=float(positive(number(ego,"following_time_s"),1.3));
+    out.road_limit=float(number(ego,"speed_limit",-1.));
+    out.headway=float(positive(number(ego,"following_time_s"),1.3));
 }
 
-void corridor(const Json& scene,const Roads& data,Observation& out,Details& details,float* cruise) {
+void corridor(const Json& scene,const Roads& data,Observation& out,Details& details,Cruise* cruise) {
     const auto& ego=scene.at("ego");
     const double speed=number(ego,"v"),set=number(ego,"set_speed");
     const bool route=field(scene,"route").size()>=2;
@@ -489,7 +498,7 @@ void corridor(const Json& scene,const Roads& data,Observation& out,Details& deta
     // v3_teacher.speed_profile의 제한을 적용한다. 과속에서 회복하는 동안에도
     // 완화 전 속도 상한을 별도 열에 남겨 진행도 점수가 달라지지 않게 한다.
     const auto& s=pf.s;
-    if(cruise) cruise_preview(ego,data,line,pf.h.data(),s,params,cruise);
+    if(cruise) cruise_preview(ego,data,params,*cruise);
     auto cap=st.v_ref;
     double posted=number(ego,"speed_limit",-1.);
     double end=0.;
@@ -543,15 +552,16 @@ void History::set_plan(const Json& scene,const Json& path) {
     for(const auto& row:path) plan_.push_back({row.at(0),row.at(1),row.at(2),row.at(3),row.at(4)});
 }
 
-void History::remember(const Json& scene,const Json& path) {
+void History::remember(const Json& scene,const Json& path,const Json& accel) {
     auto now=tracked(scene);
     if(!follows(now.t)) frames_.clear();
     frames_.push_back(std::move(now));
     if(frames_.size()>21) frames_.pop_front();
     set_plan(scene,path);
+    requests_.assign(accel.begin(),accel.end());
 }
 
-void History::observe(const Json& input,Observation& out,Details& details,float* cruise) {
+void History::observe(const Json& input,Observation& out,Details& details,Cruise* cruise) {
     History history;
     for(const auto& old:input.at("previous")) history.frames_.push_back(tracked(old));
     const auto& plan=input.at("plan");
@@ -559,7 +569,7 @@ void History::observe(const Json& input,Observation& out,Details& details,float*
     history.pack(input.at("scene"),out,details,input.at("road_input"),cruise);
 }
 
-void History::pack(const Json& scene,Observation& out,Details& details,bool road_input,float* cruise) const {
+void History::pack(const Json& scene,Observation& out,Details& details,bool road_input,Cruise* cruise) const {
     const auto now=frame(scene);
     const Local local{now};
     const Frame* history[5]={nullptr,nullptr,nullptr,nullptr,&now};
@@ -582,7 +592,12 @@ void History::pack(const Json& scene,Observation& out,Details& details,bool road
     rig(scene.at("ego"),out);
     const Roads data(scene);
     if(road_input) corridor(scene,data,out,details,cruise);
-    else if(cruise) std::fill_n(cruise,driving_width-observation_width,0.f);
+    if(cruise) {
+        const double age=(now.t-reference_.t)*10;
+        const auto i=size_t(std::max(age,0.));
+        cruise->request=float(age>0 && age<=3.5 && i+1<requests_.size()?
+            requests_[i]+(requests_[i+1]-requests_[i])*(age-double(i)):number(scene.at("ego"),"a"));
+    }
     neighbours(scene,local,history,out,details,road_input);
     tokens(scene,data,out);
     signals(scene,data,out);

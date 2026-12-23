@@ -1,7 +1,11 @@
-"""First-second speed and passing preferences shared by the coupled road planners."""
+"""Longitudinal plan and lane preferences shared by the coupled road planners."""
+from functools import lru_cache
+
+import numpy as np
 import torch
 
 from .v3 import CFG, interpolate, project, scorer, station, take
+from .v3_obs import CRUISE
 
 
 # Three seconds of signal, a four-second move and time to meet a second gap
@@ -13,6 +17,27 @@ HISTORY_STEP_S = .5
 # Beyond this deceleration the neighbour drops in behind the rig instead.
 MERGE_YIELD_MAX, MERGE_YIELD_MIN = 2., .25
 MERGE_MOVE_S = 7.
+# Quadratic plan over six seconds: weights of the speed error, of the part
+# above the bound, of the acceleration and of its rate.
+PLAN_STEPS, PLAN_DT, PLAN_ITERATIONS = 12, .5, 16
+W_TRACK, W_OVER, W_ACC, W_JERK = 1., 4., .4, 1.2
+LEAD_DECEL, COMFORT_BRAKE, STOP_DV = 1.3, 1.2, .6
+# Curve bounds ahead of the truck already fall this gently.
+PREVIEW_DECEL = .5
+# Time and speed difference for falling back past one vehicle.
+EXIT_GAP_S, GAP_DV = 4., 2.
+# Part of the front distance a gap may lack. The truck opens it after moving in.
+GAP_SHORT = .15
+
+
+def driving(o):
+    """Speeds allowed zero to six seconds ahead, the road's limit, the headway and the last request."""
+    if "cruise" in o:
+        return o["cruise"].split(tuple(CRUISE.values()), -1)
+    # Archived observations lack the rules' own inputs.
+    ref, now = o["corridor"], o["ego_hist"][:, -1].float()
+    ahead = torch.arange(CRUISE["speeds"], device=now.device)*now[:, 3:4].clamp_min(3.)
+    return interpolate(ref[..., 15], station(ref, ahead)), ref[:, 30, 15:16], 1.3, now[:, 4:5]
 
 
 def required_side(o):
@@ -21,10 +46,27 @@ def required_side(o):
     The posted limit keeps the distance stable while the truck queues or brakes.
     """
     delta, due = o["corridor_meta"][:, 5:6], o["corridor_meta"][:, 6:7]
-    pace = o["ego_hist"][:, -1, 3:4].float()
-    pace = pace.maximum(o["cruise"][:, 2:3] if "cruise" in o else o["corridor"][:, 30, 15:16])
+    pace = o["ego_hist"][:, -1, 3:4].float().maximum(driving(o)[1])
     reach = (EXIT_LANE_S*delta.abs()*pace).clamp(EXIT_NEAR_M, EXIT_FAR_M)
     return torch.where((due >= 0) & (due < reach), delta.sign(), 0.)
+
+
+@lru_cache(maxsize=None)
+def plan_matrices(device, dtype):
+    """Fixed maps of the unconstrained quadratic problem.
+
+    From a speed goal and the last request to the accelerations, from these to
+    speeds and distances, and from the steps to 10 Hz.
+    """
+    n, dt = PLAN_STEPS, PLAN_DT
+    speed = np.tril(np.ones((n, n)))*dt
+    distance = np.tril(np.arange(n)[:, None]-np.arange(n)+.5)*dt**2
+    rate = np.eye(n)-np.eye(n, k=-1)
+    inverse = np.linalg.inv((W_TRACK+W_OVER)*speed.T@speed+W_ACC*np.eye(n)+W_JERK*rate.T@rate/dt**2)
+    nodes = np.r_[0., (np.arange(n)+.5)*dt, n*dt+1.5]
+    blend = np.stack([np.interp(np.arange(80)*CFG.dt, nodes, row) for row in np.eye(n+2)], 1)[:, :-1]
+    return tuple(torch.tensor(x, dtype=dtype, device=device) for x in
+                 (inverse@speed.T, inverse[:, 0]*W_JERK/dt**2, speed, distance, (np.arange(n)+1)*dt, blend))
 
 
 class RoadDemand:
@@ -42,13 +84,6 @@ class RoadDemand:
         side = required_side(o)
         self.required = side != 0
         self.near = planned & (due < EXIT_NEAR_M)
-        if "cruise" in o:
-            here, ahead, _, headway = o["cruise"].split(1, -1)
-        else:
-            # Archived observations lack operator settings.
-            here = ref[:, 30, 15:16]
-            ahead = interpolate(ref[..., 15], station(ref, v))
-            headway = 1.3
         # A reference switch reverses the sign of the lateral offset. Use
         # measured motion and the actual blinker only. Do not import the
         # rule planner's requested or executing lane into the policy.
@@ -59,23 +94,6 @@ class RoadDemand:
         quarter = ref[:, 30, 5:6]*.25
         self.settling = (valid & (past_d*lever > quarter)).any(1, keepdim=True)
         self.crossing = -lever*position > quarter
-        # Leave a full lateral move before entering the exit horizon.
-        # No operator speed offset when positioning for a required exit.
-        approach = planned & (due <= EXIT_NEAR_M+4*v)
-        strict = interpolate(ref[..., 15], station(ref, v))
-        self.target = torch.minimum(ahead, here+.2)
-        self.target = torch.where(approach, self.target.minimum(strict), self.target)
-
-        # At a late-opening fork only the length shared with the new
-        # lane is available for moving across. Reserve four seconds per
-        # lane and two seconds to settle, with braking up to the opening.
-        offset = torch.where(delta < 0, ref[..., 8], ref[..., 9]).abs()
-        usable = ((offset >= ref[..., 5]*.5) & (offset <= ref[..., 5]*1.6)
-                  & (ref[..., 4] >= 0) & (ref[..., 14] > 0))
-        begins = ref[..., 4].masked_fill(~usable, torch.inf).amin(-1, keepdim=True)
-        pace = ((due-begins).relu()/(4*delta.abs()+2)).clamp_min(5.)
-        envelope = (pace.square()+2*CFG.stop_decel*(begins-v).relu()).sqrt()
-        self.target = torch.where(approach, self.target.minimum(envelope), self.target)
 
         # A merge may start outside the lane. Test projected motion in the
         # local tangent frame rather than a rectangle along the ego heading.
@@ -85,14 +103,16 @@ class RoadDemand:
         cosine = (actors[..., 2:4]*lane[..., 2:4]).sum(-1)
         lateral = (actors[..., 3]*lane[..., 2]-actors[..., 2]*lane[..., 3])*actors[..., 4]
         self.agent_motion = s, offset, lane, cosine, lateral
-        gap = s-o["agent_attr"][..., 0]*.5-scorer.EGO_FRONT_M
+        speed = actors[..., 4]*cosine
+        half_length = o["agent_attr"][..., 0]*.5
+        gap = s-half_length-scorer.EGO_FRONT_M
         # Anticipate the front and rear distances in lane_gap.hpp before
         # steering across. Use the measured rig, including the trailer.
         rig = o["rig_bodies"]
         rear = rig[..., 0] - (rig[..., 2:4].abs()*rig[..., 4:6]).sum(-1)
         rear = rear.masked_fill(rig[..., 9] == 0, torch.inf).amin(-1, keepdim=True)
-        behind = rear-s-o["agent_attr"][..., 0]*.5
-        speed_diff = v-actors[..., 4]*cosine
+        behind = rear-s-half_length
+        speed_diff = v-speed
         front_need = CFG.lead_gap_m+.5*v+3*speed_diff.relu()
         rear_need = CFG.lead_gap_m+3*(-speed_diff).relu()
         cost = (1-torch.maximum(gap/front_need, behind/rear_need)).clamp(0., 1.)
@@ -103,11 +123,13 @@ class RoadDemand:
 
         # From the adjacent lane, every centreline candidate returns to the
         # reference. Without a signal, hold the present lane until its gap opens.
+        # With one, a slow queue can still close the gap: wait for a vehicle beside.
         inside = ((offset.abs() <= (lane[..., 5]+o["agent_attr"][..., 1])*.5)
                   & (cosine > 0) & (actors[..., 6] > 0))
-        closed = (cost*inside).amax(1, keepdim=True) > 0
+        shortfall = (cost*inside).amax(1, keepdim=True)
         away = position.abs() > ref[:, 30, 5:6]*.5
-        self.hold = torch.where(away & closed & (lever*position <= 0), position.sign(), 0.)
+        blocked = torch.where(lever*position <= 0, shortfall > 0, shortfall >= 1)
+        self.hold = torch.where(away & blocked, position.sign(), 0.)
 
         # Where the neighbour's lane runs into the reference, the rig must have
         # passed it entirely before that point. Otherwise it is the lead now,
@@ -116,7 +138,7 @@ class RoadDemand:
         joins = (beside != 0) & (beside.abs() < .75*ref[..., 5:6]) & (ref[..., 14:15] > 0)
         after = joins[:, None] & (ref[:, None, :, 4:5] > s[..., None, None])
         join = ref[:, None, :, 4:5].masked_fill(~after, torch.inf).amin(2)
-        clear = (s+o["agent_attr"][..., 0]*.5-rear)/speed_diff.clamp_min(.01)
+        clear = (s+half_length-rear)/speed_diff.clamp_min(.01)
         conflict = occupied & (join-scorer.EGO_FRONT_M < (v*clear)[..., None])
         # The lane the truck is still in can end too. Leave it a lateral move earlier.
         end = self.lane_end(ref, position)
@@ -124,39 +146,78 @@ class RoadDemand:
                           (end-scorer.EGO_FRONT_M-4*v).maximum(v/2), torch.inf)[:, None].expand(-1, s.size(1), -1)
         closing_in = (inside & away)[..., None] & (own < (v*clear)[..., None])
         self.merge_room(o, torch.cat((conflict, closing_in), -1), torch.cat((join-scorer.EGO_FRONT_M, own), -1),
-                        gap, behind, actors[..., 4]*cosine)
+                        gap, behind, speed)
         merging = conflict.any(-1)
         merging &= self.closing_brake(gap, speed_diff) <= FOLLOW_BRAKE_MAX
 
-        closing = (offset+2*lateral).abs() < lane[..., 5]*.5
+        closing = (offset+self.sidestep(o, ref, actors, lane, offset)).abs() < lane[..., 5]*.5
         lead = ((actors[..., 6] > 0) & (cosine > .7) & (gap > 0)
                 & ((offset.abs() < lane[..., 5]*.52) | closing | merging
                    | ((self.hold != 0) & ((offset-position).abs() < lane[..., 5]*.52))))
-        distance, j = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
-        vl = (actors[..., 4]*cosine).gather(1, j)
-        dv = (v-vl).relu()
-        # Matching the lead's speed does not restore a short gap. Close a
-        # surplus over two seconds, or open the gap gently in a rolling queue.
-        surplus = distance-CFG.lead_gap_m-headway*vl
-        matched = vl+torch.where(surplus >= 0, .5*surplus, (.1*surplus).clamp_min(-1.))
+        self.distance, j = gap.masked_fill(~lead, torch.inf).min(1, keepdim=True)
+        self.passing = ((self.distance < (15+4*v).clamp_max(100.))
+                        & (actors[..., 4].gather(1, j)+2. < ref[:, 30, 15:16]))
+        needed = self.closing_brake(gap, speed_diff).masked_fill(~lead, 0.).amax(1, keepdim=True)
+        self.follow = -needed.clamp_max(FOLLOW_BRAKE_MAX)
         # During a signalled pass the reference can still be the old lane.
         # Once the other vehicle has cleared the tractor's projected width,
-        # keep the closing-speed brake below but do not brake a second time
+        # keep the closing-speed brake but do not brake a second time
         # to follow a vehicle on the other side of the divider.
-        other_width = (actors[..., 3].abs()*o["agent_attr"][..., 0]
-                       + actors[..., 2].abs()*o["agent_attr"][..., 1])
-        aside = (lever*position < 0) & (actors[..., 1].gather(1, j)*lever >
-                                        .5*(scorer.EGO_WIDTH_M+other_width.gather(1, j)))
-        self.target = torch.where(aside & (surplus > 0), self.target, self.target.minimum(matched.relu()))
-        needed = self.closing_brake(distance, dv)
-        self.follow = -needed.clamp_max(FOLLOW_BRAKE_MAX)
-        self.distance = distance
-        self.passing = ((distance < (15+4*v).clamp_max(100.))
-                        & (actors[..., 4].gather(1, j)+2. < ref[:, 30, 15:16]))
-        request = (self.target-v-.3*state[:, 4:5]).clamp(CFG.accel_min, CFG.accel_max)
-        self.request = torch.where((needed > .25) & (distance < 70), request.minimum(self.follow), request)
+        width = actors[..., 3].abs()*o["agent_attr"][..., 0]+actors[..., 2].abs()*o["agent_attr"][..., 1]
+        aside = (lever*position < 0) & (actors[..., 1]*lever > .5*(scorer.EGO_WIDTH_M+width))
+
+        # Leave a full lateral move before entering the exit horizon.
+        # No operator speed offset when positioning for a required exit.
+        approach = planned & (due <= EXIT_NEAR_M+4*v)
+        there = torch.where(side[..., None] > 0, occupied[..., 1:], occupied[..., :1])[..., 0]
+        table, _, headway, _ = driving(o)
+        free = (speed+.5*(gap-CFG.lead_gap_m-headway*speed).relu()).masked_fill(~lead, torch.inf)
+        free = table[:, 1:2].minimum(free.amin(1, keepdim=True))
+        opening = self.gap_speed(there, s-half_length, s+half_length, speed, rear, free)
+        opening = torch.where(self.required, opening, torch.inf)
+        self.plan(o, (lead, gap, speed, actors[..., 5], aside), needed, self.exit_speed(ref, delta, due, v), approach, opening)
 
         self.change = torch.where(self.crossing, lever, side)
+
+    @staticmethod
+    def exit_speed(ref, delta, due, v):
+        """Speed bound on the way to a fork that opens late, as a function of distance.
+
+        Only the length shared with the new lane is available for moving
+        across. Reserve four seconds per lane, two to settle and the time for
+        a gap to come alongside, with braking up to the opening.
+        """
+        offset = torch.where(delta < 0, ref[..., 8], ref[..., 9]).abs()
+        usable = ((offset >= ref[..., 5]*.5) & (offset <= ref[..., 5]*1.6)
+                  & (ref[..., 4] >= 0) & (ref[..., 14] > 0))
+        begins = ref[..., 4].masked_fill(~usable, torch.inf).amin(-1, keepdim=True)
+        pace = ((due-begins).relu()/(4*delta.abs()+2+EXIT_GAP_S)).clamp_min(5.)
+        return lambda s: (pace.square()+2*CFG.stop_decel*(begins-s).relu()).sqrt()
+
+    @staticmethod
+    def gap_speed(there, tail, front, speed, rear, free):
+        """Speed that brings the rig alongside the gap it reaches first in the required lane.
+
+        A gap lies behind one vehicle and ends at the next. The last vehicle
+        always has room behind it, and the first one ahead of it.
+        """
+        speed = speed.relu()
+        front_need = CFG.lead_gap_m+.5*speed
+        # How far the truck may be ahead of its present place in the flow, and
+        # how far it has to be for the vehicle that will follow.
+        most = tail-scorer.EGO_FRONT_M-front_need
+        follows = there[:, None] & (front[:, None] < front[..., None])
+        least = front[:, None]+CFG.lead_gap_m+3*(speed[:, None]-speed[..., None]).relu()-rear[..., None]
+        least = least.masked_fill(~follows, -torch.inf).amax(-1)
+        shift = least.maximum(most.clamp_max(0.))
+        time = torch.where(shift > 0, shift/(free-speed).clamp_min(.1), -shift/GAP_DV)
+        time = time.masked_fill(~there | (least-most > GAP_SHORT*front_need), torch.inf)
+        time, i = time.min(1, keepdim=True)
+        ahead = (front+CFG.lead_gap_m+3*(speed-free).relu()-rear).relu()/(free-speed).clamp_min(.1)
+        ahead = ahead.masked_fill(~there, 0.).amax(1, keepdim=True)
+        place = most.maximum(least).gather(1, i)
+        target = (speed.gather(1, i)+(.5*place).clamp_min(-GAP_DV)).clamp_min(3.)
+        return torch.where(ahead <= time, torch.inf, target)
 
     @staticmethod
     def lane_end(ref, position):
@@ -182,7 +243,9 @@ class RoadDemand:
         brake = torch.where(brake*arrival > v[..., None], v[..., None].square()/(2*distance), brake)
         brake, own = brake.masked_fill(~beside, 0.).split((2, 1), -1)
         own = own.clamp_max(MERGE_YIELD_MAX).amax(1)
-        brake = brake.masked_fill(brake > MERGE_YIELD_MAX, 0.).amax(1)
+        # A slower neighbour can still drop in behind the rig. A faster one passes, so the truck keeps giving way.
+        share = torch.where(speed[..., None] > v[..., None], 1., (2-brake/MERGE_YIELD_MAX).clamp(0., 1.))
+        brake = (brake*share).clamp_max(MERGE_YIELD_MAX).amax(1)
         lanes, routes = ref[:, 30, 8:10], ref[:, 30, 11:13]
         width = ref[:, 30, 5:6]
         free = ((lanes.abs() >= .5*width) & (lanes.abs() <= 1.6*width) & (routes > 0)
@@ -195,7 +258,113 @@ class RoadDemand:
         # Below the smallest braking the ceiling rises evenly to full acceleration.
         ease = (needed/MERGE_YIELD_MIN).clamp_max(1.)
         limit = CFG.accel_max-ease*(CFG.accel_max+MERGE_YIELD_MIN)-(needed-MERGE_YIELD_MIN).relu()
-        self.target = torch.where(needed > 0, self.target.minimum((v+limit).relu()), self.target)
+        self.yielding = torch.where(needed > 0, limit, 100.)
+
+    @staticmethod
+    def sidestep(o, ref, actors, lane, offset):
+        """Lateral move in two seconds. A vehicle turning towards the lane's direction ends its turn there."""
+        def relative(state, at):
+            return torch.atan2(state[..., 3]*at[..., 2]-state[..., 2]*at[..., 3],
+                               state[..., 2]*at[..., 2]+state[..., 3]*at[..., 3])
+        before = o["agents"][:, :, -2]
+        there = take(ref, station(ref, project(ref, before[..., :2])[0]).round().long())
+        now = relative(actors, lane)
+        rate = (now-relative(before, there))/HISTORY_STEP_S
+        rate = rate.masked_fill(before[..., 6] == 0, 0.)
+        slow = rate.abs() < .02
+        rate = torch.where(slow, .02, rate)
+        end = torch.where((now*rate < 0) & ~slow, (-now/rate).clamp_max(2.), 2.)
+        move = actors[..., 4]*torch.where(slow, 2*now.sin(), (now.cos()-(now+rate*end).cos())/rate)
+        # A vehicle beyond the adjacent lane enters that lane first.
+        next_lane = torch.where(offset > 0, lane[..., 8], lane[..., 9])
+        outside = (next_lane != 0) & (offset.abs() > next_lane.abs())
+        reach = (next_lane-offset)
+        limited = torch.where(offset > 0, move.maximum(reach), move.minimum(reach))
+        return torch.where(outside, torch.where(before[..., 6] == 0, 0., limited), move)
+
+    def plan(self, o, leads, needed, exit_speed, approach, opening):
+        """Six seconds of acceleration that continue the last request within every speed bound ahead."""
+        ref, v = o["corridor"], self.speed
+        table, _, headway, last = driving(o)
+        solve, first, speed, distance, t, blend = plan_matrices(v.device, v.dtype)
+        now = o["ego_hist"][:, -1, 4:5].float()
+        last = last.clamp(now-1.5, now+1.5).clamp(CFG.accel_min, CFG.accel_max)
+        last = torch.where(v < .3, last.clamp_min(0.), last)
+        lead_speed = self.lead_speed(*leads, headway, t)
+
+        spacing = v.clamp_min(3.)
+        # The table slows gently before every bend. One seen late is met by
+        # the braking it needs, not at once.
+        at = torch.arange(1, table.size(1), device=v.device)*spacing
+        slope = table[:, :-1].square()-table[:, 1:].square()
+        gentle = torch.nn.functional.pad(slope > 1.8*PREVIEW_DECEL*spacing, (0, 1))
+        must = ((v.square()-table.square())[:, 1:]/(2*at)).masked_fill(gentle[:, 1:], 0.).amax(1, keepdim=True)
+        catch = v-(1.1*must).clamp(COMFORT_BRAKE, -CFG.accel_min)*t
+        gently = v-COMFORT_BRAKE*t
+
+        end = o["corridor_meta"][:, :1]-scorer.EGO_FRONT_M-2.
+        line = self.line-CFG.stop_margin_m
+        stopping = (v.square()/(2*(line-CFG.accel_lag_s*v).clamp_min(.5))).masked_fill(line < 0, 0.)
+        stop_decel = stopping.clamp(CFG.stop_decel, -CFG.accel_min)
+
+        def before(room, decel):
+            return (STOP_DV**2+2*decel*room.relu()).sqrt()-STOP_DV
+
+        def bound(s):
+            # Leaving a bend, half a second behind the drive axle still holds the lower speed.
+            u = torch.stack((s/spacing, s/spacing-.5)).clamp(0., table.size(1)-1.001)
+            cap = interpolate(table, u.transpose(0, 1).flatten(1)).view(len(s), 2, -1).amin(1).maximum(catch)
+            strict = interpolate(ref[..., 15], station(ref, s)).minimum(exit_speed(s).minimum(opening).maximum(gently))
+            cap = torch.where(approach, cap.minimum(strict), cap)
+            cap = cap.minimum(before(line-s, stop_decel)).minimum(before(end-s, CFG.stop_decel))
+            cap = cap.minimum((v+self.yielding*t.clamp_max(3.)).relu())
+            return cap.minimum(lead_speed(s))
+
+        a = last*(1-t/t[-1])
+        s = v*t
+        for _ in range(PLAN_ITERATIONS):
+            cap = bound(s)
+            goal = W_TRACK*cap+W_OVER*(v+a@speed.T).minimum(cap)-(W_TRACK+W_OVER)*v
+            a = (goal@solve.T+last*first).clamp(CFG.accel_min, CFG.accel_max)
+            s = .5*(s+(v*t+a@distance.T).relu().cummax(1).values)
+        self.target = cap[:, 1:2]
+        # A close lead or a light that changes close ahead needs its full
+        # braking from the start, not a later, stronger one.
+        limit = CFG.accel_max
+        for brake, begin, full in ((needed, 1., 1.5), (stopping, 1.6, 2.)):
+            ease = ((brake-begin)/(full-begin)).clamp(0., 1.)
+            limit = (CFG.accel_max-ease*(CFG.accel_max+brake.clamp_max(FOLLOW_BRAKE_MAX))).clamp_max(limit)
+        profile = (torch.cat((last, a), 1)@blend.T).minimum(limit)
+        standing = (v < .3) & (self.target < .3)
+        self.main = torch.where(standing, profile.clamp_max(0.), profile)
+        self.last = last
+        self.request = self.main[:, 9:10]
+
+    def lead_speed(self, lead, gap, speed, acceleration, aside, headway, t):
+        """Speed that follows every lead, as a function of the distance covered at the plan's times."""
+        v, speed = self.speed, speed.relu()
+        # The lead's own motion, braking on at its present rate.
+        braking = (-acceleration-.3).relu()
+        moving = (speed/braking.clamp_min(.1)).masked_fill(braking == 0, torch.inf)[..., None].minimum(t)
+        then = speed[..., None]-braking[..., None]*moving
+        travel = .5*(speed[..., None]+then)*moving
+        # A gap that is only short is reopened at a comfortable deceleration.
+        # Closing speed or a braking lead takes more.
+        room = gap-CFG.lead_gap_m-.5*v+speed.square()/(2*braking.clamp_min(.1))
+        needed = (v.square()/(2*room.clamp_min(.5))).masked_fill(braking == 0, 0.)
+        needed = 1.2*needed.maximum(self.closing_brake(gap, v-speed))
+        floor = v[..., None]-needed.clamp(COMFORT_BRAKE, -CFG.accel_min)[..., None]*t
+        # A vehicle already beside the truck's path only limits the closing speed.
+        follow = (headway*speed.new_ones(len(v), 1)*~aside)[..., None]
+        room = gap[..., None]+travel-CFG.lead_gap_m-follow*then
+
+        def bound(s):
+            surplus = room-s[:, None]
+            close = (then.square()+2*LEAD_DECEL*surplus.relu()).sqrt()-then
+            close = torch.where(aside[..., None], close, close.minimum(.5*surplus))
+            match = (then+torch.where(surplus >= 0, close, (.1*surplus).clamp_min(-1.))).relu().maximum(floor)
+            return match.masked_fill(~lead[..., None], torch.inf).amin(1)
+        return bound
 
     @staticmethod
     def closing_brake(gap, speed_diff):
@@ -258,30 +427,38 @@ class RoadDemand:
 
     def requests(self, o, limits, residual):
         """Reserve braking room as the truck advances, also on accelerating anchors."""
-        ref = o["corridor"]
+        v, ref = self.speed, o["corridor"]
+        # The first second of every driving candidate follows the plan, or
+        # ramps to its own limit.
+        ramp = self.last-4*torch.arange(10, device=v.device)*CFG.dt
+        self.first = self.main[:, None, :10].minimum(limits[..., None].maximum(ramp[:, None]))
+        commands = [self.first[..., -1]]
+        new = (v+self.first.mean(-1)).relu()
+        s, speed = (v+new)/2, new
+        # The scorer expects the remaining seconds on the stricter road bound.
         end = o["corridor_meta"][:, :1]-scorer.EGO_FRONT_M
-        base = torch.where(limits < 0, limits.minimum(self.follow), limits)
-        request = base[..., None]+.12*residual[:, :-1, :, 1].tanh()
-        v = self.speed
-        speed, s = v, torch.zeros_like(v)
-        commands = []
-        for i in range(8):
+        for i in range(1, 8):
             ahead = s+speed
-            cap = self.target if i == 0 else interpolate(ref[..., 15], station(ref, ahead))
-            # The first knot holds for a second. Subsequent commands ramp
-            # between knots and need the extra interval before a stop.
-            preview = (1. if i == 0 else 2.)+CFG.accel_lag_s
+            cap = interpolate(ref[..., 15], station(ref, ahead))
+            preview = 2.+CFG.accel_lag_s
             line = self.line-ahead-CFG.stop_margin_m-preview*speed
             road = end-ahead-(1.3+CFG.accel_lag_s)*speed
             stop = (2*CFG.stop_decel*line.minimum(road).relu()).sqrt()
-            acc = request[..., i].minimum(cap.minimum(stop)-speed).clamp(CFG.accel_min, CFG.accel_max)
+            base = torch.where(limits < 0, limits.minimum(self.follow), limits)
+            acc = base.minimum(cap.minimum(stop)-speed).clamp(CFG.accel_min, CFG.accel_max)
             commands.append(acc)
             new = (speed+acc).relu()
             s = s+(speed+new)/2
             speed = new
+        commands = torch.stack(commands, -1)
         gap = (self.line-CFG.accel_lag_s*v-CFG.stop_margin_m).clamp_min(.1)
         brake = torch.minimum(-v.square()/(2*gap), -v/4).clamp_min(CFG.accel_min)
-        return torch.cat((torch.stack(commands, -1), brake[..., None].expand(-1, 1, 8)), 1)
+        return torch.cat((commands, brake[..., None].expand(-1, 1, 8)), 1)
+
+    def start(self, request):
+        """Put the planned first second into the driving candidates' 10 Hz requests."""
+        k = self.first.size(1)
+        return torch.cat((torch.cat((self.first, request[:, :k, 10:]), -1), request[:, k:]), 1)
 
     def prefer(self, o, scores, paths, u, f, clearance_cost):
         """A relative cost on the existing scores. No zeroed candidate can be revived."""
@@ -298,7 +475,7 @@ class RoadDemand:
         dodging = self.dodge*offset[..., -1] > 0
         lane = torch.where(continuing & (self.passing | dodging), -4.,
                            torch.where((self.passing & room) | dodging, -1.5, 7.))
-        error = (u[..., 0, 1]-self.request).abs().clamp_max(3.)
+        error = (u[..., 9, 1]-self.request).abs().clamp_max(3.)
         # Do not start a discretionary pass onto a branch that leaves the
         # route. While executing, the reference has switched to the target
         # lane. Settle there before asking for another adjacent lane.
@@ -321,9 +498,10 @@ class RoadDemand:
         delta = o["corridor_meta"][:, 5:6]
         adjacent = torch.where(delta < 0, ref[:, 30, 8:9], ref[:, 30, 9:10])
         progress = (1-(offset[..., 2]-adjacent).abs()/width).clamp(0., 1.)
-        entry = torch.where(adjacent == 0, -5*excursion, 2*progress)
+        entry = torch.where(adjacent == 0, -5*excursion, 2*progress)-5*error
         # Farther out the truck still drives its own lane while it waits for a gap.
-        far = torch.where(progress > .5, forward+2*progress-16*leaves, travel)
+        late = (1-(offset[..., 4]-adjacent).abs()/width).clamp(0., 1.)
+        far = torch.where((late > .5) & (adjacent != 0), forward+2*late-16*leaves, travel)
         entry = torch.where(self.near, entry, far)
         preferred = torch.where(self.settling, settle, torch.where(self.required, entry, travel))
         # Reversing an in-progress pass moves the truck back towards the
