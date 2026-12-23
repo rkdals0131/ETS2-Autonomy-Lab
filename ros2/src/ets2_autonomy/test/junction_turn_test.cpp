@@ -405,7 +405,7 @@ struct Dir {
 // A provider lane file: the points, path_id 7, start_s 1000, one junction event and one other event.
 void write_lane(const std::string& file,const Points& xy,long long revision,long long path_id=7,const char* end_reason="distance_limit") {
     nlohmann::json data={{"frame_id","world"},{"lane_width_m",4.5},{"path_id",path_id},{"revision",revision},{"start_s",1000},{"points",nlohmann::json::array()},
-                         {"end_reason",end_reason},
+                         {"end_reason",end_reason},{"lane_rank",0},{"lane_count",1+revision},
                          {"events",nlohmann::json::array({{{"type","junction"},{"s",1150},{"s_end",1150+5*pi},{"prefab",uid},{"turn_deg",90}},
                                                           {{"type","speed_limit"},{"s",1100},{"limit_mps",13.9}}})}};
     for(const auto& p:xy) data["points"].push_back({p[0],p[1]});
@@ -451,10 +451,7 @@ TEST(JunctionTurn,NewerRevisionsAreExtendedIntoTheSplicedLane) {
     EXPECT_EQ(idle.extend(plain,file),longer.size()-xy.size());
 }
 
-// P1-16: the lane file's end_reason survives the Turns object's rebuild of the lane (each revision after the
-// first with the junction speed cap or wide turns on) and the extension of a spliced lane: the fifth drive's
-// route end arrival never matched (revision 5 of a lane ending route_end read as no end reason).
-/// @brief 차로 갱신 후에도 종점 사유 유지
+/// @brief 차로를 다시 만들거나 이어 붙인 뒤에도 종점 사유와 차로 번호 유지
 TEST(JunctionTurn,TheLaneEndReasonSurvivesRevisions) {
     Dir dir("end_reason");
     const auto file=dir.file("follow.json");
@@ -476,10 +473,10 @@ TEST(JunctionTurn,TheLaneEndReasonSurvivesRevisions) {
     w.lane=LanePath(file);
     w.drive(1000,1150-60);
     ASSERT_TRUE(w.turns.state(uid).wide);ASSERT_EQ(w.turns.splices(),1u);
-    EXPECT_EQ(w.lane.end_reason,"distance_limit");
+    EXPECT_EQ(w.lane.end_reason,"distance_limit");EXPECT_EQ(w.lane.lane_rank,0);EXPECT_EQ(w.lane.lane_count,2);
     write_lane(file,arc_turn(10,1,0,150,160),2,7,"site_entry");
     ASSERT_GT(w.turns.extend(w.lane,file),0u);
-    EXPECT_EQ(w.lane.end_reason,"site_entry");
+    EXPECT_EQ(w.lane.end_reason,"site_entry");EXPECT_EQ(w.lane.lane_count,3);
     w.drive(1150-59.75,1150-58);
     EXPECT_EQ(w.lane.end_reason,"site_entry");EXPECT_EQ(w.lane.revision,2);
 }

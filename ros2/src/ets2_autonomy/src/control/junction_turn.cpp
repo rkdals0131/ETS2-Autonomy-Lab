@@ -117,7 +117,7 @@ template<class Append> size_t Turns::extend_with(LanePath& lane,Append append) {
     if(!holds(lane) || splices_.empty()) return append(lane);
     const auto before=base_->points.size();
     const auto added=append(*base_);
-    lane.revision=base_->revision;lane.end_reason=base_->end_reason;
+    lane.take_facts(*base_);
     if(added) {
         std::vector<std::array<double,2>> tail;
         for(auto i=before;i<base_->points.size();++i) tail.push_back({base_->points[i].x,base_->points[i].y});
@@ -219,8 +219,7 @@ void Turns::rebuild(LanePath& lane,double progress_base,bool tracked) {
     }
     for(;i<base.points.size();++i) push(base.points[i].x,base.points[i].y);
     LanePath out(xy,base.width);
-    // The file's fields with the points (end_reason: the route end's arrival matches only with it).
-    out.start_s=base.start_s;out.path_id=base.path_id;out.revision=base.revision;out.end_reason=base.end_reason;out.fit_half_m=lane.fit_half_m;
+    out.start_s=base.start_s;out.path_id=base.path_id;out.take_facts(base);out.fit_half_m=lane.fit_half_m;
     out.progress=std::max(0.0,to_lane(progress_base));out.tracked=tracked;
     lane=std::move(out);
     remember(lane);++geometry_;

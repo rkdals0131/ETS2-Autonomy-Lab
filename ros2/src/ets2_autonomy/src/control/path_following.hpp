@@ -75,6 +75,11 @@ struct LanePath {
         for(const auto& r:roads) {if(r.s>s) break;out=r;}
         return out;
     }
+    // What the file says about the lane besides its points, all in provider path s.
+    void take_facts(const LanePath& o) {
+        revision=o.revision;end_reason=o.end_reason;lane_rank=o.lane_rank;lane_count=o.lane_count;lane_counts=o.lane_counts;
+        route_needs=o.route_needs;truck_booths=o.truck_booths;lane_ends=o.lane_ends;road_start=o.road_start;roads=o.roads;
+    }
     // Ego search span past progress. A lateral lane change does not invalidate longitudinal progress.
     static constexpr double track_window_m=100;
     static constexpr double adjacent_reach=1.6; // lane widths, as in LaneChangeRequest
