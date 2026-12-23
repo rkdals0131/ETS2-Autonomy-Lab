@@ -158,7 +158,7 @@ struct AiIntent {
 struct World {
     double t=0;                       // s, steady
     // Ego (ROS world) and the assistance drive_speed runs.
-    double x=0,y=0,z=0,yaw=0,speed=0,grade=0;
+    double x=0,y=0,z=0,yaw=0,speed=0,accel=NAN,grade=0;
     // The lane change gap's front bumper ahead of (x, y) and the rear end behind it, m:
     // drive_speed's truck front (AssistState) and 15 m with a trailer, 3 m without; 6 and 15
     // until known.

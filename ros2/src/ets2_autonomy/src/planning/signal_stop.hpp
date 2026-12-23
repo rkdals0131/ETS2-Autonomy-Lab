@@ -9,7 +9,7 @@
 //   red (2), amber to green (4): stop if v^2 / (2 d) <= red_decel_mps2, else go ("red, too close
 //     to stop", "red-amber, too close to stop").
 //   amber to red (1): stop if v^2 / (2 d') <= amber_decel_mps2.
-//   녹색을 마지막으로 본 뒤 황색으로 바뀌면, 남은 시간에 정지선을
+//   녹색을 마지막으로 본 뒤 황색으로 바뀌면, 지금의 감속을 이어 갈 때 남은 시간에 정지선을
 //   여유 거리만큼 통과하기 어려울 때 반응 거리까지 포함해 적색 제동 한계 안에서 정지한다.
 //   green (8): go.
 //   asleep (32), off (0): no stop.

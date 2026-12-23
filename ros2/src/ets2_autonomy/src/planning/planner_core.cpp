@@ -34,7 +34,7 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     auto& c=context;
     auto& w=c.w;
     const auto& e=input.ego;
-    w.t=input.t;w.x=e.x;w.y=e.y;w.z=e.z;w.yaw=e.yaw;w.speed=e.speed;
+    w.t=input.t;w.x=e.x;w.y=e.y;w.z=e.z;w.yaw=e.yaw;w.speed=e.speed;w.accel=e.accel;
     w.acc=e.armed && e.acc;w.lcc=e.armed && e.lcc!=Lcc::Off;
     w.driver_throttle=e.armed && e.driver_throttle;
     w.set_speed=e.armed?e.set_speed:0;

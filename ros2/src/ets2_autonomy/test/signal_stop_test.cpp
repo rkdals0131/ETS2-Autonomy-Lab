@@ -172,6 +172,17 @@ TEST(SignalStop,AmberOnsetCannotReachLineBeforeRed) {
     EXPECT_TRUE(decide(edge,before).stop);
     edge.lights[0].s=edge.gap_front_m+30;
     EXPECT_FALSE(decide(edge,before).stop);
+    // 33.5 m는 같은 속도로 2.9초에 35.9 m를 가면 지나지만, 앞차를 따라 1.5 m/s^2로 줄이는 중이면 29.6 m만 간다.
+    edge.accel=-1.5;edge.lights[0].s=edge.gap_front_m+33.5;
+    EXPECT_TRUE(decide(edge,before).stop);
+    edge.accel=0;
+    EXPECT_FALSE(decide(edge,before).stop);
+    // 카셀에서 앞차를 따라 감속하다 27.7 m 앞에서 황색을 만난 경우. 2.9초에 25.9 m를 간다.
+    // 반응 0.6초 뒤에는 10.25 m/s, 남은 19.3 m에서 2.7 m/s^2로 멈춘다.
+    edge.speed=11.18;edge.accel=-1.55;edge.lights[0].s=edge.gap_front_m+27.7;
+    EXPECT_TRUE(decide(edge,before).stop);
+    edge.accel=0;
+    EXPECT_FALSE(decide(edge,before).stop);
     auto w=world(st::green,0,15.37);
     w.t=182.7;w.lights[0].s=w.gap_front_m+56;
     const auto green=decide(w);
