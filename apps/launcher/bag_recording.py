@@ -40,6 +40,7 @@ RELAY_EXTRA_TOPICS = ["/ets2/game/job", "/ets2/vehicle/configuration", "/ets2/ve
                       "/ets2/game/job_target", "/ets2/vehicle/boxes"]
 DRIVE_TOPICS = [
     "/ets2/drive/command", "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
+    "/ets2/drive/junction_wait",
 ]
 PLANNER_TOPICS = [
     "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",

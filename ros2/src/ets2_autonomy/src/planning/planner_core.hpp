@@ -60,6 +60,8 @@ struct PlanningInput {
     bool pilot_rule=true;
     mppi::Settings lever_settings{1.0};
     bool policy_drives=false,request_scene=false;
+    // Where the executor holds the truck for crossing traffic, the provider's s on one of its paths.
+    struct JunctionWait {long long path_id=0;double s=NAN;} junction_wait;
     scene::Settings scene_settings=scene::policy_settings();
     // 규칙 주행 학습 표본은 그래프 차로를 직접 관측한다.
     bool graph_samples=false;

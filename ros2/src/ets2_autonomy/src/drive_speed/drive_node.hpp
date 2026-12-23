@@ -17,6 +17,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/drive_command.hpp>
+#include <ets2_msgs/msg/stop_point.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <nlohmann/json.hpp>
 #include <array>
@@ -60,6 +61,7 @@ struct DriveNode {
     std::shared_ptr<const drive_io::Publisher<ets2_msgs::msg::DriveCommand>> publisher;
     drive_io::Client service;
     std::shared_ptr<const drive_io::Publisher<ets2_msgs::msg::AssistState>> assist_state;
+    std::shared_ptr<const drive_io::Publisher<ets2_msgs::msg::StopPoint>> junction_wait;
     // Why it did what it did, for recordings (control/drive_debug.hpp); debug:=false: none.
     bool debug_on=true;
     std::shared_ptr<const drive_io::Publisher<std_msgs::msg::String>> debug_topic;

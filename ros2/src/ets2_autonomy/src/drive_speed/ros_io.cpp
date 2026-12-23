@@ -56,6 +56,7 @@ NODE_IO_SUBSCRIBE(std_msgs::msg::UInt32)
 
 NODE_IO_PUBLISH(ets2_msgs::msg::AssistState)
 NODE_IO_PUBLISH(ets2_msgs::msg::DriveCommand)
+NODE_IO_PUBLISH(ets2_msgs::msg::StopPoint)
 NODE_IO_PUBLISH(ets2_msgs::msg::Trajectory)
 NODE_IO_PUBLISH(nav_msgs::msg::Path)
 NODE_IO_PUBLISH(std_msgs::msg::String)

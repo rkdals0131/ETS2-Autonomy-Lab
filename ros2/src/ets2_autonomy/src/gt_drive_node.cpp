@@ -391,6 +391,7 @@ int GtDrive::run() {
     };
     // Controller internals for recordings (50 Hz while armed) and the lane in use (1 Hz).
     assist_state=drive_io::advertise<ets2_msgs::msg::AssistState>(*node,"/ets2/drive/assist",rclcpp::QoS(10));
+    junction_wait=drive_io::advertise<ets2_msgs::msg::StopPoint>(*node,"/ets2/drive/junction_wait",rclcpp::QoS(1));
     lane_path=drive_io::advertise<nav_msgs::msg::Path>(*node,"/ets2/drive/lane",rclcpp::QoS(1));
     // Why it did what it did, for recordings (control/drive_debug.hpp): one JSON object every
     // 50 ms in a session (the speed caps and the winner, the steering, the lane against the provider's

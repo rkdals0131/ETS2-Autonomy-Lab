@@ -20,6 +20,7 @@
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::AssistState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::PowertrainState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::SemaphoreState)
+NODE_IO_SUBSCRIBE(ets2_msgs::msg::StopPoint)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::TrafficState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::TrailerState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::VehicleConfiguration)

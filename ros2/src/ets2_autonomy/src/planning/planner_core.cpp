@@ -200,6 +200,10 @@ nlohmann::json PlannerCore::make_scene(const PlanningInput& input,std::string& w
     if(!input.graph_samples) settings.past_match_s=.06;
     auto data=scene::build(context,ego,route,route_s,axle_s,front_s,lanes,scene::traffic_objects(w.objects),past_,settings);
     data["ego"]["following_time_s"]=speed.following_time_s;
+    if(const double d=input.junction_wait.s-front_s;input.junction_wait.path_id==route.path_id && d>=0) {
+        const double given=data["stop"].value("distance_m",-1.);
+        if(given<0 || d<given) data["stop"]={{"reason",int(stop_reason::yield)},{"distance_m",d}};
+    }
     scene::exit_requirement(data,w);
     if(route.end_reason=="player_blocked" || route.end_reason=="road_end")
         data["road_end"]={{"reason",route.end_reason},{"distance_m",route.points.back().s-route_s}};

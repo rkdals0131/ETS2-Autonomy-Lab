@@ -421,6 +421,9 @@ int main(int argc,char** argv) {
         double speed_limit=NAN;Clock::time_point speed_limit_time{};
         auto as=node_io::subscribe<ets2_msgs::msg::AssistState>(*node,"/ets2/drive/assist",rclcpp::QoS(10),
             [&](ets2_msgs::msg::AssistState::SharedPtr m){assist=std::move(m);assist_time=Clock::now();});
+        Clock::time_point junction_wait_time{};
+        auto jws=node_io::subscribe<ets2_msgs::msg::StopPoint>(*node,"/ets2/drive/junction_wait",rclcpp::QoS(1),
+            [&](ets2_msgs::msg::StopPoint::SharedPtr m){input.junction_wait={static_cast<long long>(m->path_id),m->s};junction_wait_time=Clock::now();});
         auto ps=node_io::subscribe<ets2_msgs::msg::PowertrainState>(*node,"/ets2/vehicle/powertrain",rclcpp::QoS(1),[&](ets2_msgs::msg::PowertrainState::SharedPtr m) {
             const int signal=m->turn_signal_left!=m->turn_signal_right?(m->turn_signal_left?-1:1):0;
             input.ego.signal=signal;
@@ -610,6 +613,7 @@ int main(int argc,char** argv) {
             input.request_scene=bool(mppi);
             input.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
             if(now-blocked_time>500ms) input.blocked_m=NAN;
+            if(now-junction_wait_time>500ms) input.junction_wait={};
             input.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
             input.semaphores_usable=semaphores_usable;
             input.near_map=mppi_near?&near_map:nullptr;input.near_settings=near_settings;

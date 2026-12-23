@@ -1069,6 +1069,8 @@ void CitySim::plan_tick() {
     if(cfg_.turn_predictor=="intent") {
         std::vector<std::pair<double,size_t>> order;
         for(size_t i=0;i<traffic_.vehicles.size();++i) {const auto b=traffic_.box(traffic_.vehicles[i]);order.push_back({std::hypot(b.x-x_,b.y-y_),i});}
+    input.junction_wait={};
+    if(P.drive.lane && !P.out.junction.creep) input.junction_wait={P.drive.lane->path_id,P.out.junction.wait_line_s};
         const size_t n=std::min(order.size(),cfg_.intent_vehicles);
         std::partial_sort(order.begin(),order.begin()+ptrdiff_t(n),order.end());
         std::vector<planning::AiIntent> plans;

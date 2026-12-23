@@ -40,7 +40,7 @@ class RecordedReasonsTest(unittest.TestCase):
         added = {"/ets2/drive/debug", "/ets2/planning/debug", "/ets2/map/lane_file/main", "/ets2/map/lane_file/left",
                  "/ets2/map/lane_file/right", "/ets2/map/route", "/ets2/map/scene", "/ets2/planning/yard_path", "/ets2/planning/yard_status",
                  "/ets2/perception/occupancy", "/ets2/perception/occupancy_near", "/ets2/perception/blocked_m",
-                 "/ets2/planning/mppi"}
+                 "/ets2/planning/mppi", "/ets2/drive/junction_wait"}
         self.assertEqual(len(bag_recording.STATE_TOPICS), len(set(bag_recording.STATE_TOPICS)))
         self.assertEqual(set(bag_recording.STATE_TOPICS), before | added | set(bag_recording.RELAY_EXTRA_TOPICS))
 

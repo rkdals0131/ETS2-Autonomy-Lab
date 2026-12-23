@@ -38,6 +38,7 @@ Windows 릴레이(`bridge/windows`)가 XCDRv1 메시지를 직접 발행한다. 
 | `/ets2/drive/debug` | `drive_speed` | 실제 제어 경로와 요청(JSON String) |
 | `/ets2/planning/activate` | `planner` | 수동 요금소 결제 누름 요청 수 `UInt32`(`drive_speed`가 `DriveCommand.activate_presses`로 넘김) |
 | `/ets2/drive/assist` | `drive_speed` | ACC·LCC·선행차·차선 변경·정지 지점 상태 `AssistState` |
+| `/ets2/drive/junction_wait` | `drive_speed` | 회전 판단이 만든 대기선 `StopPoint`(대기가 없으면 `s`가 NaN). 계획기가 정책의 장면에 넣는다 |
 | `/ets2/drive/{lane,plan,mpc_plan}` | `drive_speed` | 추종 차로·계획 경로·MPC 예측 궤적 `Path` |
 | `/ets2/planning/yard_path` | `drive_speed` | 야드 모드의 연결·나가기·주차 궤적 `Trajectory`(C5, reliable + transient_local, [42](../learning/42_trajectory_yard_sample_contracts.md)). 나가기는 `SOURCE_YARD_EXIT` |
 | `/ets2/planning/yard_status` | `drive_speed` | 야드 상태·계획 결과·도착 JSON |

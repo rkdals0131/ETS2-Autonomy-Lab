@@ -301,6 +301,10 @@ End DriveSession::session(double set_speed) {
             double last_axle=0;for(const auto& [index,w]:frame.axle_wheels) last_axle=std::min(last_axle,w.x);
             state.truck_front_m=frame.front_axle+settings->front_overhang_m;state.truck_rear_m=last_axle-1;
             assist_state->publish(state);
+            // The planner's policy sees the wait for crossing traffic as a yield line.
+            ets2_msgs::msg::StopPoint wait;wait.header=state.header;wait.path_id=state.lane_path_id;wait.s=NAN;
+            if(lane && !junction.creep && std::isfinite(junction.wait_line_s)) {wait.s=junction.wait_line_s;wait.reason=ets2_msgs::msg::StopPoint::REASON_YIELD;}
+            junction_wait->publish(wait);
         }
         // The lane in use, 50 m behind to 400 m ahead, once a second.
         if(lane && now>=next_lane_publish) {
