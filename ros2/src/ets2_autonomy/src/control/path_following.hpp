@@ -83,6 +83,9 @@ struct LanePath {
     // Ego search span past progress. A lateral lane change does not invalidate longitudinal progress.
     static constexpr double track_window_m=100;
     static constexpr double adjacent_reach=1.6; // lane widths, as in LaneChangeRequest
+    // A cloverleaf's path passes its first metres again: a station more than track_window_m past the
+    // nearest one so far has to be nearer by this to win, so the first pass is taken.
+    static constexpr double revisit_margin_m=.5;
     // A newer revision continues this path from the point at the same provider arc length.
     static constexpr double splice_tolerance_m=.01;
     explicit LanePath(const std::string& file):LanePath(read(file),Data{}) {}
@@ -124,14 +127,15 @@ public:
             const auto dx=b.x-a.x,dy=b.y-a.y,length=b.s-a.s;
             const auto t=std::clamp(((x-a.x)*dx+(y-a.y)*dy)/(length*length),0.0,1.0);
             const auto distance=std::hypot(x-a.x-t*dx,y-a.y-t*dy);
-            if(distance<best.d) {
+            const auto nearer=[&](const Projection& p) {return distance+(a.s>p.s+track_window_m?revisit_margin_m:0)<p.d;};
+            if(nearer(best)) {
                 // Distance to the path itself, not to the segment's infinite line,
                 // so points beyond either end are not reported as on-lane.
                 best={a.s+t*length,distance,i,std::copysign(distance,dx*(y-a.y)-dy*(x-a.x))};
             }
             // On acquisition a crossing segment can be closer in XY than even the lane we are entering.
             // Prefer a nearby segment running along the truck over one running across or against it.
-            if(directed && distance<aligned.d && dx*c+dy*s>std::abs(dx*s-dy*c))
+            if(directed && nearer(aligned) && dx*c+dy*s>std::abs(dx*s-dy*c))
                 aligned={a.s+t*length,distance,i,std::copysign(distance,dx*(y-a.y)-dy*(x-a.x))};
         }
         return aligned.d<=adjacent_reach*width?aligned:best;

@@ -208,6 +208,19 @@ TEST(LanePath,WindowedTrackMatchesFullScan) {
     }
 }
 
+/// 한 바퀴 돌아 처음 구간을 다시 지나는 경로에서 처음 잡는 위치는 먼저 지나는 쪽이다.
+TEST(LanePath,CloverleafStartsOnItsFirstPass) {
+    std::vector<std::array<double,2>> xy;
+    const auto side=[&](double x0,double y0,double x1,double y1,int n) {
+        for(int i=0;i<n;++i) xy.push_back({x0+(x1-x0)*i/n,y0+(y1-y0)*i/n});
+    };
+    side(0,0,200,0,100);side(200,0,200,200,100);side(200,200,0,200,100);side(0,200,0,0,100);
+    side(0,0,36,1e-3,18);xy.push_back({36,1e-3});   // 800 m on, 1 mm nearer to a truck on the left
+    LanePath lane(xy,4.5);
+    EXPECT_NEAR(lane.track(20,.8,0).s,20,1e-6);
+    EXPECT_NEAR(lane.remaining(),816,1e-3);
+}
+
 /// @brief 원호의 방향과 반경에 따른 곡률 확인
 TEST(LanePath,CurvatureOfArcs) {
     LanePath lane(PathBuilder{}.add(100,0).add(400,1/400.0).add(400,-1/1000.0).points,3.5);
