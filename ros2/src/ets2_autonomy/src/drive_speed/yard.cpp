@@ -410,7 +410,7 @@ End YardMode::yard_drive(bool start) {
             cancel_request=false;
             using S=planning::YardSessionState;
             const bool startable=o.state==S::Ready || o.state==S::Idle || o.state==S::Failed || o.state==S::Aborted || o.state==S::Cancelled;
-            if(start_pending && (o.plan || !startable)) start_pending=false;
+            if(start_pending && (o.plan || o.refused || !startable)) start_pending=false;
             ready=o.autopilot_ready;
         }
         // ---- The command.

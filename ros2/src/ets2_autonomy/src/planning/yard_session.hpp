@@ -70,8 +70,9 @@
 // drive's end while it drives) the job's valid spots are planned one at a time, easy first (output
 // preplan, run like a plan; on_plan keeps them by plan id). The chosen spot: its pre-plan driven at once
 // when the truck stands within preplan_reuse_* (0.3 m, 3 deg, hitch 4 deg) of where it was planned
-// from; still running from there: the park waits for it (preplan_wait_s 25 s, then plans itself); else
-// its world and guides reused within preplan_guides_m (3 m).
+// from; still running from there: the park waits for it (preplan_wait_s 25 s, then plans itself); failed
+// from there among the same vehicles: refused at once with the reason; else
+// its world and guides reused within preplan_guides_m (3 m). A started park plan is kept the same way.
 //   free_park  without a job, standing (below moved_on_mps) in a known yard, or at the route's end there
 //           (input arrived) also coupled: park in a free spot of the yard file. Not in the yard where a
 //           job just ended (delivered or gone there) until the truck has been elsewhere. Coupled and off a lane
@@ -382,6 +383,7 @@ struct YardSessionOutput {
     bool take_over=false;                       // the trajectory begins on the driven one: Maneuver::take_over()
     std::uint64_t driven_plan=0;std::optional<std::size_t> stop_point;   // Maneuver::stop_at() every frame
     bool autopilot_ready=false;                 // exit done on a lane: the autopilot may start
+    bool refused=false;                         // the start request asked for a path just found not to exist (reason)
     bool in_spot=false;                         // park: the game's check holds (in_spot_m, in_spot_rad)
     bool uncouple=false;                        // drop the trailer: call Maneuver::uncouple() this frame
     bool press_activate=false;                  // press activate (Enter) once this frame (press_enter_at_marker)
@@ -457,8 +459,11 @@ private:
     // worker thread, from where the choice is expected (the marker drive's end, else where the truck stands).
     // The chosen spot: its pre-plan driven at once when the truck stands within preplan_reuse_* of that start;
     // still running: the session waits for it; else its world and guides reused within preplan_guides_m.
-    struct PrePlan {bool have=false,ok=false;YardStart start;YardPlan plan;std::string why,label;std::shared_ptr<const YardPlanner> prepared;double t=0,ms=0;};
-    void clear_preplans() {preplans_={};preplan_id_=0;preplan_sel_=kYardSelectedNone;preplan_queue_.clear();preplan_start_.reset();}
+    struct PrePlan {bool have=false,ok=false;YardStart start;YardPlan plan;std::string why,label;std::shared_ptr<const YardPlanner> prepared;double t=0,ms=0;std::vector<YardBox> vehicles;};
+    void clear_preplans() {preplans_={};preplan_id_=0;preplan_sel_=kYardSelectedNone;preplan_queue_.clear();preplan_start_.reset();unfinished_id_=0;}
+    // Nothing planned ahead any more; what was found out stays for the same yard and spots.
+    void stop_preplans() {preplan_queue_.clear();preplan_start_.reset();}
+    void preplans_for(const Want& w,const YardSessionInput& in);
     static double angle_diff(double a,double b) {return std::abs(std::remainder(a-b,2*std::numbers::pi));}
     YardStart start_of(const YardSessionInput& in) const {
         return {in.x_m,in.y_m,in.yaw_rad,std::isfinite(in.hitch_rad)?in.hitch_rad:0.0,in.steer_applied*m_.front_per_unit,in.following_hitches};
@@ -468,6 +473,11 @@ private:
     void queue_preplans(const YardSessionInput& in,const YardStart& from,const std::string& why);
     void next_preplan(const YardSessionInput& in,YardSessionOutput& out);
     void store_preplan(YardPlanResult r);
+    // A park plan's result, also one that comes after a cancel, kept for the next request from the same place.
+    void keep_result(const YardPlanResult& r);
+    static bool same_vehicles(const std::vector<YardBox>& a,const std::vector<YardBox>& b);
+    // Which of the job's spots have a path from here: "easy 128 m; medium calculating; hard no path found".
+    std::string spots_text(const YardSessionInput& in) const;
 
     // ---- Plans.
     control::RigState rig_state(const YardSessionInput& in) const {
@@ -498,7 +508,7 @@ private:
     const YardSpot* c6_spot(const YardJobSpot& js) const;
     // A job spot as a park candidate (the C6 spot, else the job's own values).
     bool spot_candidate(const YardSessionInput& in,std::uint32_t sel,YardPlanCandidate& c,bool say);
-    std::string park_candidate(const YardSessionInput& in,YardPlanRequest& r,std::optional<YardPlanResult>& ready,bool& wait);
+    std::string park_candidate(const YardSessionInput& in,YardPlanRequest& r,std::optional<YardPlanResult>& ready,bool& wait,bool& refused);
 
     std::string exit_candidates(const YardSessionInput& in,YardPlanRequest& r);
 
@@ -550,7 +560,8 @@ private:
     nlohmann::json path_info_;
     int marker_tries_=0;bool pressed_enter_=false;
     std::array<PrePlan,4> preplans_{};std::uint64_t preplan_id_=0;std::uint32_t preplan_sel_=kYardSelectedNone;std::vector<std::uint32_t> preplan_queue_;
-    std::optional<YardStart> preplan_start_;YardPlanRequest preplan_req_;
+    std::optional<YardStart> preplan_start_;YardPlanRequest preplan_req_;std::uint64_t unfinished_id_=0;std::string spots_said_;
+    std::string preplans_yard_;std::array<YardJobSpot,4> preplans_spots_{};
     double done_since_=-1;std::uint64_t done_plan_=0;bool only_dropped_=false;double only_dropped_t_=-1e18;std::string drop_where_;
     std::optional<YardSpot> free_spot_;std::vector<std::string> free_skipped_;
     int job_end_yard_=-1;                       // the yard where the job ended, until the truck is elsewhere

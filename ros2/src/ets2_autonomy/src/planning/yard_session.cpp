@@ -96,7 +96,7 @@ void YardSession::on_plan(YardPlanResult result) {
 void YardSession::to_idle(const std::string& why) {
     if(state_==YardSessionState::Executing || state_==YardSessionState::Replanning || state_==YardSessionState::Uncoupling) return;
     if(state_!=YardSessionState::Idle) enter(YardSessionState::Idle,why);
-    task_=YardTask::None;pending_id_=0;autopilot_ready_=false;in_spot_=false;in_spot_since_=-1;clear_preplans();
+    task_=YardTask::None;pending_id_=0;autopilot_ready_=false;in_spot_=false;in_spot_since_=-1;stop_preplans();
 }
 
 YardSessionOutput YardSession::update(const YardSessionInput& input) {
@@ -123,6 +123,10 @@ YardSessionOutput YardSession::update(const YardSessionInput& input) {
     prev_selected_=in.job.selected;prev_job_=in.job.available && in.job.job;
     out.task=task_;out.state=state_;out.reason=reason_;out.autopilot_ready=autopilot_ready_;out.in_spot=in_spot_;
     out.marker_drive=can_drive_to_marker(in);
+    if(const auto text=state_==YardSessionState::WaitChoice && t_-since_>=s_.preplan_standing_s?spots_text(in):std::string();text!=spots_said_) {
+        spots_said_=text;
+        if(!text.empty()) log_.push_back("Yard park: "+text);
+    }
     out.status=status(in);
     for(auto& l:log_) out.log.push_back(std::move(l));
     log_.clear();
@@ -217,13 +221,20 @@ void YardSession::enter(YardSessionState s,const std::string& why) {
     state_=s;since_=t_;reason_=why;
 }
 
+void YardSession::preplans_for(const Want& w,const YardSessionInput& in) {
+    const auto same=[](const YardJobSpot& a,const YardJobSpot& b){return a.valid==b.valid && (!a.valid || (a.x==b.x && a.y==b.y && a.yaw==b.yaw));};
+    if(w.task==YardTask::Park && yard_file_==preplans_yard_ && std::equal(in.job.spots.begin(),in.job.spots.end(),preplans_spots_.begin(),same)) {stop_preplans();return;}
+    clear_preplans();
+    preplans_yard_=w.task==YardTask::Park?yard_file_:std::string();preplans_spots_=in.job.spots;
+}
+
 void YardSession::begin_task(const Want& w,const YardSessionInput& in) {
     task_=w.task;yard_find_=w.yard;
     std::string error;
     yard_=lib_->map(w.yard.yard,&error);
     yard_file_=lib_->yards()[std::size_t(w.yard.yard)].file;
     autopilot_ready_=false;in_spot_=false;in_spot_since_=-1;reparks_=0;target_={};plan_info_={};judged_={};only_dropped_=false;
-    clear_preplans();marker_tries_=0;at_marker_info_={};free_spot_.reset();free_skipped_.clear();
+    preplans_for(w,in);marker_tries_=0;at_marker_info_={};free_spot_.reset();free_skipped_.clear();
     if(!yard_) {enter(YardSessionState::Failed,"yard file: "+error);return;}
     if(task_==YardTask::Park) {
         choice_t_=-1;
@@ -455,7 +466,7 @@ void YardSession::maybe_preplan(const YardSessionInput& in,YardSessionOutput& ou
 
 void YardSession::queue_preplans(const YardSessionInput& in,const YardStart& from,const std::string& why) {
     preplan_queue_.clear();
-    for(std::uint32_t sel=0;sel<4;++sel) if(in.job.spots[sel].valid) preplan_queue_.push_back(sel);
+    for(std::uint32_t sel=0;sel<4;++sel) if(in.job.spots[sel].valid && !(preplans_[sel].have && near_start(from,preplans_[sel].start))) preplan_queue_.push_back(sel);
     preplan_start_=from;
     if(!preplan_queue_.empty()) log_.push_back("Yard park: pre-planning "+std::to_string(preplan_queue_.size())+" spot(s) one at a time ("+why+")");
 }
@@ -484,11 +495,43 @@ void YardSession::store_preplan(YardPlanResult r) {
         if(e.selected>3) continue;
         auto& p=preplans_[e.selected];
         p.have=true;p.ok=e.ok;p.why=e.why;p.label=e.label;p.plan=std::move(e.plan);p.prepared=e.prepared;p.t=t_;p.ms=e.ms;
-        p.start=preplan_req_.start;
+        p.start=preplan_req_.start;p.vehicles=preplan_req_.extras.blocked;
         log_.push_back("Yard park: pre-plan "+std::to_string(r.plan_id)+" ("+e.label+"): "+(e.ok?"ok, "+fmt(p.plan.length_m)+" m, "+std::to_string(p.plan.cusps)+
                        " change(s) of direction":e.why)+", "+fmt(e.ms/1000)+" s");
     }
     preplan_sel_=kYardSelectedNone;
+}
+
+void YardSession::keep_result(const YardPlanResult& r) {
+    if(r.plan_id==0 || r.plan_id!=unfinished_id_) return;
+    unfinished_id_=0;
+    if(r.plan_id!=last_request_.plan_id || last_request_.candidates.size()!=1) return;
+    const auto& c=last_request_.candidates.front();
+    if(c.selected>3) return;
+    auto& p=preplans_[c.selected];
+    if(!near_start(last_request_.start,p.start)) p.prepared.reset();
+    p.have=true;p.ok=r.ok;p.why=r.why;p.label=c.label;p.plan=r.plan;p.t=t_;p.ms=r.ms;p.start=last_request_.start;p.vehicles=last_request_.extras.blocked;
+}
+
+bool YardSession::same_vehicles(const std::vector<YardBox>& a,const std::vector<YardBox>& b) {
+    return std::is_permutation(a.begin(),a.end(),b.begin(),b.end(),[](const YardBox& p,const YardBox& q) {
+        return std::hypot(p.x-q.x,p.y-q.y)<.05 && angle_diff(p.yaw,q.yaw)<.01 && std::abs(p.ahead-q.ahead)<.05 && std::abs(p.half-q.half)<.05;
+    });
+}
+
+std::string YardSession::spots_text(const YardSessionInput& in) const {
+    std::string out;
+    const auto here=start_of(in);
+    for(std::uint32_t k=0;k<4;++k) {
+        if(!in.job.spots[k].valid) continue;
+        const auto& p=preplans_[k];
+        const bool running=(preplan_id_!=0 && preplan_sel_==k) || std::find(preplan_queue_.begin(),preplan_queue_.end(),k)!=preplan_queue_.end();
+        out+=(out.empty()?"":"; ")+std::string(selected_name(k))+" ";
+        if(running) out+="calculating";
+        else if(!p.have || !near_start(here,p.start)) out+="not calculated from here";
+        else out+=p.ok?"has a path ("+fmt(p.plan.length_m)+" m, "+std::to_string(p.plan.cusps)+" changes of direction)":"no path found ("+p.why+")";
+    }
+    return out;
 }
 
 void YardSession::rig_keep_free(const control::RigState& st,bool trailer,YardWorldExtras& x) const {
@@ -571,15 +614,23 @@ void YardSession::request(const YardSessionInput& in,YardSessionOutput& out,Yard
         std::string why;
         switch(kind) {
         case YardPlanKind::Couple: why=couple_candidate(in,r);break;
-        case YardPlanKind::Park: why=park_candidate(in,r,ready,wait_preplan);break;
+        case YardPlanKind::Park: why=park_candidate(in,r,ready,wait_preplan,out.refused);break;
         case YardPlanKind::Exit: why=exit_candidates(in,r);break;
         case YardPlanKind::Marker: why=marker_candidates(in,r);break;
         case YardPlanKind::FreePark: why=free_park_candidates(in,r);break;
         }
         if(!why.empty()) {
             if(kind==YardPlanKind::Marker) {enter(YardSessionState::WaitChoice,"cannot drive to the marker: "+why);return;}
+            if(out.refused && state_==YardSessionState::Failed) log_.push_back("Yard park: "+why);
             enter(YardSessionState::Failed,why);return;
         }
+    }
+    if(kind==YardPlanKind::Park && !replan && unfinished_id_!=0 && unfinished_id_==last_request_.plan_id && last_request_.candidates.size()==1 &&
+       last_request_.candidates.front().selected==in.job.selected && near_start(r.start,last_request_.start) && same_vehicles(r.extras.blocked,last_request_.extras.blocked)) {
+        plan_kind_=kind;pending_id_=unfinished_id_;plan_t_=t_;
+        plan_info_={{"id",pending_id_},{"kind",to_string(kind)},{"replan",false},{"ok",nullptr},{"ms",nullptr},{"why",""},{"candidates",1}};
+        enter(YardSessionState::Planning,"the plan of "+r.candidates.front().label+" started before goes on");
+        return;
     }
     if(wait_preplan) {   // the chosen spot's pre-plan runs from where the truck stands: its result is the plan
         plan_kind_=kind;pending_id_=preplan_id_;plan_t_=t_;last_request_=preplan_req_;
@@ -598,6 +649,7 @@ void YardSession::request(const YardSessionInput& in,YardSessionOutput& out,Yard
         return;
     }
     if(kind==YardPlanKind::Park && !r.candidates.empty() && r.candidates.front().prepared) plan_info_["guides_from_preplan"]=true;
+    if(kind==YardPlanKind::Park && !replan) unfinished_id_=r.plan_id;
     out.plan=std::move(r);
 }
 
@@ -636,7 +688,7 @@ bool YardSession::spot_candidate(const YardSessionInput& in,std::uint32_t sel,Ya
     return true;
 }
 
-std::string YardSession::park_candidate(const YardSessionInput& in,YardPlanRequest& r,std::optional<YardPlanResult>& ready,bool& wait) {
+std::string YardSession::park_candidate(const YardSessionInput& in,YardPlanRequest& r,std::optional<YardPlanResult>& ready,bool& wait,bool& refused) {
     const auto sel=in.job.selected;
     if(sel>3) return "no spot chosen";
     const auto& js=in.job.spots[sel];
@@ -655,6 +707,10 @@ std::string YardSession::park_candidate(const YardSessionInput& in,YardPlanReque
     } else if(p.have) {
         const double d=std::hypot(r.start.x_m-p.start.x_m,r.start.y_m-p.start.y_m);
         const bool same=near_start(r.start,p.start);
+        if(!p.ok && same && same_vehicles(r.extras.blocked,p.vehicles)) {
+            refused=true;
+            return "no path found to "+c.label+" from where the truck stands ("+p.why+", calculated "+fmt(t_-p.t)+" s ago in "+fmt(p.ms/1000)+" s): move the truck or choose another spot; "+spots_text(in);
+        }
         if(p.ok && same) {
             YardPlanResult res;res.ok=true;res.chosen=0;res.label=c.label;res.plan=p.plan;res.ms=0;
             res.notes.push_back(c.label+": the pre-plan of "+fmt(t_-p.t)+" s ago ("+fmt(p.ms)+" ms then), the truck "+fmt(d)+" m from its start");
@@ -838,6 +894,7 @@ void YardSession::take_free_spot(const YardPlanResult& r) {
 
 void YardSession::take_result(const YardPlanResult& r,const YardSessionInput& in,YardSessionOutput& out) {
     if(detour_ && r.plan_id==detour_->plan_id) {take_detour(r,in,out);return;}
+    keep_result(r);
     if(r.plan_id!=pending_id_ || pending_id_==0) {log_.push_back("Yard: plan "+std::to_string(r.plan_id)+" ignored (not the pending one)");return;}
     pending_id_=0;
     const bool replan=state_==YardSessionState::Replanning;
@@ -1210,7 +1267,7 @@ nlohmann::json YardSession::status(const YardSessionInput& in) const {
             pre.push_back({{"selected",selected_name(k)},{"ok",p.ok},{"why",p.why},{"label",p.label},{"ms",p.ms},{"age_s",t_-p.t},
                            {"length_m",p.ok?json(p.plan.length_m):json(nullptr)},{"cusps",p.ok?json(p.plan.cusps):json(nullptr)}});
         }
-        s["preplan"]={{"running",preplan_id_!=0?json(selected_name(preplan_sel_)):json(nullptr)},{"queued",preplan_queue_.size()},{"spots",pre}};
+        s["preplan"]={{"running",preplan_id_!=0?json(selected_name(preplan_sel_)):json(nullptr)},{"queued",preplan_queue_.size()},{"spots",pre},{"text",spots_text(in)}};
     } else {s["choice"]=nullptr;s["parking"]=nullptr;s["marker"]=nullptr;s["preplan"]=nullptr;}
     if(task_==YardTask::FreePark) {
         const auto e=free_spot_error(in);
