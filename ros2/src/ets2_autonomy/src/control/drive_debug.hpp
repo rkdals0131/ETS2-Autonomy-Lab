@@ -128,6 +128,7 @@ struct Frame {
     int mpc_status=-1;double baseline_wheel_rad=NAN,wheel_rad=NAN;
     bool on_lane=false,settled=false,driver_steering=false;
     double merge_length_m=NAN,merge_left_m=NAN;
+    double rig_over_m=NAN;                       // the steered path's bodies over the lane's edges at most (negative: inside)
     std::string wide_turn;bool trailer=false;double hitch_rad=NAN;
     // Turn conflicts (docs/43 C9-5, junction_turn.hpp): the decision's record (null: none), and whether the
     // stop line given is a junction turn's wait line (nearer than the planner's), from the reference point.

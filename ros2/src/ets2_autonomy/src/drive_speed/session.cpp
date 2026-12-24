@@ -89,7 +89,6 @@ End DriveSession::session(double set_speed) {
     const auto& lane_side=road.lane_side;
     const auto& lane_change=road.lane_change;
     const auto& turn_signals=road.turn_signals;
-    const auto& merge=road.merge;
     uint64_t pedal_sequence=0;Clock::time_point next_hud=started,next_lane_publish=started;
     if(lane) std::cout<<"Lateral: "<<(lateral_mpc?"MPC":"pure pursuit")<<std::endl;
     DriverSteering driver_stick;
@@ -188,7 +187,7 @@ End DriveSession::session(double set_speed) {
         input.axles=ground_truth?kinematic_axles(frame.axle_wheels,frame.grounded):KinematicAxles{0,0};
         input.rig=geometry.model();input.powertrain=powertrain;
         input.trailer=now-frame.trailer_time<=200ms;input.trailer_extension_m=geometry.trailer_extension_m();
-        input.hitch=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
+        input.hitch=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);input.following_hitches=following_hitches;
         input.mass_prior_kg=mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count()).kg;
         input.lever=signal_lever(frame,now);
         if(now-frame.wanted_signal_time<=1s) input.wanted_signal=frame.wanted_signal;
@@ -264,7 +263,7 @@ End DriveSession::session(double set_speed) {
             nav_msgs::msg::Path path;path.header.frame_id="world";path.header.stamp=frame.pose_stamp;
             const auto ribbon_start=front_offset+1,ribbon_end=mark?*mark:ribbon_start+std::clamp(3*v,40.0,120.0);
             if(steering && lane && ribbon_end-ribbon_start>=hud::step_m)
-                for(const auto& [x,y]:hud::lane(*lane,lane->progress+ribbon_start,ribbon_end-ribbon_start,merge?&*merge:nullptr)) {
+                for(const auto& [x,y]:hud::lane(*lane,lane->progress+ribbon_start,ribbon_end-ribbon_start,[&](double s){return road.path_offset(s);})) {
                     geometry_msgs::msg::PoseStamped pose;pose.pose.position.x=x;pose.pose.position.y=y;pose.pose.orientation.w=1;path.poses.push_back(pose);
                 }
             plan_path->publish(path);

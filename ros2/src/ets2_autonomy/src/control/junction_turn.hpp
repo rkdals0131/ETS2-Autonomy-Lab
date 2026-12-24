@@ -347,6 +347,12 @@ public:
 
     size_t plans() const {return plans_;}                 // plan() calls so far
     size_t splices() const {return splices_.size();}
+    // The wide turns in the followed lane: lane distance from, to.
+    std::vector<std::pair<double,double>> wide_spans(const LanePath& lane) const {
+        std::vector<std::pair<double,double>> out;
+        if(holds(lane)) for(const auto& sp:splices_) if(!sp.knots.empty()) out.emplace_back(sp.knots.front().first,sp.knots.back().first);
+        return out;
+    }
     // The state of the junction with this prefab uid, for tests and the log: planned, wide, committed, the
     // chosen candidate (shift; where its path leaves and rejoins the lane, provider s; its length less
     // the lane's), the candidates tried and the plan's clear.

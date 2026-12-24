@@ -129,7 +129,7 @@ if(BUILD_TESTING)
     test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
     test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp test/yard_drive_test.cpp test/hud_input_test.cpp
     test/prediction_test.cpp test/intent_predictor_test.cpp test/make_room_test.cpp test/lane_keep_test.cpp test/curve_lead_test.cpp
-    test/lane_change_files_test.cpp test/neural_drive_test.cpp src/planner/neural_child.cpp
+    test/lane_change_files_test.cpp test/neural_drive_test.cpp test/rig_path_test.cpp src/planner/neural_child.cpp
     ENV ROS_DOMAIN_ID=71)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)

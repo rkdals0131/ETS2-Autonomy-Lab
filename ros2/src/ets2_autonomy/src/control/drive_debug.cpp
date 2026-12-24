@@ -57,6 +57,7 @@ nlohmann::json to_json(const Frame& f) {
         nlohmann::json m={{"length_m",num(f.merge_length_m,1)}};put(m,"left_m",f.merge_left_m,1);
         steer["merge"]=std::move(m);
     }
+    put(steer,"rig_over_m",f.rig_over_m,2);
     put(steer,"wide_turn",f.wide_turn);
     if(f.trailer) {steer["trailer"]=true;put(steer,"hitch_rad",f.hitch_rad,3);}
     out["steer"]=std::move(steer);

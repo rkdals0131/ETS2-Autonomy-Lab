@@ -56,6 +56,9 @@ struct DriveEpoch {
     lane_change_log::Log change_log;
     double change_start_offset=0;
     TrajReference neural_ref;
+    RigPath rig_path;
+    double next_rig_path=0;
+    std::optional<LaneMerge> rig_merge;long long rig_merge_path=0;   // the last merge, until the lane changes: the trailer follows it later
     bool neural_ref_last=false,neural_driving=false,lost_policy_road=false;
     long long neural_off_path=0;
     neural::DirectDrive direct;
@@ -83,6 +86,10 @@ struct DriveEpoch {
     }
     bool update_lane(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,
                      const std::array<double,2>& rear,int signal,bool driver_steering);
+    void plan_rig_path(DriveCore& owner,const DriveInput& frame,const LateralController::Output& goal,bool neural_ref_on,std::ostream& log);
+    // 판단이 정한 선(차로 변경, 신경망의 선, 차로 중심)과, 조향이 따라가는 선(차체가 차로 안에 들도록 푼 경로).
+    LaneMerge::Reference decided(const DriveCore& owner,double s,bool neural_ref_on) const;
+    LaneMerge::Reference reference(const DriveCore& owner,double s,double window_m,bool neural_ref_on) const;
     void maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,SteerCycle& steer_cycle,
                    const std::array<double,2>& rear,bool start_done,double stopping_mps2,double planner_hold_m);
     DriveOutput tick(DriveCore& owner,const DriveInput& frame);
@@ -111,6 +118,51 @@ void DriveCore::begin(double speed,double trailer_extension_m) {
 }
 
 DriveOutput DriveCore::tick(const DriveInput& frame) {return epoch_->tick(*this,frame);}
+double DriveCore::path_offset(double s) const {return epoch_->reference(*this,s,1,epoch_->neural_ref_last).offset;}
+
+LaneMerge::Reference DriveEpoch::decided(const DriveCore& owner,double s,bool neural_ref_on) const {
+    if(neural_ref_on) if(const auto r=neural_ref.reference(s)) return *r;
+    return owner.merge?owner.merge->at(s):LaneMerge::Reference{0,0,0};
+}
+
+LaneMerge::Reference DriveEpoch::reference(const DriveCore& owner,double s,double window_m,bool neural_ref_on) const {
+    if(owner.lane) if(const auto r=rig_path.at(s,*owner.lane,window_m)) return {r->offset,r->heading,r->curvature};
+    return decided(owner,s,neural_ref_on);
+}
+
+void DriveEpoch::plan_rig_path(DriveCore& owner,const DriveInput& frame,const LateralController::Output& goal,bool neural_ref_on,std::ostream& log) {
+    const auto& lane=*owner.lane;
+    auto& merge=owner.merge;
+    const double window=frame.settings.curvature_window_m;
+    if(frame.t<next_rig_path && rig_path.at(goal.s,lane,window)) return;
+    next_rig_path=frame.t+.1;
+    const auto& set=rig_path.settings();
+    RigPath::Input in;
+    in.lane=&lane;in.s=goal.s;in.offset=goal.offset;in.heading=goal.heading_error;in.speed=frame.speed;in.rig=frame.rig;
+    in.curvature=frame.rig.curvature(frame.rig.front_per_unit*(std::isfinite(frame.steering_applied)?frame.steering_applied:0));
+    in.trailer=frame.trailer;in.hitch=frame.hitch;in.following=frame.following_hitches;
+    const auto wide=owner.junction_turns.wide_spans(lane);
+    const double half=lane.width/2,rig_length=frame.trailer?frame.rig.trailer_rear_behind_base_m():0;
+    in.wanted=[&](double s) {
+        RigPath::Wanted w{{},set.pull_m,half,-half};
+        const auto reach=[&](double offset) {w.left=std::max(w.left,offset+half);w.right=std::min(w.right,offset-half);};
+        const auto line=[&](const LaneMerge::Reference& r) {w.line={r.offset,r.heading,r.curvature};w.pull_m=set.change_pull_m;};
+        if(rig_merge) {
+            if(!rig_merge->done(s)) line(rig_merge->at(std::max(s,rig_merge->s0)));
+            // The trailer comes to s from where the merge was a rig's length before.
+            reach(rig_merge->at(std::max(s-rig_length,rig_merge->s0)).offset);
+        }
+        if(neural_ref_on) if(const auto r=neural_ref.reference(s)) {
+            line(*r);reach(r->offset);
+            reach(neural_ref.reference(s-rig_length)->offset);
+        }
+        for(const auto& [from,to]:wide) if(s>=from && s<=to) {w.pull_m=set.wide_pull_m;w.left=1e6;w.right=-1e6;}
+        return w;
+    };
+    if(rig_path.update(in)) return;
+    log<<"Rig path: none from "<<goal.offset<<" m, "<<goal.heading_error<<" rad off path "<<lane.path_id<<'\n';
+    if(!merge && !neural_ref_on && !rig_path.at(goal.s,lane,window)) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.speed);
+}
 
 static int64_t stamp_ns(Clock::time_point now) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
@@ -430,10 +482,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const auto wanted_signal=frame.wanted_signal;
     const bool neural_ref_on=update_lane(owner,frame,result,log,rear,signal,driver_steering);
     if(lane) lost_policy_road=false;
-    const auto ref_at=[&](double s) {
-        if(neural_ref_on) if(const auto r=neural_ref.reference(s)) return *r;
-        return merge?merge->at(s):LaneMerge::Reference{0,0,0};
-    };
+    const auto ref_at=[&](double s) {return reference(owner,s,settings->curvature_window_m,neural_ref_on);};
     // ---- The frame's set speed (cruise speed, speed limit; the limits ahead below, with the
     // lane) and the GT's freshness.
     // The distance driven (the stop point's countdown in a gap); a long first frame counts 0.2 s.
@@ -560,6 +609,10 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(lcc_state==Lcc::Search && lane && !resident && !acc) throw std::runtime_error("LCC lane reference lost; releasing assistance");
     const bool steering=lcc_state==Lcc::Active,lane_frame=neural::lane_frame(bool(lane),fit,steering);
     if(!steering && !neural_driving) eps.reset();
+    if(lane && merge) {rig_merge=merge;rig_merge_path=lane->path_id;}
+    else if(!lane || lane->path_id!=rig_merge_path) rig_merge.reset();
+    if(lane && steering && lateral_mpc) plan_rig_path(owner,frame,goal,neural_ref_on,log);
+    else rig_path.reset();
     LaneMerge::Reference reference{0,0,0};
     double wheel_angle=0,wheel_rate=0;
     if(lane) {
@@ -850,7 +903,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // target so far): the PID's lead cap on its own for the record. The nearest vehicle alone;
         // the virtual car is weighed against it below.
         traffic_history.update(frame.t,frame.actors);
-        auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade,merge.has_value(),&traffic_history,frame.t},follow,
+        // 차로 안에서 비켜 도는 거리는 앞차를 고르는 폭을 옮기지 않는다.
+        const double swing=lane && !neural_driving?ref_at(goal.s).offset-decided(owner,goal.s,neural_ref_on).offset:0;
+        auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset-swing,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade,merge.has_value(),&traffic_history,frame.t},follow,
                                {std::numeric_limits<double>::infinity(),std::nullopt,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),0});
         if(!mpc && std::isfinite(found.speed_target)) dbg.caps.set(drive_debug::Lead,found.speed_target);
         speed_target=std::min(speed_target,found.speed_target);
@@ -1129,6 +1184,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     dbg.winner=drive_debug::winner(dbg.caps,acc,mpc,dbg.acc_mode,dbg.lead);
     dbg.lcc=lcc;dbg.on_lane=fit.on_lane;dbg.settled=fit.settled;dbg.driver_steering=driver_steering;
     if(steering) dbg.wheel_rad=wheel_angle;
+    if(lane && rig_path.at(goal.s,*lane,1)) dbg.rig_over_m=rig_path.over_m();
     if(merge) {dbg.merge_length_m=merge->length;dbg.merge_left_m=merge->s0+merge->length-goal.s;}
     dbg.wide_turn=junction.wide;dbg.prediction=junction.prediction;
     dbg.trailer=frame.trailer;

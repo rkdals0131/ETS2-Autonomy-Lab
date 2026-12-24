@@ -12,7 +12,7 @@ set(ETS2_AUTONOMY_CORE_SOURCES
   ${ETS2_AUTONOMY_SRC}/planning/obstacle_stop.cpp ${ETS2_AUTONOMY_SRC}/planning/junction_intent.cpp
   ${ETS2_AUTONOMY_SRC}/prediction/st_plan.cpp ${ETS2_AUTONOMY_SRC}/prediction/predict.cpp
   ${ETS2_AUTONOMY_SRC}/prediction/ego_sweep.cpp ${ETS2_AUTONOMY_SRC}/prediction/interaction.cpp
-  ${ETS2_AUTONOMY_SRC}/control/junction_turn.cpp ${ETS2_AUTONOMY_SRC}/control/maneuver.cpp
+  ${ETS2_AUTONOMY_SRC}/control/junction_turn.cpp ${ETS2_AUTONOMY_SRC}/control/rig_path.cpp ${ETS2_AUTONOMY_SRC}/control/maneuver.cpp
   ${ETS2_AUTONOMY_SRC}/control/autopilot.cpp ${ETS2_AUTONOMY_SRC}/control/yard_follow.cpp
   ${ETS2_AUTONOMY_SRC}/planning/yard_map.cpp ${ETS2_AUTONOMY_SRC}/planning/yard_library.cpp
   ${ETS2_AUTONOMY_SRC}/planning/yard_planner.cpp ${ETS2_AUTONOMY_SRC}/planning/yard_session.cpp
@@ -32,7 +32,8 @@ function(ets2_autonomy_add_libraries core)
   add_library(${core} STATIC ${ETS2_AUTONOMY_CORE_SOURCES})
   target_compile_features(${core} PUBLIC cxx_std_20)
   target_include_directories(${core} PUBLIC ${ETS2_AUTONOMY_SRC})
-  target_link_libraries(${core} PUBLIC nlohmann_json::nlohmann_json)
+  find_package(Eigen3 REQUIRED)
+  target_link_libraries(${core} PUBLIC nlohmann_json::nlohmann_json Eigen3::Eigen)
   if(arg_ACC)
     target_link_libraries(${core} PUBLIC ${arg_ACC})
   else()

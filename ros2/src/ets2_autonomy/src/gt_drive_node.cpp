@@ -351,6 +351,7 @@ int GtDrive::run() {
             if(!live.vehicle || !live.pose_received) return;
             const double before=geometry.learnt_wheelbase();
             geometry.follow(*m,live.vehicle->speed_mps,live.ego_yaw);
+            following_hitches=control::connected_trailers(*m,live.ego_yaw).following_hitches;
             if(const double now=geometry.learnt_wheelbase();std::isfinite(now) && now!=before) std::cout<<"Trailer wheelbase from its motion: "<<now<<" m"<<std::endl;
         });
     }

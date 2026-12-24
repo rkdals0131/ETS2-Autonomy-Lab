@@ -13,6 +13,7 @@
 #include "control/maneuver.hpp"
 #include "control/planner_cap.hpp"
 #include "control/policy_drive.hpp"
+#include "control/rig_path.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/turn_signal.hpp"
 #include "planning/zone_detour_runner.hpp"
@@ -67,6 +68,7 @@ struct DriveInput {
     double engine_torque_nm=NAN,output_torque_nm=NAN;
     bool trailer=false;
     double hitch=0,trailer_extension_m=0;
+    FollowingHitches following_hitches{};
     double steering_manual=0,throttle_manual=0,brake_manual=0;
     std::optional<int> lever,wanted_signal,displayed_gear;
     std::optional<bool> parking_brake;
@@ -134,6 +136,8 @@ public:
     ~DriveCore();
     void begin(double speed,double trailer_extension_m=0);
     DriveOutput tick(const DriveInput& frame);
+    // 조향이 따라가는 선이 차로 중심에서 떨어진 거리.
+    double path_offset(double s) const;
 
     // 대기와 야드에서도 관측하는 상태는 재무장 때 보존한다.
     std::unique_ptr<LanePath> lane;
