@@ -6,6 +6,7 @@
 #include "control/path_following.hpp"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <optional>
 #include <vector>
 
@@ -31,11 +32,21 @@ public:
     void project(const LanePath& lane,const Points& points) {
         clear();
         if(lane.points.size()<2) return;
-        for(const auto& p:points) {
-            const auto q=lane.ego_projection(p.x,p.y,lane_s_.empty()?lane.progress:lane_s_.back(),30);
-            if(!std::isfinite(q.d)) continue;
-            if(!lane_s_.empty() && q.s<lane_s_.back()+.5) continue;
-            lane_s_.push_back(q.s);lane_d_.push_back(lane.offset(p.x,p.y,q.s));
+        const auto add=[&](double x,double y) {
+            const auto q=lane.ego_projection(x,y,lane_s_.empty()?lane.progress:lane_s_.back(),30);
+            if(!std::isfinite(q.d)) return;
+            if(!lane_s_.empty() && q.s<lane_s_.back()+.5) return;
+            lane_s_.push_back(q.s);lane_d_.push_back(lane.offset(x,y,q.s));
+        };
+        // Straight between two points on the ground, whatever the lane does there.
+        constexpr double step=2;
+        for(auto p=std::begin(points);p!=std::end(points);++p) {
+            if(p!=std::begin(points)) {
+                const auto& a=*std::prev(p);
+                const int parts=int(std::ceil(std::hypot(p->x-a.x,p->y-a.y)/step));
+                for(int i=1;i<parts;++i) add(a.x+(p->x-a.x)*i/parts,a.y+(p->y-a.y)*i/parts);
+            }
+            add(p->x,p->y);
         }
     }
     void clear() {lane_s_.clear();lane_d_.clear();}

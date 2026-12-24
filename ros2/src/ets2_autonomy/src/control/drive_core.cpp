@@ -144,7 +144,8 @@ void DriveEpoch::plan_rig_path(DriveCore& owner,const DriveInput& frame,const La
     const double half=lane.width/2,rig_length=frame.trailer?frame.rig.trailer_rear_behind_base_m():0;
     in.wanted=[&](double s) {
         RigPath::Wanted w{{},set.pull_m,half,-half};
-        if(const auto turn=owner.junction_turns.edges(lane,s)) w={{},set.pull_m,turn->left,turn->right,turn->tractor_left,turn->tractor_right,half,-half};
+        const auto turn=owner.junction_turns.edges(lane,s);
+        if(turn) w={{},set.pull_m,turn->left,turn->right,turn->tractor_left,turn->tractor_right,half,-half};
         const auto reach=[&](double offset) {
             w.left=std::max(w.left,offset+half);w.right=std::min(w.right,offset-half);
             w.tractor_left=std::max(w.tractor_left,offset+half);w.tractor_right=std::min(w.tractor_right,offset-half);
@@ -157,8 +158,8 @@ void DriveEpoch::plan_rig_path(DriveCore& owner,const DriveInput& frame,const La
             reach(rig_merge->at(std::max(s-rig_length,rig_merge->s0)).offset);
         }
         if(neural_ref_on) if(const auto r=neural_ref.reference(s)) {
-            line(*r);reach(r->offset);
-            reach(neural_ref.reference(s-rig_length)->offset);
+            line(*r);
+            if(!turn) {reach(r->offset);reach(neural_ref.reference(s-rig_length)->offset);}
         }
         return w;
     };
@@ -908,7 +909,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // the virtual car is weighed against it below.
         traffic_history.update(frame.t,frame.actors);
         // 차로 안에서 비켜 도는 거리는 앞차를 고르는 폭을 옮기지 않는다.
-        const double swing=lane && !neural_driving?ref_at(goal.s).offset-decided(owner,goal.s,neural_ref_on).offset:0;
+        const double swing=lane?ref_at(goal.s).offset-decided(owner,goal.s,neural_ref_on).offset:0;
         auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset-swing,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade,merge.has_value(),&traffic_history,frame.t},follow,
                                {std::numeric_limits<double>::infinity(),std::nullopt,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),0});
         if(!mpc && std::isfinite(found.speed_target)) dbg.caps.set(drive_debug::Lead,found.speed_target);
@@ -993,7 +994,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         steer_cycle.want(SteerSource::Lcc,steering_target,steering_rate);
     } else if(!steering && steer_out.hold_wheel && lcc && !driver_steering)
         command.steering=float(wheel_hold_input(settings->relative_steering,frame.steering_applied,frame.speed));
-    if(const auto held=direct.steer(steer_cycle,neural_state,frame.speed,frame.steering_applied,style.accel_mps2))
+    // On a lane LCC steers along the policy's line; off one the policy's own steering is all there is.
+    if(steering && neural_ref_on) direct.release();
+    else if(const auto held=direct.steer(steer_cycle,neural_state,frame.speed,frame.steering_applied,style.accel_mps2))
         dbg.neural["held"]=*held;
     // The PID (speed_pid.hpp); the MPC below replaces its pedals.
     const auto effort=speed_pid.update(speed_target,frame.speed,dt,

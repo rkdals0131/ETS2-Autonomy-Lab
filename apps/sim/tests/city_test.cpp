@@ -2435,8 +2435,9 @@ void CityDirectStoppedCar() {
 #ifdef ETS2_PYTHON
     const auto dir=folder("direct_stop");
     auto cfg=trajectory_road(dir,json::array());
-    write(dir/"lane.json",lane_file({{-300,0},{-244,0},{-237,-4.5},{300,-4.5}},4.5,json::array(),7));
-    write(dir/"lane.left.json",lane_file({{-300,4.5},{-244,4.5},{-237,0},{300,0}},4.5,json::array(),6));
+    // 24도로 꺾는다. 30도를 넘으면 트럭이 달리는 차로를 사용 차로로 다시 찾는다.
+    write(dir/"lane.json",lane_file({{-300,0},{-247,0},{-237,-4.5},{300,-4.5}},4.5,json::array(),7));
+    write(dir/"lane.left.json",lane_file({{-300,4.5},{-247,4.5},{-237,0},{300,0}},4.5,json::array(),6));
     cfg.direct_control=true;cfg.sample_every_s=.1;cfg.log_dt=.02;
     cfg.start_speed_kmh=5.33;cfg.episode_s=20;cfg.start_gear=5;cfg.trailer=false;
     cfg.policy_latency_ms=48;cfg.actuation_delay_ms=18;

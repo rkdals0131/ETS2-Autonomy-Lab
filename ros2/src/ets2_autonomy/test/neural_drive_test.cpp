@@ -181,6 +181,22 @@ TEST(NeuralDrive,LaneKeptOnNeuralsPathDuringItsLaneChange) {
     EXPECT_EQ(neural::gate(off,{}),neural::Why::LccOff);
 }
 
+/// @brief 드문 점으로 온 경로도 점 사이를 땅 위에서 곧게 이음
+TEST(NeuralDrive,ThePathIsStraightBetweenItsPointsWhereTheLaneBends) {
+    // The lane goes along y 0, moves 3 m right between x 100 and 104 (5 m of lane) and goes on along y -3.
+    std::vector<std::array<double,2>> xy;
+    for(double x=0;x<=100;x+=1) xy.push_back({x,0.0});
+    for(int i=1;i<=5;++i) xy.push_back({100+.8*i,-.6*i});
+    for(double x=105;x<=300;x+=1) xy.push_back({x,-3.0});
+    LanePath lane(xy,3.5);
+    const std::vector<neural::Answer::Point> path{{0,60,0},{8,160,0}};
+    TrajReference ref;ref.project(lane,path);
+    EXPECT_NEAR(ref.reference(80)->offset,0,.01);
+    EXPECT_NEAR(ref.reference(90)->offset,0,.01);
+    EXPECT_NEAR(ref.reference(120)->offset,3,.01);
+    EXPECT_NEAR(ref.reference(150)->offset,3,.01);
+}
+
 /// @brief 트럭 아래에서 끝나는 차로 구별
 TEST(NeuralDrive,LaneEndsUnderTheTruck) {
     // A straight 200 m lane whose lane_end at s 100 merges into the lane on its left; the truck from s 90 to 110.

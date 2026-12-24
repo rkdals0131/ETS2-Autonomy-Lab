@@ -85,8 +85,10 @@ struct DirectDrive {
         return float(*input);
     }
 
+    void release() {hold.reset();was_held=false;}
+
     std::optional<double> steer(SteerCycle& cycle,const State& state,double speed,double applied,double max_accel) {
-        if(!now) {hold.reset();was_held=false;return {};}
+        if(!now) {release();return {};}
         const auto held=hold.update(speed,direct_accel(*now,direct_brake_max_mps2,max_accel),applied,AccMpc::standstill_mps);
         const bool restart=state.answer->stamp_ns!=last_stamp || held.has_value()!=was_held;
         last_stamp=state.answer->stamp_ns;
