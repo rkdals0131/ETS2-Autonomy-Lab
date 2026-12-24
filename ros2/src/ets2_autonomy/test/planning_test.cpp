@@ -343,6 +343,18 @@ TEST(BehaviorTree,KeepRightWaitsForAnEntryBesideTheRightLane) {
     EXPECT_EQ(start(3),60);   // the lane goes on: the vehicle stays in it
 }
 
+/// @brief 곧 왼쪽으로 합쳐지며 끝나는 우측 차로로 복귀하지 않음
+TEST(BehaviorTree,KeepRightNotIntoALaneThatEnds) {
+    // 2026-12-24 23:01:08: back to the right into a lane merging left 480 m on, and left again 10 s later.
+    KeepRightPlanner p("auto");
+    const auto& right=*p.c.w.right;
+    const double here=right.start_s+right.project(p.c.w.x,p.c.w.y).s;
+    p.c.w.right->lane_ends={{here+480,-1}};
+    EXPECT_EQ(p.run(0,100),-1);
+    p.c.w.right->lane_ends={{here+480,1}};   // the lane right of it ends into it
+    EXPECT_EQ(p.run(100,250),160);
+}
+
 /// @brief 경로를 벗어나는 우측 복귀 방지
 TEST(BehaviorTree,KeepRightNotAgainstTheRoute) {
     KeepRightPlanner p("auto");
@@ -817,6 +829,38 @@ TEST(BehaviorTree,RouteSideSeesAnExitLaneAddedOnTheLeft) {
     w.path_s=3610;
     EXPECT_EQ(planning::route_side(w),-1);
     EXPECT_TRUE(std::isinf(planning::route_lane_start_distance(w)));
+}
+
+// The 2026-12-24 drive: the lane the route wants begins farther on, and until there another road's lane lies on
+// that side. At 23:29:47 (path 58, s 742) the left lane merged back right 474 m on, before the two lanes on the left
+// from 1216.15 that lead to the exit at 2053: three lane changes in 27 s. At 23:29:03 (path 53, s 1198) a slip road
+// passed on the right before the exit lane from 1377.6: the turn signal on and off again.
+/// @brief 경로가 원하는 차로가 생기기 전의 다른 옆 차로로는 옮기지 않음
+TEST(BehaviorTree,RouteChangeWaitsForTheLaneThatLeadsToTheExit) {
+    planning::World w;
+    const auto at=[&w](double s) {w.path_s=s;w.x=s-300;w.y=w.lane->points.front().y;};
+    w.lane=rank_lane(2);w.left=rank_lane(1);w.lane->lane_rank=2;w.lane->lane_count=3;
+    w.lane->lane_counts={{740.86,1,2},{1216.15,2,3}};
+    w.route={{2036.3,{0,1},2,2053}};
+    w.left->start_s=-731;w.left->lane_ends={{474,1}};
+    at(742);
+    ASSERT_EQ(planning::route_side(w),-1);
+    EXPECT_FALSE(planning::route_lane_beside(w));
+    EXPECT_NEAR(planning::route_lane_start_distance(w),1216.15-742,1e-6);
+    w.left->lane_ends.clear();w.left->start_s=-1216;
+    at(1217);
+    EXPECT_TRUE(planning::route_lane_beside(w));
+
+    w.lane=rank_lane(1);w.left.reset();w.right=rank_lane(2);w.lane->lane_rank=1;w.lane->lane_count=3;
+    w.lane->lane_counts={{930.3,1,2},{1377.6,1,3}};
+    w.route={{2028,{2},1,2072}};
+    at(900);                                   // the lane there leaves at 930
+    ASSERT_EQ(planning::route_side(w),1);
+    EXPECT_FALSE(planning::route_lane_beside(w));
+    at(1198);EXPECT_FALSE(planning::route_lane_beside(w));
+    at(1380);EXPECT_TRUE(planning::route_lane_beside(w));
+    w.lane->lane_counts={{1377.6,1,4}};        // the lane beside goes on, another one begins right of it
+    at(900);EXPECT_TRUE(planning::route_lane_beside(w));
 }
 
 // The same file: from s 3322 the exit lane begins 283.19 m on and runs beside for 3768.24-3605.19 = 163.05 m.

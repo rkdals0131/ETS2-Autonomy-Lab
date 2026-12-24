@@ -612,6 +612,14 @@ inline LaneEndAhead lane_end_ahead(const World& w) {
     return out;
 }
 
+// Whether a lane merges back towards the followed one within range_m of the truck: a change into it would have to
+// be undone. side: where that lane lies.
+inline bool merges_back(const World& w,const LanePath& target,int side,double range_m) {
+    const double on_target=target.start_s+target.ego_projection(w.x,w.y,NAN,0,w.yaw).s;
+    return std::any_of(target.lane_ends.begin(),target.lane_ends.end(),
+                       [&](const auto& e) {return e.merge==-side && e.s>on_target && e.s-on_target<range_m;});
+}
+
 // Moving over early out of a lane that ends by merging into the lane beside (an acceleration lane):
 // the side to change to, else 0. The end within range_m ahead of the truck and the lane on its
 // side one lane over the truck now (the truck's offset from it 0.5 to 1.6 of its width on the far
@@ -632,11 +640,7 @@ inline int lane_end_side(const World& w,double range_m,double signal_m=0,int hol
     const bool there=target && target->points.size()>=2;
     if(holding==end.side && there) return end.side;
     if(inside_turning_junction(w,w.path_s) || inside_turning_junction(w,w.path_s+w.gap_front_m)) return 0;
-    if(there) {
-        const double on_target=target->start_s+target->ego_projection(w.x,w.y,NAN,0,w.yaw).s;
-        for(const auto& e:target->lane_ends)
-            if(e.merge==-end.side && e.s>on_target && e.s-on_target<end.distance_m) return 0;
-    }
+    if(there && merges_back(w,*target,end.side,end.distance_m)) return 0;
     if(end.distance_m<=signal_m) return end.side;
     if(!there) return 0;
     const auto p=target->ego_projection(w.x,w.y,NAN,0,w.yaw);
@@ -764,6 +768,27 @@ inline double route_lane_start_distance(const World& w,double range=1500) {
         return std::isfinite(start)?std::max(0.0,start-w.path_s):INFINITY;
     }
     return INFINITY;
+}
+
+// Whether the lane beside now is the one route_side() wants: it runs beside the followed lane up to the route's
+// event. Where the wanted lane begins farther on (route_lane_start), the lane beside before it is another road's:
+// one that leaves, or merges back first.
+inline bool route_lane_beside(const World& w,double range=1500) {
+    const int side=route_side(w,range);
+    const auto& target=w.side(side);
+    if(side==0 || !target || target->points.size()<2 || !w.lane) return false;
+    for(const auto& e:w.route) {
+        const double ahead=e.deadline_s()-w.path_s;
+        if(ahead<0 || ahead>range || e.lanes_ok.empty()) continue;
+        if(merges_back(w,*target,side,ahead)) return false;
+        const double start=route_lane_start(*w.lane,w.path_s,e.s,side);
+        if(!std::isfinite(start)) return true;
+        const auto beside=[side](const LanePath::LaneCount& c) {return side<0?c.rank>0:c.rank+1<c.count;};
+        if(!beside(w.lane->lanes_at(w.path_s))) return false;
+        return std::all_of(w.lane->lane_counts.begin(),w.lane->lane_counts.end(),
+                           [&](const auto& c) {return c.s<=w.path_s || c.s>=start || beside(c);});
+    }
+    return true;
 }
 
 // A lead slower than the set speed (by margin) within range, continuously for hold seconds:

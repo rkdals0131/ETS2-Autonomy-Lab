@@ -13,7 +13,9 @@ void Context::end() {
     // (lane_along_problem, as drive_speed's request), else the gap.
     std::string problem=want_side!=0 && lane?lane_along_problem(w,*lane,want_side):"";
     if(problem.empty() && want_side!=0 && lane) problem=gap_problem(w,*lane);
-    LaneChangeFsm::Input in{w.t,wanted,want_side,want_side!=0 && w.side(want_side).has_value(),
+    // The route's change waits for the lane that leads to its exit (route_lane_beside).
+    const bool target=want_side!=0 && lane && (want_reason!="route" || route_lane_beside(w));
+    LaneChangeFsm::Input in{w.t,wanted,want_side,target,
                             problem,w.change_active,want_reason=="driver",signal_since,w.change_interrupted};
     // Another lane to the same side after Done (lane_change_fsm.hpp): the lever and the truck on
     // the planner's followed lane.
@@ -110,6 +112,7 @@ bool keep_right_ready(Context& c,double route_range) {
     // De-city's keep right moved back into the lane the route wanted to leave, and the route
     // moved left again).
     if(!route_allows(w,1,route_range)) return fail("route misses its exit to the right");
+    if(merges_back(w,*w.right,1,route_range)) return fail("right lane ends");
     if(std::isnan(k.since)) k.since=w.t;
     if(own || behind_standing_lead || w.t-k.since>=k.hold_s) return true;
     k.failed="hold";
