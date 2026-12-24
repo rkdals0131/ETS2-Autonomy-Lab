@@ -226,7 +226,7 @@ private:
     };
     struct Conflict {
         Span span;
-        prediction::EgoSweep sweep;bool swept=false;double sweep_from=NAN,sweep_roll=NAN;Mark sweep_lane;size_t sweep_plans=0;
+        prediction::EgoSweep sweep;bool swept=false;double sweep_from=NAN,sweep_roll=NAN,sweep_own_from=INFINITY;Mark sweep_lane;size_t sweep_plans=0;
         uint64_t touched=0;double touched_s=NAN;   // the first standing vehicle its bodies meet
         prediction::Interaction ia;
         prediction::SpeedDecision d;bool decided=false;
@@ -250,6 +250,7 @@ private:
     prediction::StandingTracker standing_;
     prediction::SceneSpace scene_space_;long long scene_space_version_=-3;
     double last_check_=-INFINITY;
+    double follower_s_=INFINITY;       // the farthest vehicle behind in the own lane that reaches the truck within the prediction
 
     static std::string key(const Span& span) {return span.prefab+"@"+std::to_string(std::llround(span.s*10));}
     static std::string number(double v) {char b[32];std::snprintf(b,sizeof b,"%.2f",v);return b;}
@@ -265,6 +266,7 @@ private:
     std::vector<control::StandingVehicle> standing_beside(const LanePath& lane,const Span& span,const Inputs& in) const;
     void plan(const LanePath& lane,Turn& t,const Inputs& in,Frame& out);
     void plan_turns(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,Frame& out);
+    double last_follower_s(const LanePath& lane,const Inputs& in) const;
     void turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,bool look,Frame& out);
     void sweep_turn(const LanePath& lane,Conflict& c,double la,double end,const Inputs& in,Frame& out);
     void decide_conflict(const LanePath& lane,Conflict& c,double la,double end,const Inputs& in,Frame& out);

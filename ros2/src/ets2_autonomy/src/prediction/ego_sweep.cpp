@@ -67,13 +67,23 @@ EgoSweep ego_sweep(const LanePath& lane,const junction_geometry::Vehicle& vehicl
         p.arc.push_back(p.arc.empty()?0:p.arc.back()+std::hypot(xy[i][0]-p.p[p.p.size()-2][0],xy[i][1]-p.p[p.p.size()-2][1]));
     }
     if(p.p.size()<2) return out;
-    // The own lane's centre from its start (the lane behind the truck as the provider keeps it) to 30 m past the range.
+    // The own lane's centre from 30 m behind the rig, or own_from_s, to 30 m past the range.
+    const double whole=std::min(0.0,from_s-30),own_to=to_s+30;
+    // A cut keeps the uncut line's samples (nearest_track's first pass takes every 8th).
+    const double pass=8*set.step_m,origin=std::floor(whole/set.step_m)*set.step_m;
+    const double own_from=std::max(whole,origin+std::floor((std::min(from_s-out.rear_m-30,options.own_from_s)-origin)/pass)*pass);
+    out.own_cut=own_from>whole;
+    const auto before=[](double v,const LanePath::Point& q){return v<q.s;};
+    const auto first=std::upper_bound(lane.points.begin(),lane.points.end()-1,own_from,before);
+    const auto last=std::upper_bound(first,lane.points.end(),own_to+set.step_m,before);
     std::vector<Xy> own_xy;
-    for(const auto& q:lane.points) if(own_xy.empty() || own_xy.back()!=Xy{q.x,q.y}) own_xy.push_back({q.x,q.y});
+    const auto begin=first==lane.points.begin()?first:first-1;
+    for(auto q=begin;q!=lane.points.end();++q) {
+        if(own_xy.empty() || own_xy.back()!=Xy{q->x,q->y}) own_xy.push_back({q->x,q->y});
+        if(q==last) break;
+    }
     if(own_xy.size()<2) return out;
-    const jd::Polyline own_line(own_xy);
-    const double own_from=std::min(0.0,from_s-30),own_to=to_s+30;
-    const auto track=jd::sample(own_line,own_from,own_to,set);
+    const auto track=jd::sample(jd::Polyline(own_xy),own_from,own_to,set,begin->s);
     for(std::size_t k=0;k<track.p.size();k+=2) out.own.push_back({track.p[k][0],track.p[k][1],track.heading[k]});
     out.own_step_m=2*track.h;
     // The scene's lines near the range, in a grid.

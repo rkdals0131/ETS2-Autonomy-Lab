@@ -218,6 +218,20 @@ double Turns::radius(const LanePath& lane,const Span& span) {
     return known.m;
 }
 
+double Turns::last_follower_s(const LanePath& lane,const Inputs& in) const {
+    double out=INFINITY;
+    if(!in.actors) return out;
+    const double x=lane.progress;const auto here=lane.at(x);
+    for(const auto& o:*in.actors) {
+        const double speed=std::isfinite(o.speed)?std::abs(o.speed):0.0;
+        const double reach=std::max(speed*s_.predict.horizon_s,s_.predict.waiting_m)+s_.rear_m+o.length;
+        if(o.parked || std::hypot(o.x-here.x,o.y-here.y)>reach) continue;
+        const auto p=lane.project(o.x,o.y,std::max(0.0,x-reach),x);
+        if(p.d<=lane.width/2) out=std::min(out,p.s-o.length);
+    }
+    return out;
+}
+
 void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,bool look,Frame& out) {
     const double x=lane.progress;
     std::erase_if(conflicts_,[&](const auto& item){return x>end_of(lane,item.second.span)+s_.rear_m+s_.sweep_after_m;});
@@ -229,6 +243,7 @@ void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,c
             scene_space_version_=scene.version;
         }
     }
+    if(look) follower_s_=last_follower_s(lane,in);
     Conflict* deciding=nullptr;Conflict* nearest=nullptr;
     for(const auto& span:spans) {
         const double la=span.s-lane.start_s,end=end_of(lane,span);
@@ -285,7 +300,7 @@ void Turns::sweep_turn(const LanePath& lane,Conflict& c,double la,double end,con
     const bool rolled=hitch_known && !(std::abs(c.sweep_roll-roll_from)<s_.sweep_every_m);
     const auto mark=Mark::of(lane);
     const size_t plans=t?t->plans:0;
-    if(c.swept && c.sweep_lane==mark && c.sweep_plans==plans && !moved && !rolled) return;
+    if(c.swept && c.sweep_lane==mark && c.sweep_plans==plans && !moved && !rolled && c.sweep_own_from<=follower_s_) return;
     auto o=s_.sweep;
     o.offset=[&](double s) {
         const double planned=t?t->path.offset_at(s,lane.path_id,lane.start_s).value_or(0):0.;
@@ -296,8 +311,9 @@ void Turns::sweep_turn(const LanePath& lane,Conflict& c,double la,double end,con
     };
     o.front_m=in.front_m;o.stop_margin_m=s_.stop_margin_m;o.trailer=in.trailer;
     o.roll_from_s=std::max(0.0,roll_from);
+    o.own_from_s=follower_s_;
     c.sweep=prediction::ego_sweep(lane,s_.vehicle,std::isfinite(in.hitch)?in.hitch:0.0,&scene_space_,std::max(0.0,from),to,.5,o);
-    c.swept=true;c.sweep_from=from;c.sweep_roll=roll_from;c.sweep_lane=mark;c.sweep_plans=plans;
+    c.swept=true;c.sweep_from=from;c.sweep_roll=roll_from;c.sweep_own_from=follower_s_;c.sweep_lane=mark;c.sweep_plans=plans;
     c.touched=0;c.touched_s=NAN;
     if(t) if(const auto touch=prediction::first_touch(c.sweep,t->standing,s_.space.standing_margin_m)) {c.touched=touch->id;c.touched_s=touch->s;}
     // The space the path needs (a line when it changes).

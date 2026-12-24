@@ -104,10 +104,11 @@ struct Track {
     size_t index(double t) const {return size_t(std::clamp<long long>(std::llround((t-s0)/h),0,(long long)p.size()-1));}
     Xy normal_point(size_t k,double offset) const {return {p[k][0]-offset*std::sin(heading[k]),p[k][1]+offset*std::cos(heading[k])};}
 };
-inline Track sample(const Polyline& lane,double from,double to,const Settings& set) {
+// first_s: the arc length of the polyline's first point.
+inline Track sample(const Polyline& lane,double from,double to,const Settings& set,double first_s=0) {
     Track t;t.h=set.step_m;t.s0=std::floor(from/t.h)*t.h;
     const auto n=size_t(std::ceil((to-t.s0)/t.h))+1;
-    for(size_t k=0;k<n;++k) {const double s=t.s0+double(k)*t.h;t.s.push_back(s);t.p.push_back(lane.at(s));}
+    for(size_t k=0;k<n;++k) {const double s=t.s0+double(k)*t.h;t.s.push_back(s);t.p.push_back(lane.at(s-first_s));}
     headings(t.p,t.s,set.fit_half_m,set.curvature_window_m,t.heading,t.curvature);
     return t;
 }

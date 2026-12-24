@@ -117,6 +117,7 @@ struct EgoSweep {
     double own_half_m=0;         // half the own lane's width
     std::vector<std::array<double,3>> own;   // the own lane's centre (x, y, heading) every own_step_m
     double own_step_m=.5;
+    bool own_cut=false;                      // own starts after the lane's start (SweepOptions::own_from_s)
     std::vector<std::uint32_t> own_hint;     // per station: the index in own nearest its reference point
     // The provider s at a stations' s (between stations linear, beyond them along the path).
     double path_s_at(double s) const {
@@ -158,6 +159,7 @@ struct SweepOptions {
     std::function<double(double)> offset;      // the path's offset from the lane's middle at a lane distance (left +); empty: the middle
     double front_m=NAN;                        // reference point to the front bumper; NaN: vehicle.front
     double roll_from_s=NAN;                    // the rig rolled from here (hitch_now there) when it is before from_s; NaN: from_s
+    double own_from_s=-INFINITY;               // the own lane's centre is kept from this lane distance on, at least the rig's length back
     double tolerance_m=.1;                    // out of the band by more than this counts
     double stop_margin_m=2;                    // StopPoint meaning: the front bumper stops this far before a line
     // The wait this far before leave_s: 2 m leaves the creep (interaction.hpp, which ends 0.5 m before

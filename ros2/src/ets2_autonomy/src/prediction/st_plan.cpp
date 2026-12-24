@@ -69,7 +69,7 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
             const auto [off,ko]=w.own_offset(b0.x,b0.y,w.own_hint.empty()?0:w.own_hint.front());
             const detail::Obb& rear=now->trailer_ok?now->trailer:now->tractor;
             const double along=(b0.x-rear.cx)*rear.ux+(b0.y-rear.cy)*rear.uy;
-            if(std::isfinite(off) && std::abs(off)+a->width/2<=w.own_half_m && along<-rear.hl && std::cos(double(b0.yaw)-w.own[ko][2])>=follower_cos) continue;
+            if(std::isfinite(off) && !(w.own_cut && ko==0) && std::abs(off)+a->width/2<=w.own_half_m && along<-rear.hl && std::cos(double(b0.yaw)-w.own[ko][2])>=follower_cos) continue;
         }
         for(const auto& box:h.boxes) {
             // Behind the truck, or held by it: its own box meets the truck's body now first (the header's rule).
