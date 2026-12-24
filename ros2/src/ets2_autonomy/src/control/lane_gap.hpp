@@ -73,20 +73,52 @@ inline std::string lane_gap_text(const LaneGap& g) {
     return g.what();
 }
 
-// s: the reference point's lane distance on target; front, rear: the front bumper ahead of it and
-// the rear end behind it (m); speed: the truck's (m/s, negative as 0).
-inline LaneGap lane_gap(const std::vector<TrafficObject>& objects,const LanePath& target,double s,double front,double rear,double speed,
-                        double ego_z,double grade) {
-    const double v=std::max(0.0,speed);
+// The room from the front bumper to a vehicle ahead and from the rear end to one behind (m).
+inline double gap_ahead_m(double speed,double other) {return 5+.5*speed+3*std::max(0.0,speed-other);}
+inline double gap_behind_m(double speed,double other) {return 5+3*std::max(0.0,other-speed);}
+
+// The vehicles that go the truck's way on target within 200 m of s: f(vehicle, its lane distance less s),
+// until f returns true.
+template<class F>
+void lane_traffic(const std::vector<TrafficObject>& objects,const LanePath& target,double s,double ego_z,double grade,F&& f) {
     for(const auto& a:objects) {
         const auto p=target.project(a.x,a.y,std::max(0.0,s-200),s+200);
         if(!(p.d<=(target.width+a.width)/2) || other_level(a,ego_z,grade,p.s-s)) continue;
         const auto& A=target.points[p.segment];const auto& B=target.points[p.segment+1];
         if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=0) continue;
-        const auto ahead=p.s-a.length/2-(s+front),behind=(s-rear)-(p.s+a.length/2);
-        if(ahead>=0) {if(ahead<5+.5*v+3*std::max(0.0,v-a.speed)) return {LaneGap::Ahead,ahead,a.id,a.speed};}
-        else if(behind>=0) {if(behind<5+3*std::max(0.0,a.speed-v)) return {LaneGap::Behind,behind,a.id,a.speed};}
-        else return {LaneGap::Beside,0,a.id,a.speed};
+        if(f(a,p.s-s)) return;
     }
-    return {};
+}
+
+// s: the reference point's lane distance on target; front, rear: the front bumper ahead of it and
+// the rear end behind it (m); speed: the truck's (m/s, negative as 0).
+inline LaneGap lane_gap(const std::vector<TrafficObject>& objects,const LanePath& target,double s,double front,double rear,double speed,
+                        double ego_z,double grade) {
+    const double v=std::max(0.0,speed);
+    LaneGap gap;
+    lane_traffic(objects,target,s,ego_z,grade,[&](const TrafficObject& a,double at) {
+        const auto ahead=at-a.length/2-front,behind=-rear-(at+a.length/2);
+        if(ahead>=0) {if(ahead<gap_ahead_m(v,a.speed)) gap={LaneGap::Ahead,ahead,a.id,a.speed};}
+        else if(behind>=0) {if(behind<gap_behind_m(v,a.speed)) gap={LaneGap::Behind,behind,a.id,a.speed};}
+        else gap={LaneGap::Beside,0,a.id,a.speed};
+        return !gap.free();
+    });
+    return gap;
+}
+
+// The first time at or after from (s) at which the gap is free, the truck at speed from now on and every
+// vehicle keeping its own; infinite when one stays in the way.
+inline double gap_time(const std::vector<TrafficObject>& objects,const LanePath& target,double s,double front,double rear,double speed,
+                       double ego_z,double grade,double from=0) {
+    struct Span {double begin,end;};
+    std::vector<Span> taken;
+    lane_traffic(objects,target,s,ego_z,grade,[&](const TrafficObject& a,double at) {
+        const double most=front+a.length/2+gap_ahead_m(speed,a.speed),least=-rear-a.length/2-gap_behind_m(speed,a.speed),closing=a.speed-speed;
+        if(closing==0) {if(at>least && at<most) taken.push_back({-INFINITY,INFINITY});}
+        else taken.push_back({std::min((least-at)/closing,(most-at)/closing),std::max((least-at)/closing,(most-at)/closing)});
+        return false;
+    });
+    std::sort(taken.begin(),taken.end(),[](const Span& a,const Span& b) {return a.begin<b.begin;});
+    for(const auto& span:taken) if(span.begin<from && span.end>from) from=span.end;
+    return from;
 }

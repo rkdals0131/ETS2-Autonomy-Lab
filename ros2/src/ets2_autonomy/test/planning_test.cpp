@@ -836,6 +836,21 @@ TEST(BehaviorTree,ExitApproachLeavesTimeToCross) {
     EXPECT_TRUE(std::isinf(planning::exit_approach(w).cap));
 }
 
+// One vehicle of 4 m at 13 m/s in the lane to enter: 4 m/s below it the truck goes 9 m/s. Its front bumper 6 m ahead,
+// the vehicle is in the way until 6+2+(5+.5*9)=17.5 m ahead: from 5 m ahead for 3.125 s. With the change (4 s) that is
+// 64.1 m.
+/// @brief 옆 차로 흐름에 가까운 속도로도 틈이 제때 오면 그 속도를 지키고, 아니면 더 감속
+TEST(BehaviorTree,ExitApproachSlowsFurtherOnlyWhenNoGapComesInTime) {
+    planning::World w;
+    w.lane=rank_lane(1);w.lane->lane_rank=1;w.lane->lane_count=2;w.left=rank_lane(0);
+    w.y=-4.5;w.path_s=300;w.speed=9;
+    w.objects={{1,5,0,0,13,4,2}};
+    w.route={{365,{0},1}};
+    EXPECT_NEAR(planning::exit_approach(w).speed,9,1e-9);
+    w.route={{363,{0},1}};
+    EXPECT_NEAR(planning::exit_approach(w).speed,6.3,1e-9);   // 63 m in the 10 s of the change, its settling and the gap
+}
+
 // The same file in the tree at 12 m/s, no lane on the left yet: 45.19 m before the lane's start the
 // change waits for it without a signal (the deadline 208 m on, beyond max(150 m, 10 s x 12 m/s)); 35.19 m
 // before it, within the signal's 3 s at 12 m/s (36 m), the signal goes on.

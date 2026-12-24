@@ -151,6 +151,20 @@ TEST(LaneGap,PlannerNowUsesTheExecutorsNumbers) {
 
 /// 옆 차로 트레일러 감지와 진입 차단
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-gap)
+TEST(LaneGap,TimeUntilAGapComesAlongside) {
+    // The truck at 9 m/s, its front bumper 5 m ahead and its rear 15 m behind, vehicles of 4 m at 13 m/s: one is in
+    // the way from 15+2+(5+3*4)=34 m behind to 5+2+(5+.5*9)=16.5 m ahead.
+    const LanePath lane({{0,0},{500,0}},4.5);
+    const auto at=[](uint64_t id,double x,double v) {return TrafficObject{id,200+x,0,0,v,4,2};};
+    const auto time=[&](const std::vector<TrafficObject>& a,double from=0) {return gap_time(a,lane,200,5,15,9,0,0,from);};
+    EXPECT_EQ(time({}),0);
+    EXPECT_NEAR(time({at(1,-10,13)}),6.625,1e-9);                    // (16.5+10)/4
+    EXPECT_NEAR(time({at(1,-10,13),at(2,-62,13)}),6.625,1e-9);       // the second is in the way from 7 s
+    EXPECT_NEAR(time({at(2,-60,13),at(1,-10,13)}),19.125,1e-9);      // from 6.5 s, before the first is past
+    EXPECT_NEAR(time({at(1,-10,13),at(2,-62,13)},8),19.625,1e-9);
+    EXPECT_TRUE(std::isinf(time({at(1,0,9)})));
+}
+
 TEST(LaneGap,TrailerBesideTheTruckBlocksAlone) {
     // A semi on the target lane (core 0.65.0: its trailer is an entry of its own). The tractor is
     // 30 m ahead of the truck's front bumper, far enough at equal speed (5 + 0.5 * 20 = 15 m);

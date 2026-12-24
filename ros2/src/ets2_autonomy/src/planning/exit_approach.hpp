@@ -1,7 +1,8 @@
 #pragma once
 // The speed on the way to an exit whose lanes are still to be crossed: the distance over which the
 // lane to enter runs beside the truck's has to last for every change, the settling and a gap to come.
-// It only lowers the speed (Context::speed_cap). No ROS here.
+// While a gap comes in time at a speed near that lane's traffic it goes no slower: slower still, the
+// vehicles behind close the gaps. It only lowers the speed (Context::speed_cap). No ROS here.
 #include "control/lane_change_request.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "planning/world.hpp"
@@ -14,8 +15,7 @@ namespace planning {
 struct ExitApproachSettings {
     double change_s=4,settle_s=2,gap_s=4;   // for each lane, once after the last, for a gap to come beside
     double floor_mps=5;
-    // At most this below the mean speed of the lane to enter, as when falling back to a gap there: slower
-    // still, the vehicles behind close the gaps.
+    // Below the mean speed of the lane to enter, as when falling back to a gap there.
     double below_flow_mps=LaneChangeRequest{}.gap_below_mps,flow_range_m=100;
     double decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
 };
@@ -50,8 +50,12 @@ inline ExitApproach exit_approach(const World& w,const ExitApproachSettings& s={
     out.lanes=lanes;out.opens_m=std::isfinite(start)?start:0;out.room_m=std::max(0.0,due-out.opens_m);
     out.speed=std::max(s.floor_mps,out.room_m/(s.change_s*lanes+s.settle_s+s.gap_s));
     if(const auto& lane=w.side(route_side(w,range))) {
-        const double flow=lane_flow(w,*lane,s.flow_range_m);
-        if(std::isfinite(flow)) out.speed=std::max(out.speed,flow-s.below_flow_mps);
+        const double near_flow=lane_flow(w,*lane,s.flow_range_m)-s.below_flow_mps;
+        if(near_flow>out.speed) {
+            const double opens=out.opens_m/near_flow,ends=(out.opens_m+out.room_m)/near_flow;
+            const double gap=gap_time(w.objects,*lane,lane->ego_projection(w.x,w.y,NAN,0,w.yaw).s,w.gap_front_m,w.gap_rear_m,near_flow,w.z,w.grade,opens);
+            if(gap+s.change_s*lanes<=ends) out.speed=near_flow;
+        }
     }
     out.cap=std::sqrt(out.speed*out.speed+2*s.decel_mps2*out.opens_m);
     return out;
