@@ -42,12 +42,12 @@ def test_cold_parallel_mppi():
             out,
             "--jobs",
             "3",
-            "--resident-mppi",
+            "--resident-neural",
             "--python",
             sys.executable,
         ],
         cwd=root,
-        env=dict(os.environ, ETS2_MPPI_CACHE_ROOT=str(cache)),
+        env=dict(os.environ, ETS2_NEURAL_CACHE_ROOT=str(cache)),
         check=True,
     )
     for slot, r in enumerate(plans):

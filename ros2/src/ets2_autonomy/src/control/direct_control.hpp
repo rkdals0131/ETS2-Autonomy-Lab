@@ -1,5 +1,5 @@
 #pragma once
-// A policy's own controls (the MPPI child's "controls"): the steering in applied units at t0 + i dt
+// A policy's own controls (the neural policy child's "controls"): the steering in applied units at t0 + i dt
 // (linear between, its slope the rate) and an acceleration request per step of dt. Past the last step
 // the last steering and request stay. The steering goes through VirtualEps, the request clamped by
 // direct_accel. Both direct adapters use smooth_at(), held

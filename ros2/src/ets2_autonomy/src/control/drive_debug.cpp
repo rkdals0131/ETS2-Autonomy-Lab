@@ -61,7 +61,7 @@ nlohmann::json to_json(const Frame& f) {
     if(f.trailer) {steer["trailer"]=true;put(steer,"hitch_rad",f.hitch_rad,3);}
     out["steer"]=std::move(steer);
     if(!f.prediction.is_null()) out["prediction"]=f.prediction;
-    if(!f.mppi.is_null()) out["mppi"]=f.mppi;
+    if(!f.neural.is_null()) out["neural"]=f.neural;
     if(!f.change_log.is_null()) out["lane_change_log"]=f.change_log;
     nlohmann::json lane={{"in_use",f.lane}};
     if(f.lane) {

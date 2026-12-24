@@ -1,7 +1,7 @@
 /// 검증 수준: 구성요소 시험
-// The MPPI scene (planning/mppi_scene.hpp) from a small hand-made state: every expected value below is worked
+// The neural policy scene (planning/neural_scene.hpp) from a small hand-made state: every expected value below is worked
 // out by hand from the inputs (the ego frame: x = (y - 50), y = -(x - 100) for the ego at (100, 50) heading north).
-#include "planning/mppi_scene.hpp"
+#include "planning/neural_scene.hpp"
 #include <gtest/gtest.h>
 #include <numbers>
 
@@ -39,7 +39,7 @@ struct Fixture {
 } // namespace
 
 /// @brief 녹색 접근 때 황색 구간 안의 통과와 정지 가능 속도가 겹치게 한다. 남은 시간은 사용하지 않는다. [REQ-ETS-STOP]
-TEST(MppiScene,PrepareForAnAmberChangeWithoutTheCountdown) {
+TEST(NeuralScene,PrepareForAnAmberChangeWithoutTheCountdown) {
     Fixture f;
     auto& light=f.c.w.lights.front();
     light.s=55.2+54.3;light.state=planning::signal_state::green;light.amber_s=3.;
@@ -62,7 +62,7 @@ TEST(MppiScene,PrepareForAnAmberChangeWithoutTheCountdown) {
 }
 
 /// @brief 관측 범위 밖의 저속 구역도 시작 거리와 속도를 전하고, 제한속도 목록에는 넣지 않음
-TEST(MppiScene,ALowSpeedZonePastTheReachIsAnnounced) {
+TEST(NeuralScene,ALowSpeedZonePastTheReachIsAnnounced) {
     Fixture f;
     f.c.zone_settings.speed_mps=30/3.6;f.c.zone_settings.approach_decel_mps2=.44;
     f.c.zones.spans={{planning::ZoneKind::barrier,355.2,555.2,"toll"}};
@@ -77,7 +77,7 @@ TEST(MppiScene,ALowSpeedZonePastTheReachIsAnnounced) {
 }
 
 /// @brief 마지막 트레일러까지 장면과 경로에 포함
-TEST(MppiScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
+TEST(NeuralScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
     Fixture f;
     f.ego.trailer_l2_m=7;f.ego.trailer_length_m=8;f.ego.second_hitch=-.25;
     f.ego.lead={.5,7,-1,9,1.25,{1.5,9.3,.7}};
@@ -92,7 +92,7 @@ TEST(MppiScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
 }
 
 /// @brief 자차 속도와 도로 및 규칙 입력의 장면 변환
-TEST(MppiScene,EgoRouteAndRules) {
+TEST(NeuralScene,EgoRouteAndRules) {
     Fixture f;
     const auto scene=f.build({},{});
     EXPECT_EQ(scene.at("v"),2);
@@ -128,7 +128,7 @@ TEST(MppiScene,EgoRouteAndRules) {
 }
 
 /// @brief 고속도로 합류를 교차 충돌 지점에서 제외
-TEST(MppiScene,MotorwayMergeIsNoConflictPoint) {
+TEST(NeuralScene,MotorwayMergeIsNoConflictPoint) {
     // The recorded motorway merge of prefab 55b1108c1b270001: a merge zone of radius 43.2 m on a path straight
     // through, no turn signal span. The tree's yield passes it (JunctionYield.MotorwayMergesAreNotStops), so the
     // scene has no conflict point there; a crossing at the same place, and a short merge, stay.
@@ -143,7 +143,7 @@ TEST(MppiScene,MotorwayMergeIsNoConflictPoint) {
 }
 
 /// @brief 차량별 현재 위치와 과거 관측 정렬
-TEST(MppiScene,ObjectsAndTheirPast) {
+TEST(NeuralScene,ObjectsAndTheirPast) {
     Fixture f;
     // A car 3 m right of the route 20 m ahead (x 97 is right of a truck heading north), one 150 m away.
     std::vector<TrafficObject> traffic{{11,97,70,std::numbers::pi/2,5.006,4.5,1.8},{12,100,200,0,0,12,2.5}};
@@ -166,7 +166,7 @@ TEST(MppiScene,ObjectsAndTheirPast) {
 }
 
 /// @brief 다른 높이의 도로 위 차량 제외
-TEST(MppiScene,ObjectsOnAnotherLevelLeftOut) {
+TEST(NeuralScene,ObjectsOnAnotherLevelLeftOut) {
     Fixture f;
     f.ego.z=0;f.ego.grade=0;
     // Boxes 20 m ahead: centre 9.0 and height 3.0 (underside 7.5, an overpass), centre 1.75 and height 1.5
@@ -185,7 +185,7 @@ TEST(MppiScene,ObjectsOnAnotherLevelLeftOut) {
 }
 
 /// @brief 도로 경사를 반영해 다른 층의 차량 구별
-TEST(MppiScene,OtherLevelAlongTheGrade) {
+TEST(NeuralScene,OtherLevelAlongTheGrade) {
     Fixture f;
     // A 5 % climb (tan grade 0.05) from road height 0: the road 100 m ahead is at 5.0 m.
     f.ego.z=0;f.ego.grade=std::atan(.05);
@@ -198,7 +198,7 @@ TEST(MppiScene,OtherLevelAlongTheGrade) {
 }
 
 /// @brief 경로 길이가 짧을 때 정책이 참조할 수 있는 범위 계산
-TEST(MppiScene,PolicyReachRouteLine) {
+TEST(NeuralScene,PolicyReachRouteLine) {
     Fixture f;
     // The policies' reach: from 20 m behind to 260 m ahead on a 400 m lane, from s 50.
     f.c.w.lane=north(0,400);
@@ -228,7 +228,7 @@ void nulls(const nlohmann::json& j,const std::string& path,std::vector<std::stri
 } // namespace
 
 /// @brief 속도나 조향각이 NaN이나 무한대일 때 주행 장면에 0으로 기록
-TEST(MppiScene,NoNullFromNonFiniteInputs) {
+TEST(NeuralScene,NoNullFromNonFiniteInputs) {
     Fixture f;
     // The vehicle state as the relay sends it with the game paused: speed, acceleration and yaw rate NaN.
     f.ego.v=NAN;f.ego.a=NAN;f.ego.yaw_rate=NAN;f.ego.hitch=NAN;f.ego.steer=INFINITY;f.ego.set_speed=NAN;
@@ -255,7 +255,7 @@ TEST(MppiScene,NoNullFromNonFiniteInputs) {
 }
 
 /// @brief 경로 끝 너머의 곡선 정보 전달
-TEST(MppiScene,CurvesPastTheRouteLine) {
+TEST(NeuralScene,CurvesPastTheRouteLine) {
     Fixture f;
     // North to y 300, a right turn of radius 50 m through 90 degrees (s 300-378.5), east on; 1 m points. From s 50
     // the arc is 250-328.5 m ahead: rows every 5 m with |curvature| 1/50, its curve speed sqrt(2 / 0.02) = 10 m/s.
@@ -286,7 +286,7 @@ TEST(MppiScene,CurvesPastTheRouteLine) {
 
 /// @brief 일정한 커브에서 차가 조금씩 움직여도 전달한 경로의 방향 변화가 흔들리지 않는다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-curve)
-TEST(MppiScene,RouteKeepsTheCurvatureOfABend) {
+TEST(NeuralScene,RouteKeepsTheCurvatureOfABend) {
     Fixture f;
     // Radius 220 m, the bend in which the curve speed moved between 19.0 and 21.5 m/s.
     std::vector<std::array<double,2>> xy;
@@ -306,7 +306,7 @@ TEST(MppiScene,RouteKeepsTheCurvatureOfABend) {
 
 /// @brief 다음 출구까지 필요한 차로 수와 이동 마감 거리를 보존한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(MppiScene,ExitBeyondNeighbour) {
+TEST(NeuralScene,ExitBeyondNeighbour) {
     Fixture f;
     auto& w=f.c.w;
     w.path_s=10;
@@ -321,7 +321,7 @@ TEST(MppiScene,ExitBeyondNeighbour) {
 }
 
 /// @brief 경로 시작점 뒤로도 같은 도로의 차로 폭을 관측한다. 주행 기준선과 정지선의 원점은 유지한다. [REQ-ETS-TRAJECTORY]
-TEST(MppiScene,RearLaneAfterPathReset) {
+TEST(NeuralScene,RearLaneAfterPathReset) {
     nlohmann::json file={{"frame_id","world"},{"lane_width_m",4.5},{"start_s",0.},
                          {"points",{{0.,0.},{40.,0.}}},{"rear_points",{{-15.,.4},{-6.,.1}}}};
     const auto lane=LanePath::of_data(file);
@@ -337,7 +337,7 @@ TEST(MppiScene,RearLaneAfterPathReset) {
 /// 하노버 고속도로에서 18 km/h 앞차를 만난 곳은 출구 1,680 m 앞이다. 왼쪽 차로는 그 출구로 나가지 못하지만
 /// 추월하고 돌아올 거리가 남아 있으므로 경로에 든다. 출구가 가까우면 들지 않는다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(MppiScene,LaneThatMissesAFarExitStaysOnTheRoute) {
+TEST(NeuralScene,LaneThatMissesAFarExitStaysOnTheRoute) {
     Fixture f;
     auto left=*f.c.w.lane;
     f.c.w.speed=16;f.c.w.set_speed=25;
@@ -352,7 +352,7 @@ TEST(MppiScene,LaneThatMissesAFarExitStaysOnTheRoute) {
 }
 
 /// @brief 교차로 경계에서 차로 선분 분할
-TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
+TEST(NeuralScene,LaneFilePiecesSplitAtJunctions) {
     Fixture f;
     // The lane 0-200 m with a junction span 90-110: road 0-90, junction 90-110, road 110-200, cut at the span's ends.
     const auto pieces=S::lane_file_pieces(*f.c.w.lane,f.c.w.junctions,"f",0,true);
@@ -381,7 +381,7 @@ TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
 }
 
 /// @brief 지도 파일의 교차로 곡선과 폭 복원
-TEST(MppiScene,SceneFileJunctionCurves) {
+TEST(NeuralScene,SceneFileJunctionCurves) {
     const auto scene=nlohmann::json::parse(R"({"lines":[{"kind":"edge","points":[[0,0,0],[1,0,0]]},
         {"kind":"junction","s0":0,"points":[[0,0,0],[2,0,0],[4,1,0]],"prefab":"4ba1","curve":3},{"kind":"junction","points":[[0,0,0]]}]})");
     const auto lanes=S::scene_file_lanes(scene,3.2);
@@ -418,7 +418,7 @@ std::vector<long long> set_bits(const std::vector<uint8_t>& bytes) {
 } // namespace
 
 /// @brief 작은 점유 격자 비트와 Base64 표현 대조
-TEST(MppiNear,SmallBlockBitsAndBase64) {
+TEST(NeuralNear,SmallBlockBitsAndBase64) {
     // Ego (1, 2) heading +x, window x -0.9..-0.1, y -1.9..-1.6: world x 0.1..0.9, y 0.1..0.4, cells i 0..3, j 0..1.
     perception::LocalObstacleMap map;
     S::Ego ego;ego.x=1;ego.y=2;ego.yaw=0;
@@ -438,7 +438,7 @@ TEST(MppiNear,SmallBlockBitsAndBase64) {
 }
 
 /// @brief 회전한 자차 기준으로 근접 격자 영역 배치
-TEST(MppiNear,TurnedEgoDefaultWindow) {
+TEST(NeuralNear,TurnedEgoDefaultWindow) {
     // Ego (100.1, 50.1) with cos yaw 0.8, sin yaw 0.6. The window's corners (u, v) -> (100.1 + 0.8 u - 0.6 v,
     // 50.1 + 0.6 u + 0.8 v): (-15, -20) (100.1, 25.1), (50, -20) (152.1, 64.1), (-15, 20) (76.1, 57.1), (50, 20)
     // (128.1, 96.1). Cells i 304..608 (nx 305), j 100..384 (ny 285).
@@ -467,7 +467,7 @@ TEST(MppiNear,TurnedEgoDefaultWindow) {
 }
 
 /// @brief 유효 시간 안의 근접 격자만 사용
-TEST(MppiNear,OnlyWithAFreshGrid) {
+TEST(NeuralNear,OnlyWithAFreshGrid) {
     perception::LocalObstacleMap map;
     S::Ego ego;ego.x=100.1;ego.y=50.1;
     hit(map,432,224,2,ego.x,ego.y);
@@ -478,40 +478,40 @@ TEST(MppiNear,OnlyWithAFreshGrid) {
     EXPECT_EQ(*grid,S::near_field(map,0,ego));
 }
 
-// The lever command (planning::lever_command, shared by the planner's mppi drive and sim_city's trajectory policy):
-// MPPI's lever in place of the tree's lane change; the tree's junction turn signal while MPPI keeps its lane; the
+// The lever command (planning::lever_command, shared by the planner's neural drive and sim_city's trajectory policy):
+// the neural policy's lever in place of the tree's lane change; the tree's junction turn signal while the neural policy keeps its lane; the
 // tree's lane change while drive_speed moves over.
 /// @brief 실제 제어와 관찰 전용 및 비활성 상태에서 제어 주체 구분
-TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {
+TEST(NeuralLever,SourceInDriveAgainstShadowAndOff) {
     using B=planning::LeverBy;
     const auto is=[](planning::LeverCommand c,int command,B by) {return c.command==command && c.by==by;};
     // Shadow and off (no planner lever): the tree's command, whoever's it is.
     EXPECT_TRUE(is(planning::lever_command(-1,std::nullopt,false),-1,B::Tree));
     EXPECT_TRUE(is(planning::lever_command(2,std::nullopt,false),2,B::Junction));
     EXPECT_TRUE(is(planning::lever_command(0,std::nullopt,false),0,B::None));
-    // Drive: MPPI's side, also over the tree's other side or a junction's turn signal.
-    EXPECT_TRUE(is(planning::lever_command(0,-1,false),-1,B::Mppi));
-    EXPECT_TRUE(is(planning::lever_command(1,-1,false),-1,B::Mppi));
-    EXPECT_TRUE(is(planning::lever_command(-2,1,false),1,B::Mppi));
-    // MPPI keeps its lane: the tree's lane change is dropped, its junction turn signal stays.
+    // Drive: the neural policy's side, also over the tree's other side or a junction's turn signal.
+    EXPECT_TRUE(is(planning::lever_command(0,-1,false),-1,B::Neural));
+    EXPECT_TRUE(is(planning::lever_command(1,-1,false),-1,B::Neural));
+    EXPECT_TRUE(is(planning::lever_command(-2,1,false),1,B::Neural));
+    // The neural policy keeps its lane: the tree's lane change is dropped, its junction turn signal stays.
     EXPECT_TRUE(is(planning::lever_command(-1,0,false),0,B::None));
     EXPECT_TRUE(is(planning::lever_command(-2,0,false),-2,B::Junction));
     // drive_speed moving over: the tree's lane change stays on until done. The 2026-12-10 02:57:07.918 planner log
-    // ("Lever: 0 by none; the tree's command 1, MPPI's lever 0 (branch lane/go, drive)") was 0.8 s into the change.
+    // ("Lever: 0 by none; the tree's command 1, the neural policy's lever 0 (branch lane/go, drive)") was 0.8 s into the change.
     EXPECT_TRUE(is(planning::lever_command(1,0,true),1,B::Tree));
     EXPECT_TRUE(is(planning::lever_command(-1,1,true),-1,B::Tree));
     // The state machine holds a second lane change to the same side until the lever is off: the tree's 0 goes out.
-    // sim_city sd-koln l0 seed 16000 with MPPI driving held "another lane to the right is needed: turn signal off
-    // first" from 10.1 s to 96.4 s while MPPI's lever stayed 1.
+    // sim_city sd-koln l0 seed 16000 with the neural policy driving held "another lane to the right is needed: turn signal off
+    // first" from 10.1 s to 96.4 s while the neural policy's lever stayed 1.
     EXPECT_TRUE(is(planning::lever_command(0,1,false,true),0,B::None));
     EXPECT_TRUE(is(planning::lever_command(2,1,false,true),2,B::Junction));
-    EXPECT_TRUE(is(planning::lever_command(0,1,true),1,B::Mppi));
+    EXPECT_TRUE(is(planning::lever_command(0,1,true),1,B::Neural));
     EXPECT_TRUE(is(planning::lever_command(2,0,true),2,B::Junction));
-    // The Context: the tree idle with turn_blinkers off commands 0; MPPI's lever is what goes out.
+    // The Context: the tree idle with turn_blinkers off commands 0; the neural policy's lever is what goes out.
     planning::Context c;
     EXPECT_TRUE(is(planning::published_lever(c),0,B::None));
     c.planner_lever=1;
-    EXPECT_TRUE(is(planning::published_lever(c),1,B::Mppi));
+    EXPECT_TRUE(is(planning::published_lever(c),1,B::Neural));
     c.turn_blinkers=true;c.junction_side=-1;c.planner_lever=0;
     EXPECT_TRUE(is(planning::published_lever(c),-2,B::Junction));
     c.planner_lever.reset();
@@ -521,7 +521,7 @@ TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {
 /// 2026-12-24 02:34:49 고속도로 왼쪽 차로에서 정책이 차로를 유지하는 동안 규칙의 우측 복귀가 취소됐다.
 /// 우측 복귀만 규칙의 점등이 나가고, 정책이 고른 방향과 경로에 따른 변경은 정책을 따른다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(MppiLever,ReturnToTheRightLaneStaysWithTheTree) {
+TEST(NeuralLever,ReturnToTheRightLaneStaysWithTheTree) {
     using B=planning::LeverBy;
     const auto lever=[](const char* reason,std::optional<int> policy) {
         planning::Context c;
@@ -533,6 +533,6 @@ TEST(MppiLever,ReturnToTheRightLaneStaysWithTheTree) {
         return std::pair{out.command,out.by};
     };
     EXPECT_EQ(lever("keep right",0),(std::pair{1,B::Tree}));
-    EXPECT_EQ(lever("keep right",-1),(std::pair{-1,B::Mppi}));
+    EXPECT_EQ(lever("keep right",-1),(std::pair{-1,B::Neural}));
     EXPECT_EQ(lever("route",0),(std::pair{0,B::None}));
 }

@@ -1,8 +1,8 @@
 #pragma once
-// The planner's MPPI child (apps/sim/python/traj_policy.py mppi, the same process and line protocol as
+// The planner's neural policy child (apps/sim/python/traj_policy.py, the same process and line protocol as
 // sim_city --traj-policy) on a thread of its own: the planner's tick offers the newest scene and never
 // waits; the thread sends the newest scene it has whenever the child is free (older ones are dropped) and
-// hands every answer, with its solve time, to the publish callback as control/mppi_drive.hpp's answer
+// hands every answer, with its solve time, to the publish callback as control/neural_drive.hpp's answer
 // message. The child starts with the object, so its warm-up runs before the first scene. A child that exits or
 // does not start is reported ("child" message) and started again after restart_s, scenes or not. Scenes are
 // offered at the planner's 10 Hz; a child slower than that answers every other one.
@@ -17,7 +17,7 @@
 #include <string>
 #include <thread>
 
-class MppiChild {
+class NeuralChild {
 public:
     struct Settings {
         std::string command;   // the whole command line
@@ -27,9 +27,9 @@ public:
     };
     using Publish=std::function<void(const nlohmann::json&)>;
     using Clock=std::function<int64_t()>;   // steady nanoseconds
-    MppiChild(Settings settings,Publish publish,Clock clock);
-    ~MppiChild();
-    MppiChild(const MppiChild&)=delete;MppiChild& operator=(const MppiChild&)=delete;
+    NeuralChild(Settings settings,Publish publish,Clock clock);
+    ~NeuralChild();
+    NeuralChild(const NeuralChild&)=delete;NeuralChild& operator=(const NeuralChild&)=delete;
     // The newest scene and its steady time; replaces one not yet sent.
     void offer(nlohmann::json scene,int64_t stamp_ns);
     struct Counts {uint64_t offered=0,sent=0,answered=0,dropped=0,failed=0,starts=0;};

@@ -1,7 +1,7 @@
 #pragma once
 // The scene the trajectory policies read (the samples' scene without "future", apps/sim/python/traj_policy.py,
 // apps/learn/mppi): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
-// calls and the planner's MPPI child build it here from the planner's Context and the caller's ego, lanes,
+// calls and the planner's neural policy child build it here from the planner's Context and the caller's ego, lanes,
 // objects and their past.
 #include "control/junction_speed.hpp"
 #include "control/truck_rig.hpp"
@@ -84,7 +84,7 @@ struct Settings {
     double level_dz_m=other_level_m;
     double curve_observation_mps2=INFINITY;
 };
-// The reach the trajectory policies drive with (the planner's MPPI child, sim_city with a trajectory
+// The reach the trajectory policies drive with (the planner's neural policy child, sim_city with a trajectory
 // policy): the route line far enough ahead for the plan's horizon at motorway speed. The defaults above
 // are the training samples' reach.
 inline Settings policy_settings() {

@@ -29,12 +29,12 @@ DRIVE_DEFAULTS = {"engage": "autopilot", "offset_unit": "percent", "offset_value
 def full(**switches):
     """A whole choices dict: the switches given, the rest off but the yard mode."""
     return {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "turn_conflicts": False,
-            "yard_auto": True, "zone_detour": False, "mppi": "off", **DRIVE_DEFAULTS, **switches}
+            "yard_auto": True, "zone_detour": False, "driving": "rules", **DRIVE_DEFAULTS, **switches}
 
 
 # The user's choices when the main screen lost the switches (2026-12-08); a missing file or value reads as these.
 USER = {"stops": True, "overtake_auto": True, "policy": "off", "junction_paths": True, "turn_conflicts": True,
-        "yard_auto": True, "zone_detour": False, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0, "mppi": "off"}
+        "yard_auto": True, "zone_detour": False, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0, "driving": "rules"}
 
 
 class PlannerCommandTest(unittest.TestCase):
@@ -178,9 +178,9 @@ class ChoicesFileTest(unittest.TestCase):
             mine = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "yard_auto": True,
                     "engage": "autopilot", "offset_unit": "percent", "offset_value": 9.0, "turn_conflicts": True}
             path.write_text(json.dumps(mine), encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), {**mine, "zone_detour": False, "mppi": "off"})
+            self.assertEqual(launcher.load_assist_choices(path), {**mine, "zone_detour": False, "driving": "rules"})
             self.assertEqual(launcher.save_assist_choices(launcher.load_assist_choices(path), path), "")
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**mine, "zone_detour": False, "mppi": "off"})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**mine, "zone_detour": False, "driving": "rules"})
             # A switch turned off stays off, the turn conflicts trial too.
             self.assertEqual(launcher.save_assist_choices(full(stops=True), path), "")
             self.assertEqual(launcher.load_assist_choices(path), full(stops=True))
@@ -232,68 +232,80 @@ class ChoicesFileTest(unittest.TestCase):
     def test_v3_choices(self):
         """V3 설정을 창에서 저장해도 유지하고, 모델이 없으면 두 노드 모두 적용을 끈다."""
         from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as directory, patch.object(launcher, "MPPI_PYTHON", Path(sys.executable)):
+        with tempfile.TemporaryDirectory() as directory, patch.object(launcher, "NEURAL_PYTHON", Path(sys.executable)):
             path = Path(directory) / "choices.json"
             model = Path(directory) / "Stage 5 best.pt"
-            options = dict(mppi="drive", mppi_policy="v3-hybrid", v3_checkpoint=str(model), v3_value_weight=0.)
+            options = dict(driving="neural", neural_policy="v3-hybrid", v3_checkpoint=str(model), v3_value_weight=0.)
             path.write_text(json.dumps(options), encoding="utf-8")
             choices = launcher.load_assist_choices(path)
             self.assertEqual(launcher.save_assist_choices(choices, path), "")
             saved = json.loads(path.read_text(encoding="utf-8"))
             for key, value in options.items():
                 self.assertEqual(saved[key], value)
-            self.assertNotIn("mppi:=drive", launcher.planner_command("lane.json", choices))
-            self.assertNotIn("mppi_drive:=true", launcher.drive_speed_command("lane.json", choices))
+            self.assertNotIn("neural:=drive", launcher.planner_command("lane.json", choices))
+            self.assertNotIn("neural_drive:=true", launcher.drive_speed_command("lane.json", choices))
             self.assertIn(str(model), launcher.describe_assist_choices(choices))
             model.touch()
-            self.assertIn("mppi_drive:=true", launcher.drive_speed_command("lane.json", choices))
-            self.assertIn(f"""mppi_args:='--v3 "{model}" --v3-hybrid --v3-value-weight 0.0'""",
+            self.assertIn("neural_drive:=true", launcher.drive_speed_command("lane.json", choices))
+            self.assertIn(f"""neural_args:='--v3 "{model}" --v3-hybrid --v3-value-weight 0.0'""",
                           launcher.planner_command("lane.json", choices))
             with patch.object(launcher, "PROJECT_ROOT", Path(directory)):
-                raw = full(mppi="shadow", mppi_policy="v3-raw", v3_checkpoint=model.name)
-                self.assertIn(f"""mppi_args:='--v3 "{model}"'""", launcher.planner_command("lane.json", raw))
+                raw = full(driving="neural-record", neural_policy="v3-raw", v3_checkpoint=model.name)
+                self.assertIn(f"""neural_args:='--v3 "{model}"'""", launcher.planner_command("lane.json", raw))
 
-    def test_mppi_only_in_the_file(self):
-        """mppi (off, shadow, drive) is read from the file and kept when the window saves; the planner gets the
-        MPPI child's parameters on shadow and drive, drive_speed mppi_drive:=true on drive only; without the
-        CUDA environment's python nothing is passed (the nodes' default is off)."""
+    def test_who_drives(self):
+        """누가 운전할지 고른 값이 저장되고, 신경망을 고르면 두 노드가 그에 맞는 실행 인자를 받는지 확인.
+        CUDA 환경 파이썬이 없으면 룰베이스로 달린다."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "launcher.local.json"
             python = Path(directory) / "python.exe"
-            self.assertEqual(launcher.load_assist_choices(path)["mppi"], "off")
-            path.write_text('{"mppi": "drive"}', encoding="utf-8")
+            self.assertEqual(launcher.load_assist_choices(path)["driving"], "rules")
+            path.write_text('{"driving": "neural"}', encoding="utf-8")
             on = launcher.load_assist_choices(path)
-            self.assertEqual(on, {**USER, "mppi": "drive"})
+            self.assertEqual(on, {**USER, "driving": "neural"})
             self.assertEqual(launcher.save_assist_choices({**on, "offset_value": 12.0}, path), "")
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["mppi"], "drive")
-            path.write_text('{"mppi": "always"}', encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path)["mppi"], "off")
-            saved = launcher.MPPI_PYTHON
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["driving"], "neural")
+            path.write_text('{"driving": "always"}', encoding="utf-8")
+            self.assertEqual(launcher.load_assist_choices(path)["driving"], "rules")
+            saved = launcher.NEURAL_PYTHON
             try:
-                launcher.MPPI_PYTHON = python
+                launcher.NEURAL_PYTHON = python
                 planner_off = launcher.planner_command("lane.json", full(), "E")
                 drive_off = launcher.drive_speed_command("lane.json", full(), "D", "disengage.jsonl")
                 # No python: off whatever the choice.
-                self.assertEqual(launcher.planner_command("lane.json", full(mppi="drive"), "E"), planner_off)
-                self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="drive"), "D", "disengage.jsonl"), drive_off)
+                self.assertEqual(launcher.planner_command("lane.json", full(driving="neural"), "E"), planner_off)
+                self.assertEqual(launcher.drive_speed_command("lane.json", full(driving="neural"), "D", "disengage.jsonl"), drive_off)
                 python.write_bytes(b"")
-                for mode in ("shadow", "drive"):
-                    command = launcher.planner_command("lane.json", full(mppi=mode), "E", mppi_log_dir=Path(directory))
-                    self.assertEqual(command, planner_off + ["-p", "mppi:=" + mode, "-p", "mppi_python:=" + str(python),
-                                                             "-p", "mppi_script:=" + str(launcher.MPPI_SCRIPT),
-                                                             "-p", "mppi_log_dir:=" + str(Path(directory)), "-p", "engage:=autopilot",
+                for driving, mode in (("neural-record", "shadow"), ("neural", "drive")):
+                    command = launcher.planner_command("lane.json", full(driving=driving), "E", neural_log_dir=Path(directory))
+                    self.assertEqual(command, planner_off + ["-p", "neural:=" + mode, "-p", "neural_python:=" + str(python),
+                                                             "-p", "neural_script:=" + str(launcher.NEURAL_SCRIPT),
+                                                             "-p", "neural_log_dir:=" + str(Path(directory)), "-p", "engage:=autopilot",
                                                              "-p", "speed_offset_percent:=10.0", "-p", "speed_offset_kmh:=0.0"])
-                # MPPI's reference speed has drive_speed's rule: the cruise rule without the autopilot's offset.
-                cruise = launcher.planner_command("lane.json", full(mppi="shadow", engage="cruise"), "E", mppi_log_dir=Path(directory))
+                # The network's reference speed has drive_speed's rule: the cruise rule without the autopilot's offset.
+                cruise = launcher.planner_command("lane.json", full(driving="neural-record", engage="cruise"), "E", neural_log_dir=Path(directory))
                 self.assertEqual(cruise[-2:], ["-p", "engage:=cruise"])
-                self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="shadow"), "D", "disengage.jsonl"), drive_off)
-                self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="drive"), "D", "disengage.jsonl"),
-                                 drive_off + ["-p", "mppi_drive:=true"])
-                self.assertEqual(launcher.planner_command("lane.json", full(mppi="sometimes"), "E"), planner_off)
+                self.assertEqual(launcher.drive_speed_command("lane.json", full(driving="neural-record"), "D", "disengage.jsonl"), drive_off)
+                self.assertEqual(launcher.drive_speed_command("lane.json", full(driving="neural"), "D", "disengage.jsonl"),
+                                 drive_off + ["-p", "neural_drive:=true"])
+                self.assertEqual(launcher.planner_command("lane.json", full(driving="sometimes"), "E"), planner_off)
             finally:
-                launcher.MPPI_PYTHON = saved
-        self.assertEqual(launcher.MPPI_SCRIPT, ROOT / "apps" / "sim" / "python" / "traj_policy.py")
-        self.assertEqual(launcher.MPPI_PYTHON, ROOT / "apps" / "learn" / ".venv-cuda" / "Scripts" / "python.exe")
+                launcher.NEURAL_PYTHON = saved
+        self.assertEqual(launcher.NEURAL_SCRIPT, ROOT / "apps" / "sim" / "python" / "traj_policy.py")
+        self.assertEqual(launcher.NEURAL_PYTHON, ROOT / "apps" / "learn" / ".venv-cuda" / "Scripts" / "python.exe")
+
+    def test_file_of_the_older_names(self):
+        """예전 이름으로 저장된 설정 파일을 같은 뜻으로 읽고, 저장하면 새 이름만 남는지 확인"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "launcher.local.json"
+            for mode, driving in (("off", "rules"), ("shadow", "neural-record"), ("drive", "neural")):
+                path.write_text(json.dumps({"mppi": mode, "mppi_policy": "v3-hybrid", "v3_checkpoint": "a.pt"}), encoding="utf-8")
+                choices = launcher.load_assist_choices(path)
+                self.assertEqual(choices, {**USER, "driving": driving, "neural_policy": "v3-hybrid", "v3_checkpoint": "a.pt"})
+                self.assertEqual(launcher.save_assist_choices(choices, path), "")
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), choices)
+            path.write_text('{"mppi": "drive", "driving": "rules"}', encoding="utf-8")
+            self.assertEqual(launcher.load_assist_choices(path)["driving"], "rules")
 
     def test_not_in_the_relay_settings(self):
         """운전 보조 설정을 런처 전용 파일에 저장한다."""
@@ -325,7 +337,7 @@ def controller(spawned, drive=None, running=True):
     c.job, c.planner_path = (object(), Path("lane.json")) if running else (None, None)
     c.drive = drive
     c.drive_stop_event = type("Event", (), {"name": "D", "close": lambda self: None, "set": lambda self: None})()
-    c.drive_restart, c.last_route = False, 0.0
+    c.drive_restart, c.planner_restart, c.last_route = False, False, 0.0
     c.param_wanted, c.param_pids = {}, {}
     c.yard_export, c.yard_game_version, c.yard_export_args = None, "", None
     def spawn(command, source, extra_flags=0):
@@ -536,6 +548,36 @@ class DriveChoicesTest(unittest.TestCase):
         c.last_relay = time.monotonic() - 10
         c._apply_drive_choices("cruise", "percent", 10)
         self.assertTrue(c.drive_restart)
+
+
+    def test_who_drives_changes_once_released(self):
+        """운전 중에 누가 운전할지 바꾸면 두 노드를 함께, 해제된 뒤에 다시 띄우는지 확인"""
+        spawned = []
+        c = controller(spawned, drive=FakeProcess())
+        c.assist_choices = full()
+        with tempfile.TemporaryDirectory() as directory:
+            python = Path(directory) / "python.exe"
+            python.write_bytes(b"")
+            saved, launcher.NEURAL_PYTHON = launcher.NEURAL_PYTHON, python
+            try:
+                self.relay(c, 3)                      # armed
+                c._apply_driving("neural")
+                self.assertEqual(launcher.load_assist_choices()["driving"], "neural")
+                c._restart_drive_if_released()
+                self.assertEqual(spawned, [])
+                self.relay(c, 0)                      # released
+                c._restart_drive_if_released()
+                self.assertEqual([source for _, source in spawned], ["planner", "drive"])
+                self.assertIn("neural:=drive", spawned[0][0])
+                self.assertIn("neural_drive:=true", spawned[1][0])
+                spawned.clear()
+                c._apply_driving("neural")            # the same choice: nothing
+                self.assertEqual(spawned, [])
+                c._apply_driving("rules")             # nothing armed: at once
+                self.assertEqual([source for _, source in spawned], ["planner", "drive"])
+                self.assertFalse(any("neural" in word for command, _ in spawned for word in command))
+            finally:
+                launcher.NEURAL_PYTHON = saved
 
 
 # A `ros2 param set` that fails (P1-8: "Node not found" right after each start of the 2026-12-01 drives)

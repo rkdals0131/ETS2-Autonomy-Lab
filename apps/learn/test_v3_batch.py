@@ -325,7 +325,7 @@ class DriverInput(unittest.TestCase):
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         """
         from traj import cruise
-        header = Path(__file__).parents[2]/"ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp"
+        header = Path(__file__).parents[2]/"ros2/src/ets2_autonomy/src/planning/neural_scene.hpp"
         text = header.read_text(encoding="utf-8")
         self.assertIn(f"exit_lane_s={cruise.EXIT_LANE_S:g},exit_far_m={cruise.EXIT_FAR_M:g},pass_s={cruise.PASS_S:g}", text)
 

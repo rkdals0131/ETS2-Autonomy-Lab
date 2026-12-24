@@ -180,7 +180,7 @@ def scenario(strip, name, rank, case, start, speed, injection=None, *, measured=
     key = f"{name}-{rank}-{case}"
     return dict(name=key, base=key, strip=name, case=case, lane=rank, route_kind="own", turn="own",
                 overtake="auto", seed=seed, base_seed=seed, args=args, phase=1, dump=False,
-                policy="v3", model="apps/learn/runs/v3-stage5/v3/r0_s5/best.pt", mppi_args="--v3-hybrid")
+                policy="v3", model="apps/learn/runs/v3-stage5/v3/r0_s5/best.pt", neural_args="--v3-hybrid")
 
 
 def recorded_starts(frame_ids, begin, end, *, towing=False):
@@ -230,7 +230,7 @@ def apply_recorded_latency(runs):
     seconds = max(int(r["args"][r["args"].index("--seconds")+1]) for r in runs)
     service = []
     previous = None
-    for _, _, msg in messages(BAG, "planning/mppi"):
+    for _, _, msg in messages(BAG, "planning/neural"):
         item = json.loads(msg.data)
         if item.get("kind") != "answer" or item.get("policy_log") != "mppi-20261221-221339.jsonl.gz":
             continue

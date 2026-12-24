@@ -398,19 +398,19 @@ int GtDrive::run() {
     // files, the lane change, the stop point, the frame's time), every 0.5 s in the standby and once at
     // each session end. On by default (debug:=false: none).
     debug_on=node->declare_parameter("debug",true);
-    // mppi_drive (default false; the launcher's MPPI switch on drive): the planner's MPPI answers (its mppi:=drive)
-    // steer and accelerate in place of LCC and the ACC while they are fresh (mppi_max_age_s), else the ACC and LCC
-    // drive (control/mppi_drive.hpp's gate, every change of the reason in the log). While MPPI drives its planned path is
-    // LCC's lane reference (the lane and a lane change's target stay LCC's, for the moment MPPI hands back), make_room
-    // decides no reverse, and a zone detour or make_room maneuver that drives hands MPPI back (make_room, zone_detour).
-    mppi_drive=node->declare_parameter("mppi_drive",false);
-    mppi_settings.max_age_s=node->declare_parameter("mppi_max_age_s",mppi_settings.max_age_s);
-    if(!std::isfinite(mppi_settings.max_age_s) || mppi_settings.max_age_s<=0) throw std::runtime_error("mppi_max_age_s must be finite and positive");
-    auto mppi_sub=mppi_drive?drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10),[&](std_msgs::msg::String::SharedPtr m) {
-        try {mppi_state.receive(nlohmann::json::parse(m->data));} catch(const std::exception& e) {mppi_state.answer.reset();mppi_state.invalid=true;mppi_state.invalid_why=std::string("unreadable: ")+e.what();}
+    // neural_drive (default false; the launcher's choice of the neural policy): the planner's neural policy answers (its neural:=drive)
+    // steer and accelerate in place of LCC and the ACC while they are fresh (neural_max_age_s), else the ACC and LCC
+    // drive (control/neural_drive.hpp's gate, every change of the reason in the log). While the neural policy drives its planned path is
+    // LCC's lane reference (the lane and a lane change's target stay LCC's, for the moment the neural policy hands back), make_room
+    // decides no reverse, and a zone detour or make_room maneuver that drives hands the neural policy back (make_room, zone_detour).
+    neural_drive=node->declare_parameter("neural_drive",false);
+    neural_settings.max_age_s=node->declare_parameter("neural_max_age_s",neural_settings.max_age_s);
+    if(!std::isfinite(neural_settings.max_age_s) || neural_settings.max_age_s<=0) throw std::runtime_error("neural_max_age_s must be finite and positive");
+    auto neural_sub=neural_drive?drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/planning/neural",rclcpp::QoS(10),[&](std_msgs::msg::String::SharedPtr m) {
+        try {neural_state.receive(nlohmann::json::parse(m->data));} catch(const std::exception& e) {neural_state.answer.reset();neural_state.invalid=true;neural_state.invalid_why=std::string("unreadable: ")+e.what();}
     }):nullptr;
-    if(mppi_drive) std::cout<<"MPPI drive: the planner's answers on /ets2/planning/mppi steer and accelerate while at most "<<mppi_settings.max_age_s<<" s old"
-                             <<" (LCC keeps the lane on MPPI's path; no make_room reverse while MPPI drives; a maneuver hands MPPI back)"<<std::endl;
+    if(neural_drive) std::cout<<"Neural policy drive: the planner's answers on /ets2/planning/neural steer and accelerate while at most "<<neural_settings.max_age_s<<" s old"
+                             <<" (LCC keeps the lane on the neural policy's path; no make_room reverse while the neural policy drives; a maneuver hands the neural policy back)"<<std::endl;
     debug_topic=drive_io::advertise<std_msgs::msg::String>(*node,"/ets2/drive/debug",rclcpp::QoS(10));
     // The last session's end for the standby's record.
     std::string last_end_reason,last_end_detail;Clock::time_point last_end_time{};
@@ -531,8 +531,8 @@ int GtDrive::run() {
                 taken=0;std::tie(road.lane,road.lane_side)=find_lane(live);
                 // An explicit provider loss is different from a pending map update.
                 // Keep the driver's axes until a new road request with a valid lane.
-                if(pilot_mode && mppi_drive && !road.lane && is_no_lane_error(road.lane_problem) &&
-                   mppi_state.answer && (mppi_state.answer->branch=="v3-hybrid" || mppi_state.answer->branch=="v3-raw")) {
+                if(pilot_mode && neural_drive && !road.lane && is_no_lane_error(road.lane_problem) &&
+                   neural_state.answer && (neural_state.answer->branch=="v3-hybrid" || neural_state.answer->branch=="v3-raw")) {
                     last_attempt.result="failed";last_attempt.why=road.lane_problem;
                     std::cout<<"V3: cannot engage on this road: "<<road.lane_problem<<std::endl;
                     return End::Released;

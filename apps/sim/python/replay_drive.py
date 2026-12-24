@@ -3,8 +3,13 @@ import bisect
 import collections
 import json
 import math
+from pathlib import Path
+import sys
 
 import numpy as np
+
+sys.path.append(str(Path(__file__).resolve().parents[3]/"tools"))
+import recorded_names  # noqa: E402
 
 
 def write(stream, item):
@@ -72,11 +77,11 @@ def observations(bag, frames, commands, out, messages, stamp):
     """두 주행 기록의 자동 주행 주기를 drive/assist의 SDK 시각에 연결한다."""
     updates, answers, assists, debug = [], [], [], {}
     topics = ("sensors/config map/lane_file/main map/lane_file/left map/lane_file/right map/scene "
-              "drive/debug drive/assist planning/mppi planning/stop planning/turn_signal planning/activate planning/speed_cap")
+              "drive/debug drive/assist planning/neural planning/stop planning/turn_signal planning/activate planning/speed_cap")
     for t, topic, m in messages(bag, topics):
         if topic == "drive/debug":
-            r = json.loads(m.data)
-            if "mppi" in r:
+            r = recorded_names.debug(json.loads(m.data))
+            if "neural" in r:
                 debug[r["seq"]] = r
         elif topic == "drive/assist":
             if m.acc_active:
@@ -85,7 +90,7 @@ def observations(bag, frames, commands, out, messages, stamp):
             updates.append((t, "map", [topic.split("/")[-1], json.loads(m.data).get("content")]))
         elif topic == "sensors/config":
             updates.append((t, "config", json.loads(m.data)["vehicle"]["wheels"]))
-        elif topic == "planning/mppi":
+        elif topic == "planning/neural":
             answer = json.loads(m.data)
             if answer.get("kind") == "answer":
                 answers.append(answer)
@@ -96,7 +101,7 @@ def observations(bag, frames, commands, out, messages, stamp):
             updates.append((t, topic.split("/")[-1], m.data if math.isfinite(m.data) else None))
 
     if not debug:
-        raise ValueError("drive/debug에 mppi 제어권 정보가 없습니다")
+        raise ValueError("drive/debug에 신경망의 제어권 정보가 없습니다")
     # assist는 command 직후 같은 주기에 발행된다. 그 시각만 짝짓기에 쓰며 출력값은 비교용 파일에만 쓴다.
     seq = sorted(commands.values(), key=lambda c: c[0])
     pos = command_indices(seq, assists, debug)
@@ -112,11 +117,11 @@ def observations(bag, frames, commands, out, messages, stamp):
     ages, mismatch = [], 0
     for j, (_, c, ns, a) in enumerate(turns):
         log = debug.get(c["seq"])
-        if not log or log["mppi"].get("age_s") is None:
+        if not log or log["neural"].get("age_s") is None:
             continue
         if log["stamp_ns"] != ns:
             raise ValueError("명령 번호에 연결된 assist와 debug의 SDK 시각이 다릅니다")
-        want = c["sent"]-round(1e9*log["mppi"]["age_s"])
+        want = c["sent"]-round(1e9*log["neural"]["age_s"])
         i = bisect.bisect_right(scenes, want)
         nearest = min(range(max(0, i-1), min(i+1, delivered[j]+1)), key=lambda x: abs(scenes[x]-want))
         ages.append(abs(scenes[nearest]-want)/1e6)
@@ -186,7 +191,7 @@ def observations(bag, frames, commands, out, messages, stamp):
             has_map = a.lane_path_id in seen if a.lane_path_id else any(paths.values())
             ref = dict(t=t, u=c, stamp=ns, lane=a.lane_path_id, lateral=a.lateral_offset_m if a.lane_path_id else None,
                        width=a.lane_width_m if a.lane_path_id else None, mode=a.acc_mode, lead=a.lead_id,
-                       has_map=has_map, debug=log.get("mppi"), stop=log.get("stop", {}).get("reason"),
+                       has_map=has_map, debug=log.get("neural"), stop=log.get("stop", {}).get("reason"),
                        gap=a.lead_gap_m if a.lead_valid else None, a_des=a.accel_target_mps2,
                        winner=log.get("speed", {}).get("lead"), plan=log.get("prediction", {}).get("plan"))
             write(refs, ref)

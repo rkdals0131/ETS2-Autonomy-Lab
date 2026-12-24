@@ -14,11 +14,11 @@ What runs (all in ROS domain 72, discovery on localhost only, below normal prior
   file revision is copied to <out>/lanes/. With --recorded-map the recording itself supplies these files;
 - the planner: launcher.planner_command with the chosen switches (rules = the traffic rules switch), from
   ros2/install or the colcon install folder given with --install (an own build's);
-- with --mppi shadow: the planner's road MPPI child as the launcher's MPPI switch starts it (the CUDA
-  environment's python, --mppi-python), fed the axles, wheels and vehicle configuration from the bag
-  (replay_lib.MPPI_TOPICS) and the provider's scene file (180 m, as live); its answers on
-  /ets2/planning/mppi go to <out>/mppi.jsonl with their age on arrival, its own log to <out>/mppi-*.jsonl.gz;
-- with --mppi-samples: save answers, candidate paths and recorded /tf to <out>/foxglove (MCAP).
+- with --neural shadow: the planner's neural policy child as the launcher starts it (the CUDA
+  environment's python, --neural-python), fed the axles, wheels and vehicle configuration from the bag
+  (replay_lib.NEURAL_TOPICS) and the provider's scene file (180 m, as live); its answers on
+  /ets2/planning/neural go to <out>/neural.jsonl with their age on arrival, its own log to <out>/neural-*.jsonl.gz;
+- with --neural-samples: save answers, candidate paths and recorded /tf to <out>/foxglove (MCAP).
 - with --occupancy: the install's occupancy node on the bag's LiDAR range images and transforms
   (replay_lib.OCCUPANCY_TOPICS) and the lane file, its blocked_m and near grid in place of the recorded ones;
   its output in <out>/occupancy.log.
@@ -46,6 +46,9 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "apps" / "launcher"))
 sys.path.insert(0, str(HERE))
 import replay_lib as rl  # noqa: E402
+
+# replay.py --neural to the launcher's "driving" choice.
+NEURAL_CHOICES = {"off": "rules", "shadow": "neural-record"}
 
 DOMAIN_ID = 72
 DOTNET = ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
@@ -281,17 +284,17 @@ def use_install(install):
         sys.path[:] = [site] + [p for p in sys.path if not under(p, DEFAULT_INSTALL.resolve())]
 
 
-def planner_command(path_file, spec, event_name, extra, mppi="off", mppi_log_dir=None, offset=None):
+def planner_command(path_file, spec, event_name, extra, neural="off", neural_log_dir=None, offset=None):
     """The launcher's planner command line (apps/launcher/launcher.py planner_command): "rules" is its
     traffic rules switch exactly; another combination is the switch-off command plus those switches. offset:
-    the autopilot's (unit, value) for MPPI's speed rule (None: the launcher's default)."""
+    the autopilot's (unit, value) for the network's speed rule (None: the launcher's default)."""
     import launcher
     names = rl.switch_names(spec)
-    choices = {"mppi": mppi} | ({"offset_unit": offset[0], "offset_value": offset[1]} if offset else {})
+    choices = {"driving": NEURAL_CHOICES[neural]} | ({"offset_unit": offset[0], "offset_value": offset[1]} if offset else {})
     if names == list(rl.RULE_SWITCHES):
-        command = launcher.planner_command(path_file, choices | {"stops": True}, event_name, mppi_log_dir=mppi_log_dir)
+        command = launcher.planner_command(path_file, choices | {"stops": True}, event_name, neural_log_dir=neural_log_dir)
     else:
-        command = launcher.planner_command(path_file, choices | {"stops": False}, event_name, mppi_log_dir=mppi_log_dir)
+        command = launcher.planner_command(path_file, choices | {"stops": False}, event_name, neural_log_dir=neural_log_dir)
         for name in names:
             command += ["-p", f"{name}:=true"]
     for item in extra:
@@ -319,22 +322,22 @@ def main(argv=None):
     parser.add_argument("--install", default=str(DEFAULT_INSTALL),
                         help="the colcon install folder whose planner runs (default ros2/install, the launcher's; e.g. ros2/install-p18 of an own build)")
     parser.add_argument("--no-report", action="store_true", help="skip report.py at the end")
-    parser.add_argument("--mppi", choices=("off", "shadow"), default="off", help="the planner's road MPPI child beside it (shadow: answers recorded)")
-    parser.add_argument("--mppi-samples", action="store_true", help="save the MPPI Foxglove topics alongside recorded /tf in an MCAP bag")
+    parser.add_argument("--neural", choices=("off", "shadow"), default="off", help="the planner's neural policy child beside it (shadow: answers recorded)")
+    parser.add_argument("--neural-samples", action="store_true", help="save the neural policy's Foxglove topics alongside recorded /tf in an MCAP bag")
     parser.add_argument("--perception", action="store_true",
-                        help="also the recorded LiDAR occupancy: /ets2/perception/blocked_m (the obstacle stop) and, with --mppi, "
+                        help="also the recorded LiDAR occupancy: /ets2/perception/blocked_m (the obstacle stop) and, with --neural, "
                              "the recorded /ets2/perception/occupancy_near, or without it /ets2/perception/occupancy sent under that "
-                             "name (replay_lib.perception_mppi_inputs)")
+                             "name (replay_lib.perception_neural_inputs)")
     parser.add_argument("--occupancy", action="store_true",
                         help="instead of the recorded perception topics: the install's occupancy node on the bag's LiDAR range images and "
                              "transforms (replay_lib.OCCUPANCY_TOPICS), its blocked_m and near grid to the planner")
     parser.add_argument("--domain-id", type=int, default=DOMAIN_ID, help=f"the ROS domain of the replay and what it starts (default {DOMAIN_ID})")
-    parser.add_argument("--speed-offset", help="the autopilot's offset for MPPI's speed rule, e.g. 9%% or 10km/h (default: the recording's "
+    parser.add_argument("--speed-offset", help="the autopilot's offset for the network's speed rule, e.g. 9%% or 10km/h (default: the recording's "
                         "drive.log \"Driving armed\" line in force at --from, else the launcher's default)")
-    parser.add_argument("--mppi-python", help="the python that runs traj_policy.py mppi (default the launcher's, apps/learn/.venv-cuda)")
+    parser.add_argument("--neural-python", help="the python that runs traj_policy.py (default the launcher's, apps/learn/.venv-cuda)")
     args = parser.parse_args(argv)
-    if args.mppi_samples and args.mppi == "off":
-        parser.error("--mppi-samples requires --mppi shadow")
+    if args.neural_samples and args.neural == "off":
+        parser.error("--neural-samples requires --neural shadow")
     if args.occupancy and args.perception:
         parser.error("--occupancy replaces --perception's recorded topics: give one of them")
     if args.speed_offset:
@@ -367,12 +370,12 @@ def replay(args, recording, job, stop):
     if not planner_exe.is_file():
         sys.exit(f"no planner at {planner_exe} (--install: a colcon install folder with ets2_autonomy)")
     use_install(install)
-    if args.mppi != "off":
+    if args.neural != "off":
         import launcher
-        if args.mppi_python:
-            launcher.MPPI_PYTHON = Path(args.mppi_python).resolve()
-        if launcher.mppi_of({"mppi": args.mppi}) == "off":
-            sys.exit(f"no python for MPPI at {launcher.MPPI_PYTHON} (--mppi-python)")
+        if args.neural_python:
+            launcher.NEURAL_PYTHON = Path(args.neural_python).resolve()
+        if launcher.neural_mode({"driving": NEURAL_CHOICES[args.neural]}) == "off":
+            sys.exit(f"no python for the network at {launcher.NEURAL_PYTHON} (--neural-python)")
     lane_dir, lanes_dir = out / "lane", out / "lanes"
     lane_dir.mkdir(parents=True)
     lanes_dir.mkdir()
@@ -407,7 +410,7 @@ def replay(args, recording, job, stop):
     run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
            "play_from_ns": play_from, "play_to_ns": play_to, "rate": args.rate, "switches": rl.switch_names(args.switches),
            "switches_spec": args.switches, "params": args.param, "domain_id": args.domain_id, "priority": args.priority,
-           "install": str(install), "planner_exe": str(planner_exe), "mppi": args.mppi, "perception": args.perception, "occupancy": args.occupancy,
+           "install": str(install), "planner_exe": str(planner_exe), "neural": args.neural, "perception": args.perception, "occupancy": args.occupancy,
            "route_schedule": [{"t_ns": t, "clock": rl.clock_text(t), "file": p} for t, p in schedule],
            "started": time.strftime("%Y-%m-%d %H:%M:%S")}
     logs_root = recording.parent / "logs"
@@ -429,7 +432,7 @@ def replay(args, recording, job, stop):
     env = dict(os.environ)
     provider_command = [str(DOTNET), str(provider_dll), "--game", args.game, "--follow", "--snapshot", "-",
                         "--route", str(route_file), "--out", str(lane_file),
-                        "--scene-radius-m", "180" if args.mppi != "off" else "0"]
+                        "--scene-radius-m", "180" if args.neural != "off" else "0"]
     run["recorded_map"] = args.recorded_map
     run["provider_command"] = None if args.recorded_map else provider_command
     provider_log = open(out / "provider.log", "w", encoding="utf-8", newline="\n")
@@ -482,13 +485,13 @@ def replay(args, recording, job, stop):
     rclpy.init(domain_id=args.domain_id)
     node = rclpy.create_node("ets2_replay")
     qos = QoSProfile(depth=10)
-    inputs = dict(rl.INPUT_TOPICS, **(rl.MPPI_TOPICS if args.mppi != "off" else {}))
+    inputs = dict(rl.INPUT_TOPICS, **(rl.NEURAL_TOPICS if args.neural != "off" else {}))
     if args.perception:
-        inputs.update(rl.PERCEPTION_TOPICS, **(rl.perception_mppi_inputs(bag_topics(bag)) if args.mppi != "off" else {}))
+        inputs.update(rl.PERCEPTION_TOPICS, **(rl.perception_neural_inputs(bag_topics(bag)) if args.neural != "off" else {}))
         run["near_grid"] = next((t for t in inputs if rl.PERCEPTION_AS.get(t, t) == rl.NEAR_GRID), None)
     latched_topics = ["/ets2/vehicle/configuration"]
-    if args.mppi != "off":
-        latched_topics += list(rl.MPPI_LATCHED)
+    if args.neural != "off":
+        latched_topics += list(rl.NEURAL_LATCHED)
     if args.occupancy:
         inputs.update(rl.OCCUPANCY_TOPICS, **rl.OCCUPANCY_LATCHED)
         latched_topics += list(rl.OCCUPANCY_LATCHED)
@@ -505,19 +508,19 @@ def replay(args, recording, job, stop):
     output_lock = threading.Lock()
     tree = {}
     counts = {topic: 0 for topic in rl.OUTPUT_TOPICS}
-    outputs_wanted = list(rl.OUTPUT_TOPICS) + ([rl.MPPI_OUTPUT] if args.mppi != "off" else [])
-    mppi_log = open(out / "mppi.jsonl", "w", encoding="utf-8", newline="\n") if args.mppi != "off" else None
+    outputs_wanted = list(rl.OUTPUT_TOPICS) + ([rl.NEURAL_OUTPUT] if args.neural != "off" else [])
+    neural_log = open(out / "neural.jsonl", "w", encoding="utf-8", newline="\n") if args.neural != "off" else None
 
     preview = None
-    if args.mppi_samples:
+    if args.neural_samples:
         import rosbag2_py as bag2
         from rclpy.serialization import serialize_message
         from rclpy.qos import ReliabilityPolicy
 
-        samples_topic = "/ets2/planning/mppi_samples"
+        samples_topic = "/ets2/planning/neural_samples"
         preview = bag2.SequentialWriter()
         preview.open(bag2.StorageOptions(uri=str(out / "foxglove"), storage_id="mcap"), bag2.ConverterOptions("cdr", "cdr"))
-        for i, topic in enumerate((rl.MPPI_OUTPUT, samples_topic, "/tf"), 1):
+        for i, topic in enumerate((rl.NEURAL_OUTPUT, samples_topic, "/tf"), 1):
             kind = rl.OCCUPANCY_TOPICS["/tf"] if topic == "/tf" else "std_msgs/msg/String"
             preview.create_topic(bag2.TopicMetadata(id=i, name=topic, type=kind, serialization_format="cdr"))
         counts[samples_topic] = 0
@@ -530,7 +533,7 @@ def replay(args, recording, job, stop):
                     preview.write(samples_topic, serialize_message(m), now)
                     counts[samples_topic] += 1
 
-    def on_mppi(m):
+    def on_neural(m):
         # Its age on arrival on the planner's steady clock (QueryPerformanceCounter, as perf_counter_ns), what
         # drive_speed would see; the trajectory left out.
         arrived = time.perf_counter_ns()
@@ -540,10 +543,10 @@ def replay(args, recording, job, stop):
         now = clock.now_ns()
         fields["t_ns"] = now
         with output_lock:
-            counts[rl.MPPI_OUTPUT] = counts.get(rl.MPPI_OUTPUT, 0) + 1
+            counts[rl.NEURAL_OUTPUT] = counts.get(rl.NEURAL_OUTPUT, 0) + 1
             if preview is not None and now is not None:
-                preview.write(rl.MPPI_OUTPUT, serialize_message(m), now)
-            mppi_log.write(json.dumps(fields) + "\n")
+                preview.write(rl.NEURAL_OUTPUT, serialize_message(m), now)
+            neural_log.write(json.dumps(fields) + "\n")
 
     def record(topic, fields):
         now = clock.now_ns()
@@ -573,8 +576,8 @@ def replay(args, recording, job, stop):
         node.create_subscription(get_message(rl.OUTPUT_TOPICS["/ets2/planning/activate"]), "/ets2/planning/activate",
                                  lambda m: record("/ets2/planning/activate", {"data": int(m.data)}), qos),
     ]
-    if mppi_log:
-        subscriptions.append(node.create_subscription(get_message("std_msgs/msg/String"), rl.MPPI_OUTPUT, on_mppi, qos))
+    if neural_log:
+        subscriptions.append(node.create_subscription(get_message("std_msgs/msg/String"), rl.NEURAL_OUTPUT, on_neural, qos))
     if preview is not None:
         sample_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         subscriptions.append(node.create_subscription(get_message("std_msgs/msg/String"), samples_topic, on_samples, sample_qos))
@@ -583,11 +586,11 @@ def replay(args, recording, job, stop):
     spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
 
-    command = planner_command(lane_file, args.switches, stop.name, args.param, args.mppi, out, offset)
+    command = planner_command(lane_file, args.switches, stop.name, args.param, args.neural, out, offset)
     run["planner_command"] = command
     planner_env = install_environment(env, install)
-    if mppi_log:
-        # Only this replay's MPPI process signals the end of CUDA warm-up. A short
+    if neural_log:
+        # Only this replay's neural policy process signals the end of CUDA warm-up. A short
         # replay can otherwise end before the first request gets through.
         import _winapi
         warm_name = "Local\\ETS2AutonomyLab.Warm." + uuid.uuid4().hex
@@ -609,7 +612,7 @@ def replay(args, recording, job, stop):
     if args.occupancy:
         occupancy_command = ["ros2", "run", "ets2_autonomy", "occupancy", "--stop-event", stop.name, "--ros-args",
                              "-p", f"path_file:={lane_file}", "-p", "lidar_input:=range/compressed"]
-        if args.mppi == "shadow":
+        if args.neural == "shadow":
             occupancy_command += ["-p", "use_shadow_trajectory:=true"]
         run["occupancy_command"] = occupancy_command
         occupancy_log = open(out / "occupancy.log", "w", encoding="utf-8", newline="\n")
@@ -644,7 +647,7 @@ def replay(args, recording, job, stop):
         for topic, data in first.items():
             publishers[topic].publish(data)
         run["latched"] = sorted(first)
-    reader = bag_reader(bag, set(inputs) | ({"/tf"} if args.mppi_samples else set()) | (set(MAP_FILES) if args.recorded_map else set()))
+    reader = bag_reader(bag, set(inputs) | ({"/tf"} if args.neural_samples else set()) | (set(MAP_FILES) if args.recorded_map else set()))
     reader.seek(play_from)
     late = []
     late_log = open(out / "late.jsonl", "w", encoding="utf-8", newline="\n")
@@ -652,13 +655,13 @@ def replay(args, recording, job, stop):
     print(f"replay {rl.clock_text(play_from)} - {rl.clock_text(play_to)} ({(play_to - play_from) / 1e9:.0f} s) at x{args.rate}, "
           f"switches {args.switches}", flush=True)
     try:
-        if mppi_log:
+        if neural_log:
             start = time.monotonic()
             while _winapi.WaitForSingleObject(warm_event, 250) == _winapi.WAIT_TIMEOUT:
                 if planner.poll() is not None or (occupancy and occupancy.poll() is not None):
-                    raise RuntimeError("a replay node exited during MPPI warm-up (see planner.log and occupancy.log)")
+                    raise RuntimeError("a replay node exited during the network's warm-up (see planner.log and occupancy.log)")
                 if time.monotonic() - start > 600:
-                    raise RuntimeError("MPPI warm-up did not finish within 600 s (see mppi-*.log)")
+                    raise RuntimeError("the network's warm-up did not finish within 600 s (see neural-*.log)")
             run["warm_wait_s"] = round(time.monotonic() - start, 3)
         clock.start()
         if provider:
@@ -740,8 +743,8 @@ def replay(args, recording, job, stop):
         if preview is not None:
             preview.close()
         outputs.close()
-        if mppi_log:
-            mppi_log.close()
+        if neural_log:
+            neural_log.close()
             _winapi.CloseHandle(warm_event)
         late_log.close()
         status_log.close()

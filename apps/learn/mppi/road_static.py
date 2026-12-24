@@ -12,11 +12,15 @@ import gzip
 import json
 import math
 from pathlib import Path
+import sys
 
 import numpy as np
 import torch
 
 from . import near, planner, road, road_toll, scene
+
+sys.path.append(str(Path(__file__).resolve().parents[3]/"tools"))
+import recorded_names  # noqa: E402
 
 
 def load(folder, at, seconds):
@@ -32,7 +36,7 @@ def load(folder, at, seconds):
         target += 86400
     if target >= end:
         raise ValueError(f"{at} outside replay")
-    with (folder / "mppi.jsonl").open(encoding="utf8") as f:
+    with recorded_names.result(folder, "neural.jsonl").open(encoding="utf8") as f:
         times = {r["t"]: r["t_ns"] / 1e9 - r["arrive_age_ms"] * run["rate"] / 1e3
                  for r in map(json.loads, f) if r.get("kind") == "answer" and r.get("controls")}
     first = min((t for t in times if start <= times[t] < end), key=lambda t: abs(times[t] - target))

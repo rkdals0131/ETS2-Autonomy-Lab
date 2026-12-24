@@ -9,10 +9,14 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 from mcap.reader import make_reader
 from mcap_ros2.decoder import DecoderFactory
+
+sys.path.append(str(Path(__file__).resolve().parents[3]/"tools"))
+import recorded_names  # noqa: E402
 
 
 def series(folder):
@@ -28,7 +32,7 @@ def series(folder):
                 row = json.loads(msg.data)
                 if "stamp_ns" not in row:
                     continue
-                mp = row.get("mppi", {})
+                mp = recorded_names.debug(row).get("neural", {})
                 rows.append((row["stamp_ns"] * 1e-9, row.get("speed", {}).get("v", np.nan),
                              mp.get("accel") if mp.get("why") == "drives" else np.nan))
     return np.asarray(rows, float), np.asarray(steering, float)

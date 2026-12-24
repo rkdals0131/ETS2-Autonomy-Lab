@@ -177,7 +177,7 @@ def runs_report(rows, title):
     out = head + ["", md(["phase", "runs", "total s", "per run s", "% of " + ("process" if "process" in sums else "loop")], table)]
     pols = [r["policy"] for r in rows if r["policy"]]
     if pols:
-        setup = ("startup", "import_torch", "load_model", "mppi_warm")
+        setup = ("startup", "import_torch", "load_model", "policy_warm")
         keys = [k for k in setup if any(k in p for p in pols)]
         keys += ["wait", "parse", "policy", "tensorize", "forward", "rows", "write", "dump"]
         calls = sum(p.get("calls", 0) for p in pols)

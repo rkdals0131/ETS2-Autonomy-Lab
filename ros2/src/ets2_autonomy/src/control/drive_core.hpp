@@ -53,12 +53,12 @@ struct DriveInput {
     const prediction::PlannedPaths* planned=nullptr;
     bool direct=false;
     bool replay_pre_546c216=false; // Historical RoadMppi replay only.
-    mppi::Settings policy_settings;
-    const mppi::State& policy;
+    neural::Settings policy_settings;
+    const neural::State& policy;
     const std::vector<TrafficObject>& actors;
     DriveMap* map=nullptr;
     DriveTiming* timing=nullptr; // 실행 시간 계측 전용
-    DriveInput(const mppi::State& state,const std::vector<TrafficObject>& traffic):policy(state),actors(traffic) {}
+    DriveInput(const neural::State& state,const std::vector<TrafficObject>& traffic):policy(state),actors(traffic) {}
 
     double ego_x=0,ego_y=0,ego_z=0,ego_yaw=0,speed=0,acceleration=0,steering_applied=0;
     KinematicAxles axles{3.158,0};
@@ -94,7 +94,7 @@ struct DriveOutput {
     DriveCommand command;
     std::string release,detail,log;
     std::optional<bool> zone_ended;
-    mppi::Why why=mppi::Why::Off;
+    neural::Why why=neural::Why::Off;
     double age_s=INFINITY,request=NAN,direct_target=NAN;
     bool held=false;
     AccMpc::Output acc;

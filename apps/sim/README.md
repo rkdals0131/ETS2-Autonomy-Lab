@@ -81,7 +81,7 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 | `--static-world <띠.objects.bin>` | 지도에 놓인 고정 물체. 트럭이나 트레일러가 닿으면 주행을 끝낸다. |
 | `--no-near-grid` | 고정 물체와의 접촉만 보고 가상 라이다 격자는 만들지 않는다. |
 
-`sim_city`, `closed_loop.py`, `vec_eval.py`의 MPPI·V3 교사·V3 주행은 `--ets2-parity`가 기본이다. 10 Hz로 정책에 요청하고 응답은 48 ms 뒤, 차량 명령은 18 ms 뒤부터 적용한다. 자동 가속 입력은 없다. 규칙 스택은 자체 정지 해제 판단을 따른다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
+`sim_city`, `closed_loop.py`, `vec_eval.py`의 Python MPPI·V3 교사·V3 주행은 `--ets2-parity`가 기본이다. 10 Hz로 정책에 요청하고 응답은 48 ms 뒤, 차량 명령은 18 ms 뒤부터 적용한다. 자동 가속 입력은 없다. 규칙 스택은 자체 정지 해제 판단을 따른다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
 
 [가상 시계](src/city/policy_clock.hpp)는 작업 중 들어온 장면 중에서 가장 최근 것만 보관한다. 추론을 시작할 수 있는 시각부터 지연을 계산하고 제어기는 원래 장면 시각부터 응답 나이를 계산한다. 실제 GPU 실행 시간은 처리량에만 영향을 준다. `metrics.json`의 `policy.age_ms`는 직접 제어가 적용된 프레임의 나이별 건수, `policy.dropped`는 대기 중 교체된 장면 수다. `episode.jsonl`의 `powertrain`은 SDK 기어, rpm, 적용 스로틀, 적용 브레이크, 리타더 단계, 엔진 브레이크, 경사각(rad) 순이다.
 
@@ -101,7 +101,7 @@ apps\learn\.venv-cuda\Scripts\python apps/sim/python/city_strips.py objects --ma
 
 [고정 물체](src/city/static_world.hpp)는 바닥에서 0.5~4 m 높이만 차체와 견준다. 연석은 넘어가고, 표지나 고깔처럼 밀리는 물체는 `metrics.json`의 `static_world.knocked`에 남기고 지나간다. 벽에 닿으면 `collision`에 물체의 종류, 이름, 지도 번호를 적는다. 미래를 갈라 보는 `run_branches`도 같은 판정을 쓴다.
 
-[가상 라이다](src/city/near_sensor.hpp)는 게임의 라이다 3대와 같은 자리, 각도, 5 Hz로 광선을 쏘고, 게임과 같은 [점유 분석](../../ros2/src/ets2_autonomy/src/perception/occupancy.hpp)으로 격자를 만든다. 철망과 나뭇잎은 광선의 절반이 통과한다. 격자는 MPPI의 `near` 입력과 규칙 주행의 장애물 정지에 들어간다. V3 신경망의 입력에는 격자가 없으므로 `city_vec` 묶음 실행은 접촉만 판정한다.
+[가상 라이다](src/city/near_sensor.hpp)는 게임의 라이다 3대와 같은 자리, 각도, 5 Hz로 광선을 쏘고, 게임과 같은 [점유 분석](../../ros2/src/ets2_autonomy/src/perception/occupancy.hpp)으로 격자를 만든다. 철망과 나뭇잎은 광선의 절반이 통과한다. 격자는 Python MPPI의 `near` 입력과 규칙 주행의 장애물 정지에 들어간다. V3 신경망의 입력에는 격자가 없으므로 `city_vec` 묶음 실행은 접촉만 판정한다.
 
 ## 녹화와 SIL 대조
 
@@ -117,7 +117,7 @@ apps/learn/.venv-cuda/Scripts/python.exe apps/sim/python/bag_parity.py --screen
 - `--checkpoint 모델.pt --branches 1`은 뒤차가 관측된 방향지시 사건에서 두 차량을 차로에 투영한다. 뒤차의 목표 속도는 관측 초기 속도로 놓는다.
   첫 사건의 16후보를 두 교통 성향에서 38초씩 실행한다. 다른 차량, 신호 위상과 운전자 입력까지 복원하지는 않는다.
 - `summary.json`의 연결률은 차로 폭 안 거리 대비 지도 검사에 통과한 구간 거리다. `--pre-546c216 녹화폴더명`은 해당 구버전 녹화에만 당시 차로 채택 규칙을 쓴다.
-- 새 V3 녹화는 `bridge/recordings/logs/mppi`의 gzip 로그와 원본 체크포인트를 함께 보관한다. 응답별 입력을 복원해 `local.policy_replay`에 선택 일치율을 남긴다.
+- 신경망이 운전한 녹화는 `bridge/recordings/logs/neural`의 gzip 로그와 원본 체크포인트를 함께 보관한다. 응답별 입력을 복원해 `local.policy_replay`에 선택 일치율을 남긴다.
 - `--check-high-speed`는 8초 고속 속도와 관절각 RMSE가 각각 0.694 m/s, 0.0044 rad 이내인지 검사한다. 비교할 때 녹화 구성을 고정한다.
 - 실주행 로그의 `wall_infer_ms`는 전송과 대기를 포함한다. `cuda_ms`는 그래프 실행 구간이며 `upload_ms`, `download_ms`는 별도다. `vram_alloc_mb`와 `vram_reserved_mb`는 PyTorch 할당기의 MiB 값이다. Windows 공유 메모리 사용량은 별도로 확인한다.
 - 명령 만료 시 `/diagnostics`의 `drive_commands.trace_epoch_seq_sent_ns_at_ns_stage`에서 에포크, 명령 번호, 발행·사건 시각(steady ns), 처리 단계를 읽는다. 최근 최대 512개 사건을 발행 주기마다 비운다. 수신 전 유실과 진단 자체의 누락은 구분할 수 없다.
@@ -149,7 +149,7 @@ $out = 'apps/sim/out/replay-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 
 - 기본 `logged`는 진단에 기록된 응답 나이로 마지막으로 소비한 장면을 찾는다. 나머지 주기에는 주기 시작 전 완료된 응답을 넣는다. `delivered`는 모든 주기에서 송신 시각 이전에 추론을 끝낸 최신 응답을 사용한다. 두 경우 모두 주기 시작은 직전 계산 시간과 최소 간격 17 ms로 추정한다. 정확한 ROS 콜백 시각과 무장 전 차로 검색 시각은 남아 있지 않다.
 - 재생 결과 각 행의 `zone`은 정지 거리다. `why=zone_detour`에는 정지 대기도 포함된다. 실제 우회 호출은 `detour.call`의 `hold`, `plan`, `handover`로 구분한다. 호출 없이 주행 궤적을 받은 주기는 `none`이고 호출과 궤적이 모두 없으면 `detour`가 null이다. `barrier_stop`은 차단기 정지 입력, `trajectory_ready`는 그 주기에 반환된 궤적 유무다. 기록된 장애물 정지점은 원래 계획기에서 왔으므로 이 재생으로 장애물 검출의 정확성을 판정할 수 없다.
-- `comparison.json`의 `all`은 도로 주행 명령 전체다. 우선순위에 따라 파일이 아직 기록되지 않은 차로, 우회 정지, 정지 차량 보호, 차로 반폭 초과를 나눠 싣고 나머지를 `normal`로 구분한다. 파일은 있으나 진입할 차로가 없는 탐색 구간도 포함한다. 진단이 있는 주기에서 게이트를, 양쪽 모두 직접 제어인 경우에만 조향 목표와 가속 요청을 대조한다. 두 기록에는 조향 연결 후의 목표가 없어 `debug.mppi.steer`와 최종 릴레이 명령 `steering`을 따로 비교한다.
+- `comparison.json`의 `all`은 도로 주행 명령 전체다. 우선순위에 따라 파일이 아직 기록되지 않은 차로, 우회 정지, 정지 차량 보호, 차로 반폭 초과를 나눠 싣고 나머지를 `normal`로 구분한다. 파일은 있으나 진입할 차로가 없는 탐색 구간도 포함한다. 진단이 있는 주기에서 게이트를, 양쪽 모두 직접 제어인 경우에만 조향 목표와 가속 요청을 대조한다. 두 기록에는 조향 연결 후의 목표가 없어 `debug.neural.steer`와 최종 릴레이 명령 `steering`을 따로 비교한다.
 - `CityRecordedDrive`는 두 원본이 있을 때 CTest에서 자동으로 다시 추출하고 `delivered` 조건으로 검사한다. 학습용 Python 환경에 설치된 NumPy, mcap, mcap-ros2-support를 사용한다. 원본이 없는 환경에서는 이 시험만 건너뛴다.
 
 ## 녹화한 구간을 정책으로 다시 달리기
@@ -181,5 +181,5 @@ pixi run python $loop run --plan $plan --out $out --jobs 1 --summary-only
 pixi run python $loop summary --plan $plan --out $out --route-root .
 ```
 
-`--resident-mppi`는 정책 예열을 재사용한다. 원본이 필요한 경우 `--summary-only`를 빼고 새 경로를 쓴다. 화면 관찰은 [워크벤치](../../tools/catalog/README.md)를 사용한다.
+`--resident-neural`는 정책 예열을 재사용한다. 원본이 필요한 경우 `--summary-only`를 빼고 새 경로를 쓴다. 화면 관찰은 [워크벤치](../../tools/catalog/README.md)를 사용한다.
 통신·정책 오류는 실행 실패다. 충돌·교착·이탈은 주행 결과에 포함한다. 종료 사유와 [GPS 완주](../../docs/learning/README.md)를 구분하고, 시간은 공통 완주에서만 비교한다.

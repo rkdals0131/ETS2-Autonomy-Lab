@@ -167,14 +167,14 @@ End DriveSession::session(double set_speed) {
             std::cout<<"Game state back after "<<std::chrono::duration<double>(now-*stale_since).count()<<" s"<<std::endl;stale_since.reset();
             previous=now; // the controllers' dt skips the hitch
         }
-        control::DriveInput input(mppi_state,frame.actors);
+        control::DriveInput input(neural_state,frame.actors);
         input.settings=*settings;input.axes=enabled_axes;
         input.now=now;input.signal_t=signal_t(now);
         input.dt=std::chrono::duration<double>(now-previous).count();previous=now;
         input.t=std::chrono::duration<double>(now-started).count();
         input.ground_truth=ground_truth;input.resident=resident;input.pilot_mode=pilot_mode;input.cruise_engage=cruise_engage;
         input.brake_pulse=cruise_button.brakes(acc,cruise_speed(frame));
-        input.set_speed=set_speed;input.direct=mppi_drive;input.policy_settings=mppi_settings;
+        input.set_speed=set_speed;input.direct=neural_drive;input.policy_settings=neural_settings;
         input.map=&*lane_source;
         input.preview_on=preview_on.load();input.preview_deceleration=preview_deceleration.load();
         input.cap_on=junction_cap_on.load();input.paths_on=junction_paths_on.load();input.conflicts_on=turn_conflicts_on.load();

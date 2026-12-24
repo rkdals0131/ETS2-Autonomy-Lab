@@ -1,12 +1,12 @@
 /// 검증 수준: 통합 시험
-// MPPI in drive_speed (control/mppi_drive.hpp, control/direct_control.hpp) and the planner's MPPI child
-// (planner/mppi_child.hpp): the answer message both sides share, the fallback rules and the controls'
+// The neural policy in drive_speed (control/neural_drive.hpp, control/direct_control.hpp) and the planner's neural policy child
+// (planner/neural_child.hpp): the answer message both sides share, the fallback rules and the controls'
 // application, with values worked out by hand.
 #include "control/lane_change_log.hpp"
 #include "control/lcc_state.hpp"
 #include "control/policy_drive.hpp"
 #include "control/traj_reference.hpp"
-#include "planner/mppi_child.hpp"
+#include "planner/neural_child.hpp"
 #include <gtest/gtest.h>
 #include <array>
 #include <chrono>
@@ -24,8 +24,8 @@ nlohmann::json answer(const std::string& mode="drive") {
     return nlohmann::json::parse(R"({"kind":"answer","mode":")"+mode+R"(","stamp_ns":1000000000,"t":5.0,"solve_ms":31.5,"branch":"lane/go","lever":0,
         "controls":{"dt":0.1,"steer":[0.0,0.2,0.4],"accel":[0.5,-1.0,-9.0]}})");
 }
-mppi::Frame driving() {
-    mppi::Frame f;
+neural::Frame driving() {
+    neural::Frame f;
     f.drive=f.answer=f.planner_drive=f.child_alive=true;f.answer_age_s=.1;
     f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
     return f;
@@ -33,9 +33,9 @@ mppi::Frame driving() {
 } // namespace
 
 /// @brief 명령 표본 사이의 보간과 마지막 시점 이후 처리
-TEST(MppiDrive,ControlsBetweenAndPastTheSteps) {
+TEST(NeuralDrive,ControlsBetweenAndPastTheSteps) {
     std::string why;
-    const auto a=mppi::answer_from(answer(),why);
+    const auto a=neural::answer_from(answer(),why);
     ASSERT_TRUE(a) << why;
     EXPECT_EQ(a->branch,"lane/go");EXPECT_EQ(a->stamp_ns,1000000000);EXPECT_DOUBLE_EQ(a->solve_ms,31.5);
     // 0.05 s: halfway from 0 to 0.2, slope 0.2/0.1 = 2 units/s, the first request.
@@ -53,53 +53,53 @@ TEST(MppiDrive,ControlsBetweenAndPastTheSteps) {
     EXPECT_DOUBLE_EQ(direct_steer({1.3,0,0}),1.0);EXPECT_DOUBLE_EQ(direct_steer({-1.3,0,0}),-1.0);
 }
 
-/// @brief 유효하지 않은 MPPI 응답 거부
-TEST(MppiDrive,InvalidAnswers) {
+/// @brief 유효하지 않은 신경망 응답 거부
+TEST(NeuralDrive,InvalidAnswers) {
     std::string why;
     auto m=answer();m["controls"]["steer"]=nlohmann::json::array({0.0});
-    EXPECT_FALSE(mppi::answer_from(m,why));EXPECT_EQ(why,"invalid controls");
+    EXPECT_FALSE(neural::answer_from(m,why));EXPECT_EQ(why,"invalid controls");
     m=answer();m["controls"]["dt"]=0;
-    EXPECT_FALSE(mppi::answer_from(m,why));
+    EXPECT_FALSE(neural::answer_from(m,why));
     m=answer();m["controls"]["accel"]=nlohmann::json::array();
-    EXPECT_FALSE(mppi::answer_from(m,why));
+    EXPECT_FALSE(neural::answer_from(m,why));
     m=answer();m.erase("controls");
-    EXPECT_FALSE(mppi::answer_from(m,why));EXPECT_EQ(why,"no controls");
+    EXPECT_FALSE(neural::answer_from(m,why));EXPECT_EQ(why,"no controls");
     m=answer();m.erase("stamp_ns");
-    EXPECT_FALSE(mppi::answer_from(m,why));
-    EXPECT_FALSE(mppi::answer_from(nlohmann::json::parse(R"({"kind":"child","state":"exited"})"),why));
+    EXPECT_FALSE(neural::answer_from(m,why));
+    EXPECT_FALSE(neural::answer_from(nlohmann::json::parse(R"({"kind":"child","state":"exited"})"),why));
 }
 
 /// @brief 제어 권한과 응답 유효성의 판단 순서 확인
-TEST(MppiDrive,GateOrder) {
-    const mppi::Settings s;   // 0.3 s
-    using W=mppi::Why;
-    EXPECT_EQ(mppi::gate(driving(),s),W::Drives);
-    auto f=driving();f.answer_age_s=.3;EXPECT_EQ(mppi::gate(f,s),W::Drives);
-    f.answer_age_s=.31;EXPECT_EQ(mppi::gate(f,s),W::Stale);
-    f.answer_age_s=-1;EXPECT_EQ(mppi::gate(f,s),W::Stale);
-    f.answer_age_s=NAN;EXPECT_EQ(mppi::gate(f,s),W::Stale);
-    f=driving();f.drive=false;EXPECT_EQ(mppi::gate(f,s),W::Off);
+TEST(NeuralDrive,GateOrder) {
+    const neural::Settings s;   // 0.3 s
+    using W=neural::Why;
+    EXPECT_EQ(neural::gate(driving(),s),W::Drives);
+    auto f=driving();f.answer_age_s=.3;EXPECT_EQ(neural::gate(f,s),W::Drives);
+    f.answer_age_s=.31;EXPECT_EQ(neural::gate(f,s),W::Stale);
+    f.answer_age_s=-1;EXPECT_EQ(neural::gate(f,s),W::Stale);
+    f.answer_age_s=NAN;EXPECT_EQ(neural::gate(f,s),W::Stale);
+    f=driving();f.drive=false;EXPECT_EQ(neural::gate(f,s),W::Off);
     // A fresh plan must not steer away from the assigned booth.
-    f=driving();f.toll_plaza=true;EXPECT_EQ(mppi::gate(f,s),W::TollPlaza);
-    f.toll_plaza=false;EXPECT_EQ(mppi::gate(f,s),W::Drives);
-    f=driving();f.child_alive=false;f.answer=false;EXPECT_EQ(mppi::gate(f,s),W::ChildExit);
-    f=driving();f.invalid=true;EXPECT_EQ(mppi::gate(f,s),W::Invalid);
-    f=driving();f.answer=false;EXPECT_EQ(mppi::gate(f,s),W::NoAnswer);
-    f=driving();f.planner_drive=false;EXPECT_EQ(mppi::gate(f,s),W::NotDriveMode);
-    f=driving();f.acc_run=false;EXPECT_EQ(mppi::gate(f,s),W::AccOff);
-    f=driving();f.acc_mpc=false;EXPECT_EQ(mppi::gate(f,s),W::AccNotMpc);
-    f=driving();f.acc_emergency=true;EXPECT_EQ(mppi::gate(f,s),W::AccEmergency);
-    f=driving();f.lcc=false;EXPECT_EQ(mppi::gate(f,s),W::LccOff);
-    f=driving();f.driver_steering=true;EXPECT_EQ(mppi::gate(f,s),W::DriverSteering);
-    f=driving();f.relative_steering=false;EXPECT_EQ(mppi::gate(f,s),W::AbsoluteSteering);
-    f=driving();f.steering_feedback=false;EXPECT_EQ(mppi::gate(f,s),W::NoSteeringFeedback);
+    f=driving();f.toll_plaza=true;EXPECT_EQ(neural::gate(f,s),W::TollPlaza);
+    f.toll_plaza=false;EXPECT_EQ(neural::gate(f,s),W::Drives);
+    f=driving();f.child_alive=false;f.answer=false;EXPECT_EQ(neural::gate(f,s),W::ChildExit);
+    f=driving();f.invalid=true;EXPECT_EQ(neural::gate(f,s),W::Invalid);
+    f=driving();f.answer=false;EXPECT_EQ(neural::gate(f,s),W::NoAnswer);
+    f=driving();f.planner_drive=false;EXPECT_EQ(neural::gate(f,s),W::NotDriveMode);
+    f=driving();f.acc_run=false;EXPECT_EQ(neural::gate(f,s),W::AccOff);
+    f=driving();f.acc_mpc=false;EXPECT_EQ(neural::gate(f,s),W::AccNotMpc);
+    f=driving();f.acc_emergency=true;EXPECT_EQ(neural::gate(f,s),W::AccEmergency);
+    f=driving();f.lcc=false;EXPECT_EQ(neural::gate(f,s),W::LccOff);
+    f=driving();f.driver_steering=true;EXPECT_EQ(neural::gate(f,s),W::DriverSteering);
+    f=driving();f.relative_steering=false;EXPECT_EQ(neural::gate(f,s),W::AbsoluteSteering);
+    f=driving();f.steering_feedback=false;EXPECT_EQ(neural::gate(f,s),W::NoSteeringFeedback);
     // A stale answer is reported before the driver's own takeover reasons.
-    f=driving();f.answer_age_s=1;f.driver_steering=true;EXPECT_EQ(mppi::gate(f,s),W::Stale);
+    f=driving();f.answer_age_s=1;f.driver_steering=true;EXPECT_EQ(neural::gate(f,s),W::Stale);
 }
 
 /// @brief 수신 메시지에 맞춰 최신 제어 상태 갱신
-TEST(MppiDrive,StateFollowsTheMessages) {
-    mppi::State st;
+TEST(NeuralDrive,StateFollowsTheMessages) {
+    neural::State st;
     st.receive(answer());
     ASSERT_TRUE(st.answer);EXPECT_TRUE(st.child_alive);EXPECT_FALSE(st.invalid);
     // A child that exits drops the answer in use.
@@ -113,36 +113,36 @@ TEST(MppiDrive,StateFollowsTheMessages) {
     EXPECT_TRUE(st.invalid);EXPECT_FALSE(st.answer);
     st.receive(answer());EXPECT_FALSE(st.invalid);
     // The reason is said when it changes only.
-    EXPECT_TRUE(st.changed(mppi::Why::Stale));EXPECT_FALSE(st.changed(mppi::Why::Stale));EXPECT_TRUE(st.changed(mppi::Why::Drives));
+    EXPECT_TRUE(st.changed(neural::Why::Stale));EXPECT_FALSE(st.changed(neural::Why::Stale));EXPECT_TRUE(st.changed(neural::Why::Drives));
 }
 
 /// @brief 자식 프로세스의 응답을 제어 적용 판단까지 전달
-TEST(MppiDrive,ChildAnswerMessageReachesTheGate) {
-    // The child's line (traj_policy.py mppi) as the planner publishes it, read back by drive_speed.
+TEST(NeuralDrive,ChildAnswerMessageReachesTheGate) {
+    // The child's line (traj_policy.py) as the planner publishes it, read back by drive_speed.
     const std::string line=R"({"traj":[[0.0,0,0,0,8]],"lever":-1,"branch":"left/go","choice":4,"policy_log":"mppi-20261218-000000.jsonl.gz","policy_step":27,"solve_ms":28.4,"controls":{"dt":0.1,"steer":[0.1,0.1],"accel":[0.3]}})";
-    const auto m=MppiChild::answer_message(line,2000000000,7.5,2020000000,2045000000,"drive");
+    const auto m=NeuralChild::answer_message(line,2000000000,7.5,2020000000,2045000000,"drive");
     EXPECT_DOUBLE_EQ(m.at("solve_ms").get<double>(),25.0);EXPECT_DOUBLE_EQ(m.at("latency_ms").get<double>(),45.0);
     EXPECT_EQ(m.at("choice"),4);EXPECT_EQ(m.at("policy_step"),27);
     EXPECT_EQ(m.at("policy_log"),"mppi-20261218-000000.jsonl.gz");
     EXPECT_DOUBLE_EQ(m.at("child_ms").get<double>(),28.4);EXPECT_EQ(m.at("lever"),-1);
-    mppi::State st;st.receive(m);
+    neural::State st;st.receive(m);
     ASSERT_TRUE(st.answer);EXPECT_EQ(st.answer->branch,"left/go");EXPECT_EQ(st.answer->mode,"drive");
     auto f=driving();f.answer_age_s=double(2100000000-st.answer->stamp_ns)/1e9;
-    EXPECT_EQ(mppi::gate(f,{}),mppi::Why::Drives);
+    EXPECT_EQ(neural::gate(f,{}),neural::Why::Drives);
     // A line that is not JSON: an answer message with an error and no controls, which drive_speed rejects.
-    const auto broken=MppiChild::answer_message("Traceback",0,0,0,0,"drive");
+    const auto broken=NeuralChild::answer_message("Traceback",0,0,0,0,"drive");
     EXPECT_TRUE(broken.contains("error"));
     st.receive(broken);EXPECT_TRUE(st.invalid);
 }
 
 /// @brief 예측 궤적을 세계 좌표로 복원
-TEST(MppiDrive,AnswerPathInTheWorld) {
+TEST(NeuralDrive,AnswerPathInTheWorld) {
     // pose (100, 50) heading +y (pi/2): the row's x ahead is +y in the world, its y (left) is -x.
     auto m=answer();
     m["pose"]={100.0,50.0,std::numbers::pi/2};
     m["traj"]=nlohmann::json::parse("[[-0.1,-0.5,0,0,8],[0.0,0,0,0,8],[1.0,10,2,0,8],[1.0,20,0,0,8],[2.0,null,0,0,8]]");
     std::string why;
-    const auto a=mppi::answer_from(m,why);
+    const auto a=neural::answer_from(m,why);
     ASSERT_TRUE(a) << why;
     // The repeated time and the null row dropped.
     ASSERT_EQ(a->path.size(),3u);
@@ -150,22 +150,22 @@ TEST(MppiDrive,AnswerPathInTheWorld) {
     EXPECT_NEAR(a->path[2].t,1.0,1e-12);EXPECT_NEAR(a->path[2].x,98,1e-9);EXPECT_NEAR(a->path[2].y,60,1e-9);
     // Without a pose there is no path (the rows are in the pose's frame).
     m.erase("pose");
-    EXPECT_TRUE(mppi::answer_from(m,why)->path.empty());
+    EXPECT_TRUE(neural::answer_from(m,why)->path.empty());
 }
 
-/// @brief MPPI 차로 변경 중 차로 유지 제어가 계획 경로 추종
-TEST(MppiDrive,LaneKeptOnMppisPathDuringItsLaneChange) {
-    // A straight lane along +x, 3.5 m wide; MPPI's path moves 3.5 m left from x 40 to x 60 (0.175 m per m).
+/// @brief 신경망 차로 변경 중 차로 유지 제어가 계획 경로 추종
+TEST(NeuralDrive,LaneKeptOnNeuralsPathDuringItsLaneChange) {
+    // A straight lane along +x, 3.5 m wide; the neural policy's path moves 3.5 m left from x 40 to x 60 (0.175 m per m).
     std::vector<std::array<double,2>> xy;
     for(double x=-50;x<=300;x+=1) xy.push_back({x,0.0});
     LanePath lane(xy,3.5);
-    const std::vector<mppi::Answer::Point> path{{0,40,0},{1,50,1.75},{2,60,3.5},{3,80,3.5}};
+    const std::vector<neural::Answer::Point> path{{0,40,0},{1,50,1.75},{2,60,3.5},{3,80,3.5}};
     TrajReference ref;ref.project(lane,path);
     // At x 50: offset 1.75, heading atan(0.175); past x 60 the target lane's centre 3.5.
     const auto at=[&](double x) {return *ref.reference(lane.project(x,0,0,400).s);};
     EXPECT_NEAR(at(50).offset,1.75,1e-9);EXPECT_NEAR(at(50).heading,std::atan(.175),1e-9);
     EXPECT_NEAR(at(70).offset,3.5,1e-9);
-    // The truck at x 52, 2.1 m left (MPPI's path there: 2.1), heading 0.17: on the lane against MPPI's path, off it
+    // The truck at x 52, 2.1 m left (the neural policy's path there: 2.1), heading 0.17: on the lane against the neural policy's path, off it
     // against no merge (2.1 > 1.75).
     EXPECT_NEAR(at(52).offset,2.1,1e-9);
     const auto on_path=lane_fit(2.1,.17,at(52).offset,3.5,20);
@@ -175,14 +175,14 @@ TEST(MppiDrive,LaneKeptOnMppisPathDuringItsLaneChange) {
     LccState lost=kept;
     kept.update(true,true,true,false,on_path,false);lost.update(true,true,true,false,no_merge,false);
     EXPECT_EQ(kept.state,Lcc::Active);EXPECT_EQ(lost.state,Lcc::Search);
-    // LCC's own state is no gate reason: with the steering axis on, MPPI drives in both (no lcc_off).
-    EXPECT_EQ(mppi::gate(driving(),{}),mppi::Why::Drives);
+    // LCC's own state is no gate reason: with the steering axis on, the neural policy drives in both (no lcc_off).
+    EXPECT_EQ(neural::gate(driving(),{}),neural::Why::Drives);
     auto off=driving();off.lcc=false;
-    EXPECT_EQ(mppi::gate(off,{}),mppi::Why::LccOff);
+    EXPECT_EQ(neural::gate(off,{}),neural::Why::LccOff);
 }
 
 /// @brief 트럭 아래에서 끝나는 차로 구별
-TEST(MppiDrive,LaneEndsUnderTheTruck) {
+TEST(NeuralDrive,LaneEndsUnderTheTruck) {
     // A straight 200 m lane whose lane_end at s 100 merges into the lane on its left; the truck from s 90 to 110.
     LanePath lane(std::vector<std::array<double,2>>{{0,0},{200,0}},3.5);
     lane.lane_ends={{100,-1}};
@@ -200,17 +200,17 @@ TEST(MppiDrive,LaneEndsUnderTheTruck) {
     EXPECT_FALSE(lane_ends_under(lane,190,205,1,same));
 }
 
-/// @brief 특수 조작 중 MPPI 제어권 반환
-TEST(MppiDrive,ManeuversHandBack) {
-    using W=mppi::Why;
+/// @brief 특수 조작 중 신경망 제어권 반환
+TEST(NeuralDrive,ManeuversHandBack) {
+    using W=neural::Why;
     auto f=driving();f.make_room=true;
-    EXPECT_EQ(mppi::gate(f,{}),W::MakeRoom);EXPECT_STREQ(mppi::why_name(W::MakeRoom),"make_room");
+    EXPECT_EQ(neural::gate(f,{}),W::MakeRoom);EXPECT_STREQ(neural::why_name(W::MakeRoom),"make_room");
     f=driving();f.zone_detour=true;
-    EXPECT_EQ(mppi::gate(f,{}),W::ZoneDetour);EXPECT_STREQ(mppi::why_name(W::ZoneDetour),"zone_detour");
-    // The maneuver is named before the answer's problems: it drives whatever MPPI's state.
+    EXPECT_EQ(neural::gate(f,{}),W::ZoneDetour);EXPECT_STREQ(neural::why_name(W::ZoneDetour),"zone_detour");
+    // The maneuver is named before the answer's problems: it drives whatever the neural policy's state.
     f.child_alive=false;f.answer=false;
-    EXPECT_EQ(mppi::gate(f,{}),W::ZoneDetour);
-    f.drive=false;EXPECT_EQ(mppi::gate(f,{}),W::Off);
+    EXPECT_EQ(neural::gate(f,{}),W::ZoneDetour);
+    f.drive=false;EXPECT_EQ(neural::gate(f,{}),W::Off);
 }
 
 // The steering loop at standstill (plant rate 0.65 /s, no centering), applied 0, rate limit 0.5 /s, dt 0.02 s: one
@@ -228,9 +228,9 @@ std::optional<double> cycle(VirtualEps& eps,std::optional<double> lcc,std::optio
 } // namespace
 
 /// @brief 한 제어 주기에서 목표 조향 명령을 향해 한 번만 갱신
-TEST(SteerCycle,MppiDrivingStepsOnceTowardItsCommand) {
+TEST(SteerCycle,NeuralDrivingStepsOnceTowardItsCommand) {
     VirtualEps eps;
-    // LCC wishes +1, MPPI -1: one step toward -1 (two calls would leave the target at 0).
+    // LCC wishes +1, the neural policy -1: one step toward -1 (two calls would leave the target at 0).
     const auto u=cycle(eps,1.0,-1.0,std::nullopt);
     ASSERT_TRUE(u);
     EXPECT_NEAR(eps.target,-one_step,1e-12);
@@ -254,11 +254,11 @@ TEST(SteerCycle,LccAloneAndNobody) {
 /// @brief 제어권 반환과 특수 조작 중 조향 출력 확인
 TEST(SteerCycle,HandBackAndManeuvers) {
     VirtualEps eps;
-    // Two MPPI cycles toward -1 (-0.02), then LCC takes back toward +1 from MPPI's target: -0.01.
+    // Two neural policy cycles toward -1 (-0.02), then LCC takes back toward +1 from the neural policy's target: -0.01.
     (void)cycle(eps,1.0,-1.0,std::nullopt);(void)cycle(eps,1.0,-1.0,std::nullopt);
     (void)cycle(eps,1.0,std::nullopt,std::nullopt);
     EXPECT_NEAR(eps.target,-one_step,1e-12);
-    // A maneuver that starts in an MPPI cycle (zone detour) steps alone: toward +1, to 0.
+    // A maneuver that starts in a neural policy cycle (zone detour) steps alone: toward +1, to 0.
     (void)cycle(eps,1.0,-1.0,1.0);
     EXPECT_NEAR(eps.target,0,1e-12);
     // The maneuver wins whatever order the commands come in; a second step in the cycle does nothing.
@@ -294,11 +294,11 @@ TEST(DirectControl,SmoothSteeringHasAContinuousRate) {
     EXPECT_DOUBLE_EQ(u.steer,0);EXPECT_DOUBLE_EQ(u.rate,0);
 }
 
-// The 50 Hz chain of drive_speed's mppi_drive: an answer's smooth steering, held at a standstill (below 0.1 m/s,
+// The 50 Hz chain of drive_speed's neural_drive: an answer's smooth steering, held at a standstill (below 0.1 m/s,
 // the ACC's), joined where the command restarts, through VirtualEps (rate limit 0: its target is the command).
 namespace {
 constexpr double frame_dt=.02,standing=.1;
-struct MppiSteer {
+struct NeuralSteer {
     DirectHold hold;SteerJoin join;VirtualEps eps;int64_t stamp=-1;bool held_last=false;
     std::optional<double> frame(const DirectControl& c,int64_t answer,double age,double speed,double applied) {
         const auto now=c.smooth_at(age);
@@ -322,7 +322,7 @@ DirectControl controls(std::vector<double> steer,double accel) {
 TEST(DirectHold,StandingSteeringStaysWhereItIs) {
     // Standing with the brake request -0.5, answers every 0.1 s at -0.02 and +0.02 in turn, applied 0.05: the target
     // stays at 0.05 and the input at (0 + 0 * 0.05 + 6.5 * 0) / 0.65 = 0 (no centering at a standstill).
-    MppiSteer m;
+    NeuralSteer m;
     for(int k=0;k<50;++k) {
         const double w=(k/5)%2?.02:-.02;
         const auto u=m.frame(controls({w,w},-.5),k/5,frame_dt*(k%5),0,.05);
@@ -362,8 +362,8 @@ TEST(SteerJoin,NewAnswerBetweenStepsContinues) {
     EXPECT_FALSE(join.joining());
 }
 
-/// @brief MPPI와 차로 유지 제어 사이에서 조향 인계
-TEST(SteerJoin,HandoversBetweenMppiAndLcc) {
+/// @brief 신경망과 차로 유지 제어 사이에서 조향 인계
+TEST(SteerJoin,HandoversBetweenNeuralAndLcc) {
     VirtualEps eps;SteerJoin join;
     const auto cycle=[&](std::optional<double> lcc,std::optional<double> direct,double rate,std::optional<double> maneuver) {
         SteerCycle c;
@@ -372,7 +372,7 @@ TEST(SteerJoin,HandoversBetweenMppiAndLcc) {
         if(maneuver) c.want(SteerSource::Maneuver,*maneuver,0);
         return c.step(eps,join,.3,0,frame_dt,{});
     };
-    // MPPI at 0.3 heading up at 0.2 /s, then LCC (0.1): the first LCC frame's target 0.3 + 0.2 * 0.02 = 0.304, the input
+    // The neural policy at 0.3 heading up at 0.2 /s, then LCC (0.1): the first LCC frame's target 0.3 + 0.2 * 0.02 = 0.304, the input
     // (0.2 + 6.5 * (0.304 - 0.3)) / 0.65 at the applied 0.3.
     (void)cycle(.1,.3,.2,std::nullopt);(void)cycle(.1,.3,.2,std::nullopt);
     auto u=cycle(.1,std::nullopt,0,std::nullopt);
@@ -381,7 +381,7 @@ TEST(SteerJoin,HandoversBetweenMppiAndLcc) {
     // The gap 0.204 closes over max(0.2, 1.5 * 0.204 / 0.83) = 0.369 s: LCC's own after 19 frames.
     for(int n=1;n<=19;++n) (void)cycle(.1,std::nullopt,0,std::nullopt);
     EXPECT_DOUBLE_EQ(eps.target,.1);
-    // MPPI takes over at 0.3: it starts from LCC's 0.1.
+    // The neural policy takes over at 0.3: it starts from LCC's 0.1.
     (void)cycle(.1,.3,0,std::nullopt);
     EXPECT_NEAR(eps.target,.1,1e-12);
     // A maneuver steps unchanged, and LCC after it too; a cycle without a command forgets the last.
@@ -395,9 +395,9 @@ TEST(SteerJoin,HandoversBetweenMppiAndLcc) {
 }
 
 /// @brief 계획기 방향지시 명령의 유효 시간 확인
-TEST(MppiDrive,PlannersLeverWatch) {
-    const mppi::Settings s;   // 0.3 s
-    mppi::LeverWatch w;
+TEST(NeuralDrive,PlannersLeverWatch) {
+    const neural::Settings s;   // 0.3 s
+    neural::LeverWatch w;
     EXPECT_FALSE(w.at(0,s));
     auto a=answer();a["lever"]=-1;a["branch"]="left/go";
     w.receive(a);
@@ -412,27 +412,27 @@ TEST(MppiDrive,PlannersLeverWatch) {
 }
 
 /// @brief 차로 변경 요청부터 완료까지 같은 사건으로 기록
-TEST(LaneChangeLog,MppisChangeFromAskToEnd) {
+TEST(LaneChangeLog,NeuralsChangeFromAskToEnd) {
     lane_change_log::Log log;
     lane_change_log::Frame f;
-    f.t=10;f.planner=-1;f.planner_mppi=true;
+    f.t=10;f.planner=-1;f.planner_neural=true;
     auto lines=log.update(f);
-    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Lane change asked: left by MPPI");
+    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Lane change asked: left by the neural policy");
     f.t=10.2;f.lever=-1;f.lever_by=2;
     lines=log.update(f);
-    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Lane change left by MPPI: turn signal on, 0.20 s after the request");
-    EXPECT_EQ(log.json().at("by"),"mppi");EXPECT_DOUBLE_EQ(log.json().at("lever_on").get<double>(),10.2);
+    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Lane change left by the neural policy: turn signal on, 0.20 s after the request");
+    EXPECT_EQ(log.json().at("by"),"neural");EXPECT_DOUBLE_EQ(log.json().at("lever_on").get<double>(),10.2);
     f.t=13.2;f.started=true;f.changing=-1;
     lines=log.update(f);
     ASSERT_EQ(lines.size(),1u);
-    EXPECT_EQ(lines[0],"Lane change left by MPPI: lane in use switched to the target lane (the change started), 3.00 s after the turn signal");
-    // MPPI's lever back to 0 and the signal off while the change is under way: not over yet.
-    f.t=13.5;f.started=false;f.planner=0;f.planner_mppi=false;f.lever=0;
+    EXPECT_EQ(lines[0],"Lane change left by the neural policy: lane in use switched to the target lane (the change started), 3.00 s after the turn signal");
+    // The neural policy's lever back to 0 and the signal off while the change is under way: not over yet.
+    f.t=13.5;f.started=false;f.planner=0;f.planner_neural=false;f.lever=0;
     EXPECT_TRUE(log.update(f).empty());
     f.t=16;f.changing=0;f.ended=-1;
     lines=log.update(f);
     ASSERT_EQ(lines.size(),1u);
-    EXPECT_EQ(lines[0],"Lane change left by MPPI: done; asked at 10.00 s, turn signal +0.20 s, lane switched +3.20 s, ended +6.00 s");
+    EXPECT_EQ(lines[0],"Lane change left by the neural policy: done; asked at 10.00 s, turn signal +0.20 s, lane switched +3.20 s, ended +6.00 s");
     EXPECT_TRUE(log.json().is_null());
 }
 
@@ -450,18 +450,18 @@ TEST(LaneChangeLog,TreeDriverAndReFound) {
     EXPECT_EQ(log.update(f).at(0),"Lane change asked: left by the driver's turn signal");
     f.t=6;f.lever=0;f.lever_by=0;f.withdrawn=true;
     EXPECT_EQ(log.update(f).at(0),"Lane change left by the driver: withdrawn; asked at 5.00 s, turn signal +0.00 s, lane switched never, ended +1.00 s");
-    // MPPI's truck re-found in the right lane before drive_speed's change started; over when lever and request are off.
-    f.withdrawn=false;f.t=20;f.planner=1;f.planner_mppi=true;f.lever=1;f.lever_by=2;
+    // The neural policy's truck re-found in the right lane before drive_speed's change started; over when lever and request are off.
+    f.withdrawn=false;f.t=20;f.planner=1;f.planner_neural=true;f.lever=1;f.lever_by=2;
     const auto lines=log.update(f);
     ASSERT_EQ(lines.size(),2u);
-    EXPECT_EQ(lines[1],"Lane change right by MPPI: turn signal on, 0.00 s after the request");
+    EXPECT_EQ(lines[1],"Lane change right by the neural policy: turn signal on, 0.00 s after the request");
     f.t=22.5;f.refound=1;
-    EXPECT_EQ(log.update(f).at(0),"Lane change right by MPPI: lane in use switched to the target lane (the truck re-found in it while MPPI drives), 2.50 s after the turn signal");
+    EXPECT_EQ(log.update(f).at(0),"Lane change right by the neural policy: lane in use switched to the target lane (the truck re-found in it while the neural policy drives), 2.50 s after the turn signal");
     f.t=23;f.refound=0;f.planner=0;f.lever=0;
-    EXPECT_EQ(log.update(f).at(0),"Lane change right by MPPI: done; asked at 20.00 s, turn signal +0.00 s, lane switched +2.50 s, ended +3.00 s");
+    EXPECT_EQ(log.update(f).at(0),"Lane change right by the neural policy: done; asked at 20.00 s, turn signal +0.00 s, lane switched +2.50 s, ended +3.00 s");
     // Both went off with the end: the next request opens a new change.
     f.t=24;f.planner=1;
-    EXPECT_EQ(log.update(f).at(0),"Lane change asked: right by MPPI");
+    EXPECT_EQ(log.update(f).at(0),"Lane change asked: right by the neural policy");
 }
 
 /// @brief 방향지시가 계속 켜진 동안 새로운 변경 사건을 만들지 않음
@@ -484,8 +484,8 @@ TEST(LaneChangeLog,NoNewChangeWhileTheLeverStaysOn) {
 #ifdef _WIN32
 // A real child process (the environment's python): one answer per scene, then its exit is reported.
 /// @brief 자식 프로세스의 정상 응답 이후 종료 상태 전달
-TEST(MppiChildProcess,AnswersThenReportsItsExit) {
-    const auto dir=std::filesystem::temp_directory_path()/"mppi_child_test";
+TEST(NeuralChildProcess,AnswersThenReportsItsExit) {
+    const auto dir=std::filesystem::temp_directory_path()/"neural_child_test";
     std::filesystem::create_directories(dir);
     const auto script=dir/"one_answer.py";
     {
@@ -496,7 +496,7 @@ TEST(MppiChildProcess,AnswersThenReportsItsExit) {
     std::mutex m;std::condition_variable cv;std::vector<nlohmann::json> got;
     const auto steady=[] {return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());};
     {
-        MppiChild child({"python "+LineProcess::quote(script.string()),(dir/"child.log").string(),"shadow",60},
+        NeuralChild child({"python "+LineProcess::quote(script.string()),(dir/"child.log").string(),"shadow",60},
                         [&](const nlohmann::json& j) {std::lock_guard l(m);got.push_back(j);cv.notify_all();},steady);
         child.offer({{"t",0.25}},steady());
         std::unique_lock l(m);
@@ -515,12 +515,12 @@ TEST(MppiChildProcess,AnswersThenReportsItsExit) {
 
 /// 카셀에서 움직이는 앞차와 간격이 줄 때 외부 가속을 차단하고, 앞차가 멀어지면 가속 요청을 다시 허용한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
-TEST(MppiDrive,ClosingOnAMovingLeadInsideTheStandstillGap) {
+TEST(NeuralDrive,ClosingOnAMovingLeadInsideTheStandstillGap) {
     AccMpc::Input in;
     in.accel_max_mps2=1.2;in.ego_speed_mps=5.9;
     in.lead_valid=true;in.lead_gap_m=.4;in.lead_speed_mps=5.2;
     const auto apply=[&](double request) {
-        mppi::request(in,{0,0,request},AccMpc::Follow,in.lead_gap_m,in.lead_speed_mps,false,nullptr,0,3.);
+        neural::request(in,{0,0,request},AccMpc::Follow,in.lead_gap_m,in.lead_speed_mps,false,nullptr,0,3.);
         return in.accel_request_mps2;
     };
     EXPECT_LE(apply(1.2),-acc_leads::approach_mps2);
@@ -539,8 +539,8 @@ TEST(MppiDrive,ClosingOnAMovingLeadInsideTheStandstillGap) {
 
 /// @brief 강한 제동은 즉시 전달하고 일반 제동과 가속 복귀는 정해진 변화율로 잇는다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(MppiDrive,FirmBrakingPassesAtOnceAndTheRestIsEven) {
-    mppi::RequestJerk rise;
+TEST(NeuralDrive,FirmBrakingPassesAtOnceAndTheRestIsEven) {
+    neural::RequestJerk rise;
     EXPECT_DOUBLE_EQ(rise.update(.03,23.8,.02,false),.03);
     EXPECT_DOUBLE_EQ(rise.update(-4.,23.8,.02,false),-4.);
     // At 2.5 m/s^3 the 4.8 m/s^2 back to 0.8 takes 1.92 s.
@@ -556,7 +556,7 @@ TEST(MppiDrive,FirmBrakingPassesAtOnceAndTheRestIsEven) {
     }
     EXPECT_LT(top,0.);
     // From coasting, -2 m/s^2 is reached in half a second at 4 m/s^3.
-    mppi::RequestJerk brake;
+    neural::RequestJerk brake;
     brake.update(0.,15.,.02,false);
     for(frames=0,a=0;a>-2+1e-9 && frames<200;++frames) a=brake.update(-2.,15.,.02,false);
     EXPECT_NEAR(frames*.02,.5,.021);
@@ -570,26 +570,26 @@ TEST(MppiDrive,FirmBrakingPassesAtOnceAndTheRestIsEven) {
 
 /// @brief 정지선이나 앞차에 필요한 감속을 반응 거리를 뺀 거리로 구한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
-TEST(MppiDrive,TheLeadsNeedCountsTheReactionDistance) {
+TEST(NeuralDrive,TheLeadsNeedCountsTheReactionDistance) {
     AccMpc::Input in;
-    EXPECT_DOUBLE_EQ(mppi::lead_need(in),0.);
+    EXPECT_DOUBLE_EQ(neural::lead_need(in),0.);
     // 10 m/s to a standstill: 6 m of reaction, then 25 m at 2 m/s^2.
     in.lead_valid=true;in.ego_speed_mps=10.;in.lead_gap_m=acc_standstill_gap_m+31.;
-    EXPECT_NEAR(mppi::lead_need(in),2.,1e-9);
+    EXPECT_NEAR(neural::lead_need(in),2.,1e-9);
     in.lead_speed_mps=10.;
-    EXPECT_NEAR(mppi::lead_need(in),0.,1e-9);
+    EXPECT_NEAR(neural::lead_need(in),0.,1e-9);
     in.lead_accel_mps2=-3.;
-    EXPECT_NEAR(mppi::lead_need(in),3.,1e-9);
+    EXPECT_NEAR(neural::lead_need(in),3.,1e-9);
 }
 
 /// 회전 중 대기선이 갑자기 앞차보다 가까워지면 기존 가속을 제동으로 바꾸고, 대기 해제 뒤 출발을 허용한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(MppiDrive,TurnWaitTakesPrecedenceOverAcceleration) {
+TEST(NeuralDrive,TurnWaitTakesPrecedenceOverAcceleration) {
     AccMpc::Input in;
     in.accel_max_mps2=1.2;in.ego_speed_mps=3.32;in.lead_valid=true;
     in.lead_gap_m=stop_line_lead(8.83,4.59,2.).gap;
     const auto apply=[&](double request,double margin) {
-        mppi::request(in,{0,0,request},in.ego_speed_mps>0?AccMpc::Stop:AccMpc::Hold,11.,5.61,false,nullptr,0,3.,margin);
+        neural::request(in,{0,0,request},in.ego_speed_mps>0?AccMpc::Stop:AccMpc::Hold,11.,5.61,false,nullptr,0,3.,margin);
         return in.accel_request_mps2;
     };
     EXPECT_NEAR(apply(1.08,2.),-2.46,.01);
@@ -604,9 +604,9 @@ TEST(MppiDrive,TurnWaitTakesPrecedenceOverAcceleration) {
 
 /// 두 어댑터가 같은 관측을 받으면 정지 조향 유지, 새 응답 연결, 제동과 제어권 복귀 결과가 같다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(MppiDrive,GameAndCityDirectCommands) {
-    mppi::State game,city;
-    mppi::DirectDrive drive[2];
+TEST(NeuralDrive,GameAndCityDirectCommands) {
+    neural::State game,city;
+    neural::DirectDrive drive[2];
     VirtualEps eps[2];
     AccMpc acc[2];
     const nlohmann::json pose={10,0,0};
@@ -626,9 +626,9 @@ TEST(MppiDrive,GameAndCityDirectCommands) {
         nlohmann::json reply={{"controls",{{"dt",.1},{"steer",{steer,steer+.04,steer}},{"accel",{accel,accel}}}},
                               {"traj",{{0.,0.,0.,0.,speed},{1.,speed,0.,0.,speed}}}};
         if(k==6) reply.erase("controls");
-        game.receive(MppiChild::answer_message(reply.dump(),t,0,t,t,"drive",pose));
-        mppi::receive_policy(city,reply,pose,t);
-        const auto reason=k==6?mppi::Why::Invalid:k==7?mppi::Why::Stale:k==8?mppi::Why::DriverSteering:mppi::Why::Drives;
+        game.receive(NeuralChild::answer_message(reply.dump(),t,0,t,t,"drive",pose));
+        neural::receive_policy(city,reply,pose,t);
+        const auto reason=k==6?neural::Why::Invalid:k==7?neural::Why::Stale:k==8?neural::Why::DriverSteering:neural::Why::Drives;
         AccMpc::Output pedals[2];
         std::optional<float> steering[2];
         double request[2]{};
@@ -644,14 +644,14 @@ TEST(MppiDrive,GameAndCityDirectCommands) {
             AccMpc::Input in;in.enable=true;in.ego_speed_mps=speed;in.set_speed_mps=k==0?0:15;in.accel_max_mps2=1;
             in.gear=5;in.engine_rpm=1100;
             if(drive[i].now) {
-                const auto adjusted=mppi::request(in,*drive[i].now,acc[i].output().mode,k==2?2.:INFINITY,0.,
+                const auto adjusted=neural::request(in,*drive[i].now,acc[i].output().mode,k==2?2.:INFINITY,0.,
                                                    k==1,k==3?&curve:nullptr,0.,3.);
                 EXPECT_EQ(adjusted.arrival_hold,k==1);
                 EXPECT_EQ(adjusted.vehicle_brake,k==2);
                 EXPECT_EQ(adjusted.curve_floor,k==3);
                 request[i]=in.accel_request_mps2;
             }
-            pedals[i]=mppi::actuators(acc[i].update(in,1+k*.1),true,true);
+            pedals[i]=neural::actuators(acc[i].update(in,1+k*.1),true,true);
         }
         EXPECT_EQ(steering[0],steering[1]);
         EXPECT_EQ(drive[0].join.target().steer,drive[1].join.target().steer);
@@ -673,21 +673,21 @@ TEST(MppiDrive,GameAndCityDirectCommands) {
 
 /// 사용 차로를 벗어나도 차로가 계속되면 유지하고 운전자 조향 또는 차로 끝에서만 다시 찾는다.
 /// [단위 시험](../../../../docs/requirements.md#req-ets-follow)
-TEST(MppiDrive,RetainedLaneUntilEndOrDriver) {
+TEST(NeuralDrive,RetainedLaneUntilEndOrDriver) {
     LanePath lane(std::vector<std::array<double,2>>{{0.,-4.5},{100.,-4.5}},4.5);
     lane.path_id=7;lane.end_reason="road_end";
     const auto local=[](double s){return s;};
-    EXPECT_TRUE(mppi::lane_frame(true,LaneFit{},true));
-    EXPECT_FALSE(mppi::lane_frame(false,LaneFit{},true));
-    EXPECT_FALSE(mppi::refind(lane,20,5,-1,false,local));
-    EXPECT_TRUE(mppi::refind(lane,20,5,-1,true,local));
-    EXPECT_TRUE(mppi::refind(lane,96,5,-1,false,local));
+    EXPECT_TRUE(neural::lane_frame(true,LaneFit{},true));
+    EXPECT_FALSE(neural::lane_frame(false,LaneFit{},true));
+    EXPECT_FALSE(neural::refind(lane,20,5,-1,false,local));
+    EXPECT_TRUE(neural::refind(lane,20,5,-1,true,local));
+    EXPECT_TRUE(neural::refind(lane,96,5,-1,false,local));
     // 062241: an aligned adjacent lane and a recovery are not divergent turns.
-    EXPECT_FALSE(mppi::diverged(2.69,.06,4.5,false));
-    EXPECT_FALSE(mppi::diverged(-6.13,.71,4.5,false));
-    EXPECT_FALSE(mppi::diverged(-3.85,-.65,4.5,true));
-    EXPECT_TRUE(mppi::diverged(-3.85,-.65,4.5,false));
-    mppi::Frame f;
+    EXPECT_FALSE(neural::diverged(2.69,.06,4.5,false));
+    EXPECT_FALSE(neural::diverged(-6.13,.71,4.5,false));
+    EXPECT_FALSE(neural::diverged(-3.85,-.65,4.5,true));
+    EXPECT_TRUE(neural::diverged(-3.85,-.65,4.5,false));
+    neural::Frame f;
     f.drive=true;f.no_lane=true;
-    EXPECT_EQ(mppi::gate(f,{}),mppi::Why::NoLane);
+    EXPECT_EQ(neural::gate(f,{}),neural::Why::NoLane);
 }

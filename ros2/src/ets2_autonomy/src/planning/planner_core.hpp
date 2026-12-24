@@ -2,10 +2,10 @@
 #include "control/defaults.hpp"
 #include "control/kinematic_axles.hpp"
 #include "control/lcc_state.hpp"
-#include "control/mppi_drive.hpp"
+#include "control/neural_drive.hpp"
 #include "planning/behavior.hpp"
 #include "planning/lane_files.hpp"
-#include "planning/mppi_scene.hpp"
+#include "planning/neural_scene.hpp"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -58,7 +58,7 @@ struct PlanningInput {
     driving_style::Values style=driving_style::brisk;
     DrivingParameters speed_settings;
     bool pilot_rule=true;
-    mppi::Settings lever_settings{1.0};
+    neural::Settings lever_settings{1.0};
     bool policy_drives=false,request_scene=false;
     // Where the executor holds the truck for crossing traffic, the provider's s on one of its paths.
     struct JunctionWait {long long path_id=0;double s=NAN;} junction_wait;
@@ -85,7 +85,7 @@ struct PlanningOutput {
 struct PlanningState {
     Context context;
 protected:
-    mppi::LeverWatch lever_watch_;
+    neural::LeverWatch lever_watch_;
     bool policy_requested_=false;
     double next_lanes_=0;
     std::pair<long long,int> read_for_{};

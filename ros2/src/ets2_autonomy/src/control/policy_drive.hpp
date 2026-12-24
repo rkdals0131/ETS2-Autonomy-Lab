@@ -1,10 +1,10 @@
 #pragma once
-#include "control/mppi_drive.hpp"
+#include "control/neural_drive.hpp"
 #include "control/curve_lead.hpp"
 #include "control/lcc_state.hpp"
 #include "control/traj_reference.hpp"
 
-namespace mppi {
+namespace neural {
 
 // Both adapters timestamp the observation, not the completion of inference.
 inline void receive_policy(State& state,nlohmann::json& reply,const nlohmann::json& pose,int64_t stamp_ns) {
@@ -161,4 +161,4 @@ inline Adjustments request(AccMpc::Input& in,const DirectControl::Now& now,uint8
     if(a>0 && mode==AccMpc::Hold) in.resume=true;
     return {guarded,hold,floored};
 }
-} // namespace mppi
+} // namespace neural

@@ -49,8 +49,8 @@ PLANNER_TOPICS = [
     # drive_speed's yard mode (S43): the plan it drives (C5 Trajectory, latched; empty when cancelled) and the
     # yard session's status (JSON, latched: 10 Hz while a task is under way, also in the standby).
     "/ets2/planning/yard_path", "/ets2/planning/yard_status",
-    # The road MPPI's answers with their solve times (JSON, 10 Hz with the launcher's MPPI switch on).
-    "/ets2/planning/mppi",
+    # The network's answers with their solve times (JSON, 10 Hz while the launcher has it on).
+    "/ets2/planning/neural",
 ]
 # Why the stack did what it did (P1-10), JSON in std_msgs/String: drive_speed's every 50 ms in a session
 # (the speed caps and the one that won, the steering, the lane against the provider's files, the stop
@@ -66,7 +66,7 @@ DEBUG_TOPICS = ["/ets2/drive/debug", "/ets2/planning/debug"]
 # minute raw, 97% of it the scene (32 versions a minute, 57 KB each), 0.17 MB in the zstd chunks.
 MAP_TOPICS = ["/ets2/map/lane_file/main", "/ets2/map/lane_file/left", "/ets2/map/lane_file/right",
               "/ets2/map/route", "/ets2/map/scene"]
-# The occupancy node's grid, its near grid (the cells the planner's MPPI near cost reads) and the distance
+# The occupancy node's grid, its near grid (the cells the network's near cost reads) and the distance
 # to the first unexplained obstacle on the path; the node publishes them only while it receives LiDAR
 # range images, the near grid only while it has a subscriber.
 PERCEPTION_TOPICS = ["/ets2/perception/occupancy", "/ets2/perception/occupancy_near", "/ets2/perception/blocked_m"]

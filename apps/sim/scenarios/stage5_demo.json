@@ -39,7 +39,7 @@
       "phase": 1,
       "policy": "v3",
       "dump": false,
-      "mppi_args": "",
+      "neural_args": "",
       "model": "apps/learn/runs/v3-stage4-b/v3/r0_s4/best.pt",
       "study": "adjacent-traffic"
     },
@@ -88,7 +88,7 @@
       "phase": 1,
       "policy": "v3",
       "dump": false,
-      "mppi_args": "",
+      "neural_args": "",
       "model": "apps/learn/runs/v3-stage4-b/v3/r0_s4/best.pt",
       "study": "adjacent-traffic"
     },
@@ -131,7 +131,7 @@
       "phase": 1,
       "policy": "v3",
       "dump": false,
-      "mppi_args": "",
+      "neural_args": "",
       "model": "apps/learn/runs/v3-stage4-b/v3/r0_s4/best.pt",
       "study": "lead-response"
     },
@@ -174,7 +174,7 @@
       "phase": 1,
       "policy": "v3",
       "dump": false,
-      "mppi_args": "",
+      "neural_args": "",
       "model": "apps/learn/runs/v3-stage4-b/v3/r0_s4/best.pt",
       "study": "lead-response"
     },
@@ -228,7 +228,7 @@
       "phase": 1,
       "dump": false,
       "route_kind": "own",
-      "mppi_args": "",
+      "neural_args": "",
       "case": "city",
       "study": "signal-start"
     }

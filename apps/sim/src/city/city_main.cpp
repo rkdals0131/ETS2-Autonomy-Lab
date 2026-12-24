@@ -16,7 +16,7 @@
 //             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
 //            [--route-ahead 120] [--lane-radius 80] [--object-radius 80]
-//             --traj-policy 사용 시 관측 범위의 기본값은 planning/mppi_scene.hpp의 policy_settings를 따른다.
+//             --traj-policy 사용 시 관측 범위의 기본값은 planning/neural_scene.hpp의 policy_settings를 따른다.
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
 //            [--commit-dirty 0|1 (with --commit: the tree had changes to tracked files)]
 //            [--provider-pipe <name> (a resident provider, map_lane_provider --follow --snapshot - --serve <name>, in place of a child)]

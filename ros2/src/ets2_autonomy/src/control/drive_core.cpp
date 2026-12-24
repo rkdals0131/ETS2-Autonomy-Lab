@@ -42,8 +42,8 @@ struct DriveEpoch {
     LeadTracker::Lead last_lead;
     StopPointBrake stop_brake;
     curve_lead::Gate curve_lead_gate;
-    bool mppi_curve_floor=false,mppi_arrival_hold=false;
-    mppi::RequestJerk mppi_jerk;
+    bool neural_curve_floor=false,neural_arrival_hold=false;
+    neural::RequestJerk neural_jerk;
     double next_lane_read=.5,next_limit_read=0,next_junction_read=0;
     long long limit_events_path=-1,junction_events_path=-1;
     double limit_said_s=NAN,limit_said_mps=NAN,last_stop_s=NAN;
@@ -55,10 +55,10 @@ struct DriveEpoch {
     bool was_on_lane=false,was_kept=false,keep_said=false;
     lane_change_log::Log change_log;
     double change_start_offset=0;
-    TrajReference mppi_ref;
-    bool mppi_ref_last=false,mppi_driving=false,lost_policy_road=false;
-    long long mppi_off_path=0;
-    mppi::DirectDrive direct;
+    TrajReference neural_ref;
+    bool neural_ref_last=false,neural_driving=false,lost_policy_road=false;
+    long long neural_off_path=0;
+    neural::DirectDrive direct;
     DriverSteering driver_stick;
     autopilot::StartSequence start_sequence;
     autopilot::Arrival arrival,park;
@@ -75,9 +75,9 @@ struct DriveEpoch {
     std::string file_problem;
     std::array<long long,3> file_ids{};
     bool files_checked=false;
-    mppi::Why last_why=mppi::Why::Off;
+    neural::Why last_why=neural::Why::Off;
     bool said=false;
-    bool changed(mppi::Why why) {
+    bool changed(neural::Why why) {
         const bool result=!said || last_why!=why;
         last_why=why;said=true;return result;
     }
@@ -126,7 +126,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     auto& turn_signals=owner.turn_signals;
     auto& junction_turns=owner.junction_turns;
     const auto& wanted_signal=frame.wanted_signal;
-    const auto& mppi_state=frame.policy;
+    const auto& neural_state=frame.policy;
     const auto& axles=frame.axles;
     const auto* settings=&frame.settings;
     const bool lcc=frame.axes&1,resident=frame.resident;
@@ -139,7 +139,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
         std::string problem;
         if(lane) try {frame.map->extend(junction_turns,*lane,lane_side);} catch(const std::exception& e) {moved=true;problem=e.what();}
         if(lane_side!=0 && problem.starts_with("Cannot open lane file ")) problem="side lane gone with the main reset";
-        const bool keep_lane=lane && mppi::keep_lane(*lane,moved,lane_side,driver_steering,mppi_ref_last,
+        const bool keep_lane=lane && neural::keep_lane(*lane,moved,lane_side,driver_steering,neural_ref_last,
                                                      rear[0],rear[1]);
         if(moved && lane_side==0 && is_no_lane_error(problem)) {
             if(problem!=file_problem) log<<"Lane file: "<<problem<<"; dropping path "<<lane->path_id<<'\n';
@@ -182,9 +182,9 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
             const auto [x,y]=rear;
             if(!target) return LaneChangeRequest::Target{};
             to=LateralController::update(*target,x,y,frame.ego_yaw,frame.speed,axles.wheelbase(),lateral_settings(*settings));
-            const bool requested=mppi::lane_control(mppi_state,mppi::age(mppi_state,stamp_ns(frame.now)),
-                                                    frame.policy_settings,mppi_driving,driver_steering) &&
-                                 mppi_state.answer->lever==side && wanted_signal==side;
+            const bool requested=neural::lane_control(neural_state,neural::age(neural_state,stamp_ns(frame.now)),
+                                                    frame.policy_settings,neural_driving,driver_steering) &&
+                                 neural_state.answer->lever==side && wanted_signal==side;
             const bool entered=turn_signals.by==2 && requested &&
                 entered_adjacent(*lane,*target,x,y,to.s,side);
             // 이미 진입한 경우 현재 진입각으로 두 번째 병합을 시작하지 않는다.
@@ -204,7 +204,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     if(change.wait_changed) log<<"Lane change to the "<<(lane_change.request<0?"left":"right")<<" waits: "<<lane_change.waiting<<'\n';
     result.change=change;
     if(change.start) {
-        result.change_length=planned.length;result.change_offset=to.offset;mppi_off_path=0;
+        result.change_length=planned.length;result.change_offset=to.offset;neural_off_path=0;
         merge=planned;change_start_offset=to.offset;
         lane=std::move(target);lane_side=returning?0:lane_change.changing;
         log<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"
@@ -213,8 +213,8 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     }
 
     // 직접 제어 중에는 운전자가 조향하거나 차로 끝을 지날 때에만 옆 차로를 다시 찾는다.
-    const bool mppi_ref_on=lane && mppi_driving && !mppi_state.invalid && mppi_state.answer && mppi_state.answer->path.size()>=2;
-    if(mppi_ref_on) {
+    const bool neural_ref_on=lane && neural_driving && !neural_state.invalid && neural_state.answer && neural_state.answer->path.size()>=2;
+    if(neural_ref_on) {
         const auto [x,y]=rear;
         const auto p=lane->project(x,y,std::max(0.0,lane->progress-30),lane->progress+100);
         if(p.d>lane->width/2) {
@@ -226,11 +226,11 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
             const bool refind=frame.replay_pre_546c216 ?
                 !(lane_change.changing && offset*change_start_offset>0 &&
                   std::abs(offset)<=std::abs(change_start_offset)+lane->width/2) :
-                mppi::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
+                neural::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
             std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
-            const auto& branch=mppi_state.answer->branch;
+            const auto& branch=neural_state.answer->branch;
             const bool lost=(branch=="v3-hybrid" || branch=="v3-raw") && !driver_steering &&
-                mppi::diverged(offset,frame.ego_yaw-lane->heading(p.s),lane->width,lane_change.changing!=0);
+                neural::diverged(offset,frame.ego_yaw-lane->heading(p.s),lane->width,lane_change.changing!=0);
             if((refind || lost) && frame.map) found=find_lane();
             if(lost) {
                 auto& fresh=found.first;
@@ -238,25 +238,25 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
                     log<<"V3: lost path "<<lane->path_id<<" at offset "<<offset<<" m, no aligned replacement\n";
                     lost_policy_road=true;
                     lane_problem="no lane: diverged from policy road";
-                    lane.reset();merge.reset();mppi_ref.clear();mppi_off_path=0;
+                    lane.reset();merge.reset();neural_ref.clear();neural_off_path=0;
                     return false;
                 }
                 merge.reset();
             }
             if(auto& [fresh,side]=found;fresh) {
                 result.refound=left_to;
-                log<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(left_to<0?"left":"right")<<" ("<<offset<<" m): lane in use path "
+                log<<"Neural policy: the truck left path "<<lane->path_id<<" to the "<<(left_to<0?"left":"right")<<" ("<<offset<<" m): lane in use path "
                          <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file ("<<(driver_steering?"the driver steers":lost?"diverged from road":"the lane ends under the truck")<<")"<<'\n';
-                lane=std::move(fresh);lane_side=side;result.lane_found=true;mppi_off_path=0;
-            } else if(mppi_off_path!=lane->path_id) {
-                mppi_off_path=lane->path_id;result.kept=true;
-                log<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(left_to<0?"left":"right")<<" ("<<offset<<" m): keeping it as the lane in use"
+                lane=std::move(fresh);lane_side=side;result.lane_found=true;neural_off_path=0;
+            } else if(neural_off_path!=lane->path_id) {
+                neural_off_path=lane->path_id;result.kept=true;
+                log<<"Neural policy: the truck left path "<<lane->path_id<<" to the "<<(left_to<0?"left":"right")<<" ("<<offset<<" m): keeping it as the lane in use"
                          <<(lane_change.changing?" (the lane change's target)":" (no lane change to that side under way)")<<'\n';
             }
-        } else mppi_off_path=0;
-        mppi_ref.project(*lane,mppi_state.answer->path);
-    } else {mppi_ref.clear();mppi_off_path=0;}
-    return mppi_ref_on;
+        } else neural_off_path=0;
+        neural_ref.project(*lane,neural_state.answer->path);
+    } else {neural_ref.clear();neural_off_path=0;}
+    return neural_ref_on;
 }
 
 void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,SteerCycle& steer_cycle,
@@ -289,7 +289,7 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
         const double hitch=trailer?frame.hitch:NAN;
         const double v=frame.speed;
         make_room.record(frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v);
-        // Not while MPPI drives: the reverse is decided on the wide turn's plan, which MPPI does not follow.
+        // Not while the neural policy drives: the reverse is decided on the wide turn's plan, which the neural policy does not follow.
         if((!room || !room->controlling()) && !direct.now) {
             const auto d=make_room.decide(session_t,frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v,junction.plan,junction.inside,junction.deciding,junction.turn,frame.actors);
             result.room_call=d.call;result.reverse_m=d.step_m;
@@ -388,9 +388,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     auto& planner_cap=owner.planner_cap;
     auto& travelled=owner.travelled;
     auto& mpc_points=result.mpc_points;
-    const auto& mppi_state=frame.policy;
-    const auto& mppi_settings=frame.policy_settings;
-    const bool mppi_drive=frame.direct;
+    const auto& neural_state=frame.policy;
+    const auto& neural_settings=frame.policy_settings;
+    const bool neural_drive=frame.direct;
     const auto* settings=&frame.settings;
     const auto now=frame.now;
     const auto now_ns=stamp_ns(now);
@@ -428,10 +428,10 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(!acc) speed_pid.integral=0;
     const int signal=frame.lever && std::abs(*frame.lever)==1?*frame.lever:0;
     const auto wanted_signal=frame.wanted_signal;
-    const bool mppi_ref_on=update_lane(owner,frame,result,log,rear,signal,driver_steering);
+    const bool neural_ref_on=update_lane(owner,frame,result,log,rear,signal,driver_steering);
     if(lane) lost_policy_road=false;
     const auto ref_at=[&](double s) {
-        if(mppi_ref_on) if(const auto r=mppi_ref.reference(s)) return *r;
+        if(neural_ref_on) if(const auto r=neural_ref.reference(s)) return *r;
         return merge?merge->at(s):LaneMerge::Reference{0,0,0};
     };
     // ---- The frame's set speed (cruise speed, speed limit; the limits ahead below, with the
@@ -481,7 +481,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     auto& junction=result.junction;
     const bool cap_on=frame.cap_on,paths_on=frame.paths_on,conflicts_on=frame.conflicts_on;
     toll_plaza=false;
-    if(lane && (cap_on || paths_on || conflicts_on || mppi_drive || frame.zone)) {
+    if(lane && (cap_on || paths_on || conflicts_on || neural_drive || frame.zone)) {
         if(frame.map && (session_t>=next_junction_read || lane->path_id!=junction_events_path)) {
             next_junction_read=session_t+.25;junction_events_path=lane->path_id;
             junction_events=frame.map->spans(lane_side,lane->path_id);
@@ -519,15 +519,15 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         const auto [rear_x,rear_y]=rear;
         goal=LateralController::update(*lane,rear_x,rear_y,frame.ego_yaw,frame.speed,axles.wheelbase(),lateral_settings(*settings));
         remaining=goal.remaining;
-        // MPPI handed back while LCC steered on its path: LCC merges onto the lane in use from where the truck is.
-        if(mppi::handback(mppi_ref_last,mppi_ref_on,lcc_state,merge,goal.s,goal.offset,goal.heading_error,frame.speed)) {
-            log<<"MPPI handed back: LCC merges onto path "<<lane->path_id<<" over "<<merge->length<<" m from "<<goal.offset<<" m"
+        // The neural policy handed back while LCC steered on its path: LCC merges onto the lane in use from where the truck is.
+        if(neural::handback(neural_ref_last,neural_ref_on,lcc_state,merge,goal.s,goal.offset,goal.heading_error,frame.speed)) {
+            log<<"Neural policy handed back: LCC merges onto path "<<lane->path_id<<" over "<<merge->length<<" m from "<<goal.offset<<" m"
                      <<(lane_change.changing?std::string(" (the lane change to the ")+(lane_change.changing<0?"left":"right")+" goes on)":std::string())<<'\n';
         }
-        // On the lane (the merge's path during a merge or lane change, MPPI's while it drives) and settled in it.
+        // On the lane (the merge's path during a merge or lane change, the neural policy's while it drives) and settled in it.
         fit=lane_fit(goal.offset,goal.heading_error,ref_at(goal.s).offset,lane->width,frame.speed);
     }
-    mppi_ref_last=mppi_ref_on;
+    neural_ref_last=neural_ref_on;
     // The autopilot drives: LCC keeps its lane while the truck still overlaps it and the lane goes on.
     const bool keep=pilot_mode && pilot_started && frame.speed>steer_watch.settings.standing_mps && (!lane || goal.remaining>0);
     const auto lcc_step=lcc_machine.update(lcc,bool(lane),resident,driver_steering,fit,result.lane_found,keep);
@@ -535,8 +535,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(lcc_step.merge_reset) merge.reset();
     else if(lcc_step.merge_start) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.speed);
     if(merge && merge->done(goal.s)) merge.reset();
-    const bool policy_settled=lane_change.changing && mppi_ref_on && fit.settled &&
-        mppi::lane_control(mppi_state,mppi::age(mppi_state,stamp_ns(frame.now)),frame.policy_settings,mppi_driving,driver_steering);
+    const bool policy_settled=lane_change.changing && neural_ref_on && fit.settled &&
+        neural::lane_control(neural_state,neural::age(neural_state,stamp_ns(frame.now)),frame.policy_settings,neural_driving,driver_steering);
     const auto change_ended=lane_change.finish(merge.has_value(),lcc_state==Lcc::Active,policy_settled);
     if(change_ended.side && !change_ended.interrupted) merge.reset();
     result.previous_lcc=previous_lcc;result.change_ended=change_ended;
@@ -558,8 +558,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     } else if(result.lane_found && merge) log<<"LCC: new lane (path "<<lane->path_id<<"); merging over "<<merge->length<<" m from "<<goal.offset<<" m"<<'\n';
     // Start mode: a fixed lane that the truck left is not coming back.
     if(lcc_state==Lcc::Search && lane && !resident && !acc) throw std::runtime_error("LCC lane reference lost; releasing assistance");
-    const bool steering=lcc_state==Lcc::Active,lane_frame=mppi::lane_frame(bool(lane),fit,steering);
-    if(!steering && !mppi_driving) eps.reset();
+    const bool steering=lcc_state==Lcc::Active,lane_frame=neural::lane_frame(bool(lane),fit,steering);
+    if(!steering && !neural_driving) eps.reset();
     LaneMerge::Reference reference{0,0,0};
     double wheel_angle=0,wheel_rate=0;
     if(lane) {
@@ -812,10 +812,10 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         start_done=start_sequence.done() && pilot_started;
         if(pilot_started && hold_release.start_pending()) pilot_wait="acc_hold";
         // Nobody steering while driving: LCC steers, yields to the driver's stick, the driver steers off the lane,
-        // or MPPI steered the last frame.
+        // or the neural policy steered the last frame.
         if(pilot_started) {
             std::vector<std::string> lines;
-            const bool steered=lcc && (lcc_state==Lcc::Active || lcc_state==Lcc::Yield || driver_steering || mppi_driving);
+            const bool steered=lcc && (lcc_state==Lcc::Active || lcc_state==Lcc::Yield || driver_steering || neural_driving);
             steer_out=steer_watch.update(session_t,steered,frame.speed,no_lane,lines);
             for(const auto& line:lines) log<<line<<'\n';
             if(steer_out.resumed) hold_release.start();
@@ -890,11 +890,11 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     last_lead=lead;
     const bool at_destination_stop=!zone_override && lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==stop_reason::destination;
     const bool at_lane_end=lead_id==lane_end_id && lane;
-    // MPPI (control/mppi_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
-    const auto& mppi_now=direct.now;
-    if(!mppi_drive) {direct.now.reset();direct.why=mppi::Why::Off;}
+    // The neural policy (control/neural_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
+    const auto& neural_now=direct.now;
+    if(!neural_drive) {direct.now.reset();direct.why=neural::Why::Off;}
     else {
-        mppi::Frame f;
+        neural::Frame f;
         // LCC search alone is normal, including the policy's all-zero stop.
         // Settle on the provider's path before the lanes fan out. The
         // obstacle/zone detour guard remains limited to the plaza itself.
@@ -905,28 +905,28 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         f.zone_detour=zone_drive && zone_drive->controlling();
         f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;
         f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.steering_applied);
-        const auto why=direct.select(f,mppi_state,now_ns,mppi_settings,zone_holding);
-        const std::string branch=f.answer?mppi_state.answer->branch:std::string();
+        const auto why=direct.select(f,neural_state,now_ns,neural_settings,zone_holding);
+        const std::string branch=f.answer?neural_state.answer->branch:std::string();
         if(changed(why)) {
-            if(mppi_now) log<<"MPPI drives: branch "<<branch<<", answer "<<std::lround(f.answer_age_s*1000)<<" ms old"<<'\n';
+            if(neural_now) log<<"Neural policy drives: branch "<<branch<<", answer "<<std::lround(f.answer_age_s*1000)<<" ms old"<<'\n';
             else {
-                log<<"MPPI does not drive: "<<mppi::why_name(why);
-                if(why==mppi::Why::Stale) log<<" (answer "<<std::lround(f.answer_age_s*1000)<<" ms old, at most "<<std::lround(mppi_settings.max_age_s*1000)<<")";
-                else if(why==mppi::Why::ChildExit && !mppi_state.child_error.empty()) log<<" ("<<mppi_state.child_error<<")";
-                else if(why==mppi::Why::Invalid) log<<" ("<<mppi_state.invalid_why<<")";
+                log<<"Neural policy does not drive: "<<neural::why_name(why);
+                if(why==neural::Why::Stale) log<<" (answer "<<std::lround(f.answer_age_s*1000)<<" ms old, at most "<<std::lround(neural_settings.max_age_s*1000)<<")";
+                else if(why==neural::Why::ChildExit && !neural_state.child_error.empty()) log<<" ("<<neural_state.child_error<<")";
+                else if(why==neural::Why::Invalid) log<<" ("<<neural_state.invalid_why<<")";
                 log<<"; the ACC and LCC drive"<<'\n';
             }
         }
-        dbg.mppi={{"why",mppi::why_name(why)},{"age_s",f.answer?nlohmann::json(std::round(f.answer_age_s*1000)/1000):nlohmann::json()},{"branch",branch}};
-        if(mppi_now) {
-            dbg.mppi["steer"]=direct_steer(*mppi_now);dbg.mppi["accel"]=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
-            dbg.mppi["solve_ms"]=std::isfinite(mppi_state.answer->solve_ms)?nlohmann::json(mppi_state.answer->solve_ms):nlohmann::json();
+        dbg.neural={{"why",neural::why_name(why)},{"age_s",f.answer?nlohmann::json(std::round(f.answer_age_s*1000)/1000):nlohmann::json()},{"branch",branch}};
+        if(neural_now) {
+            dbg.neural["steer"]=direct_steer(*neural_now);dbg.neural["accel"]=direct_accel(*neural_now,direct_brake_max_mps2,style.accel_mps2);
+            dbg.neural["solve_ms"]=std::isfinite(neural_state.answer->solve_ms)?nlohmann::json(neural_state.answer->solve_ms):nlohmann::json();
         }
     }
-    mppi_driving=mppi_now.has_value();
+    neural_driving=neural_now.has_value();
     // The message's float32 inputs and int8 retarder step take values already clamped to
     // their range (steering [-1, 1], pedals [0, 1], step 0..5: virtual_eps, speed_pid, acc_mpc).
-    // The relative steering's commands (LCC, MPPI, a maneuver below) step VirtualEps once, after the maneuvers.
+    // The relative steering's commands (LCC, the neural policy, a maneuver below) step VirtualEps once, after the maneuvers.
     SteerCycle steer_cycle;
     command.steering=steering?float(steering_target):0.f;
     if(steering && settings->relative_steering) {
@@ -934,8 +934,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         steer_cycle.want(SteerSource::Lcc,steering_target,steering_rate);
     } else if(!steering && steer_out.hold_wheel && lcc && !driver_steering)
         command.steering=float(wheel_hold_input(settings->relative_steering,frame.steering_applied,frame.speed));
-    if(const auto held=direct.steer(steer_cycle,mppi_state,frame.speed,frame.steering_applied,style.accel_mps2))
-        dbg.mppi["held"]=*held;
+    if(const auto held=direct.steer(steer_cycle,neural_state,frame.speed,frame.steering_applied,style.accel_mps2))
+        dbg.neural["held"]=*held;
     // The PID (speed_pid.hpp); the MPC below replaces its pedals.
     const auto effort=speed_pid.update(speed_target,frame.speed,dt,
         {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});
@@ -964,32 +964,32 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // Falling back to a gap has to end before the lane beside does: the comfortable braking of a curve.
         in.set_speed_brakes=lane_change.making_gap;
         in.set_speed_down_mps2=in.set_speed_brakes?std::max(style.set_speed_down_mps2,style.curve_braking_mps2):style.set_speed_down_mps2;
-        if(mppi_now) {
+        if(neural_now) {
             // 유효한 신호 정지선으로 HOLD 중이면 정책의 양의 요청만으로 출발하지 않는다.
             // 신호 해제나 운전자 입력으로 들어온 재출발 요청은 보존한다.
             const bool signal_hold=acc_mode_last==AccMpc::Hold && !in.resume && !zone_override && !turn_wait &&
                 lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==stop_reason::traffic_light;
             const bool waiting_for_turn=turn_wait && !zone_override && lead_id==stop_point_id;
-            const auto adjusted=mppi::request(in,*mppi_now,acc_mode_last,dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,
+            const auto adjusted=neural::request(in,*neural_now,acc_mode_last,dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,
                 pilot_mode && acc_run && (at_destination_stop || at_lane_end),clead_active?&clead:nullptr,
                 settings->curve_early_s,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg),
                 waiting_for_turn?settings->stop_margin_m:NAN);
             if(signal_hold) {
                 in.resume=false;
                 in.accel_request_mps2=std::min(0.,in.accel_request_mps2);
-                dbg.mppi["signal_hold"]=true;
+                dbg.neural["signal_hold"]=true;
             }
             const bool urgent=adjusted.vehicle_brake || adjusted.curve_floor || waiting_for_turn || signal_hold ||
-                acc_mode_last==AccMpc::Emergency || mppi::lead_need(in)>acc_leads::approach_mps2;
-            in.accel_request_mps2=mppi_jerk.update(in.accel_request_mps2,frame.speed,dt,urgent);
-            if(adjusted.vehicle_brake) dbg.mppi["vehicle_brake"]=in.accel_request_mps2;
-            if(adjusted.arrival_hold) dbg.mppi["arrival_hold"]=true;
-            if(adjusted.curve_floor) dbg.mppi["curve_floor"]=in.accel_request_mps2;
-            if(adjusted.arrival_hold && !mppi_arrival_hold) log<<"MPPI: holding at arrival"<<'\n';
-            if(adjusted.curve_floor!=mppi_curve_floor) log<<"MPPI curve braking: "<<(adjusted.curve_floor?"on":"off")<<'\n';
-            mppi_arrival_hold=adjusted.arrival_hold;mppi_curve_floor=adjusted.curve_floor;
+                acc_mode_last==AccMpc::Emergency || neural::lead_need(in)>acc_leads::approach_mps2;
+            in.accel_request_mps2=neural_jerk.update(in.accel_request_mps2,frame.speed,dt,urgent);
+            if(adjusted.vehicle_brake) dbg.neural["vehicle_brake"]=in.accel_request_mps2;
+            if(adjusted.arrival_hold) dbg.neural["arrival_hold"]=true;
+            if(adjusted.curve_floor) dbg.neural["curve_floor"]=in.accel_request_mps2;
+            if(adjusted.arrival_hold && !neural_arrival_hold) log<<"Neural policy: holding at arrival"<<'\n';
+            if(adjusted.curve_floor!=neural_curve_floor) log<<"Neural policy curve braking: "<<(adjusted.curve_floor?"on":"off")<<'\n';
+            neural_arrival_hold=adjusted.arrival_hold;neural_curve_floor=adjusted.curve_floor;
         } else {
-            mppi_curve_floor=false;mppi_arrival_hold=false;mppi_jerk.reset();
+            neural_curve_floor=false;neural_arrival_hold=false;neural_jerk.reset();
             // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).
             const bool was=stop_brake.on();
             const double brake=stop_brake.update(acc_run && lead.valid && lead.id==stop_point_id,lead.gap_m,frame.speed,settings->stop_margin_m,
@@ -1014,7 +1014,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // without sending this frame (the release follows; the last command sent was finite).
         if(acc_run && out.status==AccMpc::NonFinite) {log<<"ACC MPC output not finite; releasing control"<<'\n';return ending("acc_fault","ACC MPC output not finite");}
         stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !turn_wait && !zone_override);
-        const auto pedals=mppi::actuators(out,acc_run,frame.axes&4);
+        const auto pedals=neural::actuators(out,acc_run,frame.axes&4);
         command.throttle=float(pedals.throttle);command.brake=float(pedals.brake);
         command.retarder_step=int8_t(pedals.retarder_step);command.engine_brake=pedals.engine_brake;
         // Autopilot: the arrival (autopilot.hpp), the ACC holding the truck at standstill at the planner's
@@ -1052,7 +1052,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // not in the ACC's emergency, not with a vehicle lead within 5 m beyond its end: the ACC's pedals then.
     const double creep_end=lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
                            ?junction_turns.lane_s(*lane,junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
-    const bool creeping=!zone_holding && !mppi_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
+    const bool creeping=!zone_holding && !neural_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
                         && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                         && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
     // The planner's creep (C9 junction entry, junction_yield.hpp): its yield line (reason 4) moved
@@ -1060,7 +1060,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // same pedals, to the line given (the same exceptions).
     const double planner_creep_end=planner_line && stop_points.active() && stop_points.stop().reason==4 && planner_cap_now<=1.05 && std::isfinite(line_ahead_m)
                                    ?line_ahead_m-front_offset-settings->stop_margin_m:NAN;
-    const bool planner_creeping=!zone_holding && !mppi_now && !creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
+    const bool planner_creeping=!zone_holding && !neural_now && !creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
                                 && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                                 && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,planner_creep_end)+5);
     if(creeping || planner_creeping) {
@@ -1093,13 +1093,13 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     maneuvers(owner,frame,result,log,steer_cycle,rear,start_done,stopping_mps2,planner_hold_m);
     if(!result.release.empty()) {result.log=log.str();return result;}
     if(const auto input=direct.step(steer_cycle,eps,frame.steering_applied,frame.speed,dt,eps_settings(*settings))) command.steering=float(*input);
-    // A detour that started this frame replaced MPPI's command: MPPI has handed back (the gate says so from the next frame).
-    if(mppi_now && ((room && room->controlling()) || (zone_drive && zone_drive->controlling()))) {
-        const auto why=room && room->controlling()?mppi::Why::MakeRoom:mppi::Why::ZoneDetour;
+    // A detour that started this frame replaced the neural policy's command: the neural policy has handed back (the gate says so from the next frame).
+    if(neural_now && ((room && room->controlling()) || (zone_drive && zone_drive->controlling()))) {
+        const auto why=room && room->controlling()?neural::Why::MakeRoom:neural::Why::ZoneDetour;
         direct.why=why;
-        if(changed(why)) log<<"MPPI does not drive: "<<mppi::why_name(why)<<"; the maneuver drives"<<'\n';
-        dbg.mppi={{"why",mppi::why_name(why)},{"age_s",dbg.mppi.value("age_s",nlohmann::json())},{"branch",dbg.mppi.value("branch","")}};
-        mppi_driving=false;
+        if(changed(why)) log<<"Neural policy does not drive: "<<neural::why_name(why)<<"; the maneuver drives"<<'\n';
+        dbg.neural={{"why",neural::why_name(why)},{"age_s",dbg.neural.value("age_s",nlohmann::json())},{"branch",dbg.neural.value("branch","")}};
+        neural_driving=false;
     }
     if(frame.brake_pulse) {command.throttle=0;command.brake=std::max(command.brake,.05f);}
     // The planner's turn signal as lever presses (the relay forwards new counts). A signal
@@ -1108,12 +1108,12 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // Without a current request the assistance's own signal goes off (the planner stopped).
     if(const auto lever=frame.lever) turn_signals.update(frame.signal_t,wanted_signal,*lever);
     command.left_signal_presses=turn_signals.left;command.right_signal_presses=turn_signals.right;
-    // Each lane change's record: the planner's lane change request is MPPI's when the newest drive answer's lever
-    // is that side (the planner's mppi drive publishes MPPI's lever in place of the tree's).
+    // Each lane change's record: the planner's lane change request is the neural policy's when the newest drive answer's lever
+    // is that side (the planner's neural drive publishes the neural policy's lever in place of the tree's).
     {
         lane_change_log::Frame lf;
         lf.t=frame.signal_t;lf.planner=wanted_signal && std::abs(*wanted_signal)==1?*wanted_signal:0;
-        lf.planner_mppi=lf.planner && mppi_drive && mppi_state.answer && mppi_state.answer->mode=="drive" && mppi_state.answer->lever==lf.planner;
+        lf.planner_neural=lf.planner && neural_drive && neural_state.answer && neural_state.answer->mode=="drive" && neural_state.answer->lever==lf.planner;
         lf.lever=signal;lf.lever_by=turn_signals.by;lf.started=result.change.start;lf.changing=lane_change.changing;lf.refound=result.refound;
         lf.ended=change_ended.side;lf.interrupted=change_ended.interrupted;lf.withdrawn=result.change.withdrawn;
         for(const auto& line:change_log.update(lf)) log<<line<<'\n';
@@ -1146,9 +1146,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         dbg.pilot_arrival_at=arrival.phase()==autopilot::Arrival::Phase::Driving?std::string():arrival_at.where;
         dbg.pilot_unsteered=autopilot::SteerWatch::state_name(steer_watch.state());
     }
-    result.why=direct.why;result.age_s=mppi::age(mppi_state,now_ns);
+    result.why=direct.why;result.age_s=neural::age(neural_state,now_ns);
     result.held=direct.was_held;
-    if(mppi_driving) result.direct_target=direct.join.target().steer;
+    if(neural_driving) result.direct_target=direct.join.target().steer;
     result.acc=acc_mpc.output();result.lead=lead;result.lead_ahead=lead_ahead;
     result.front_offset=front_offset;result.grade=grade.grade;
     result.speed_target=speed_target;result.cruise_target=cruise_target;result.preview_cap=preview_cap;

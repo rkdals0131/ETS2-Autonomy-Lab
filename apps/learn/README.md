@@ -15,7 +15,7 @@ CPU 전용은 `requirements.txt`와 PyTorch CPU 인덱스를 사용한다. V3 �
 
 ## 정책과 데이터
 
-- [추론 진입점](../sim/python/traj_policy.py)의 `mppi --v3 <경로>`는 RAW를 사용한다. `--v3-hybrid`는 규칙을 병용하고 `--v3-audit`는 선택 후 교사·물리 평가를 기록한다.
+- [추론 진입점](../sim/python/traj_policy.py)의 `--v3 <경로>`는 RAW를 사용한다. `--v3-hybrid`는 규칙을 병용하고 `--v3-audit`는 선택 후 교사·물리 평가를 기록한다.
 - [V3Driver](traj/v3_driver.py)는 단건과 배치 모두 요청한 크기의 CUDA 그래프를 처음 한 번만 준비한다.
 - Stage 5A 체크포인트는 `apps/learn/runs/v3-stage5/v3/r0_s5/best.pt`다. [런처](../launcher/README.md)와 [도시 SIL](../sim/README.md)에서 같은 파일을 지정한다.
 - [장면 표본](../../docs/learning/42_trajectory_yard_sample_contracts.md) → [관측](traj/v3_obs.py) → [모델](traj/v3.py) → [주행](traj/v3_driver.py). [교사](traj/v3_teacher.py)는 학습과 사후 비교에 쓴다.

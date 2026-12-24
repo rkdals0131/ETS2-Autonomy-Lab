@@ -2,8 +2,13 @@
 import gzip
 import json
 from collections import Counter, defaultdict
+from pathlib import Path
+import sys
 
 import numpy as np
+
+sys.path.append(str(Path(__file__).resolve().parents[3]/"tools"))
+import recorded_names  # noqa: E402
 
 
 def intervals(mask):
@@ -25,7 +30,7 @@ def events(mask, dt, key):
 
 
 def read(folder):
-    path = folder/"mppi.jsonl.gz"
+    path = recorded_names.result(folder)
     if not path.exists():
         return {}
     with gzip.open(path, "rt", encoding="utf8") as f:

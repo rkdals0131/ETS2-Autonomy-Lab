@@ -31,7 +31,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "apps/learn"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from closed_loop import finished, DEADLOCK  # noqa: E402
+from closed_loop import finished, recorded_names, DEADLOCK  # noqa: E402
 from traj import scene as S  # noqa: E402
 from traj import scorer as SC  # noqa: E402
 from mppi import planner as MP  # noqa: E402
@@ -68,7 +68,7 @@ class Run:
         self.xy = xy
         self.dist = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]) if len(xy) else np.zeros(0)
         self.decisions = read_jsonl(self.dir / "decisions.jsonl")
-        self.mppi = read_jsonl(self.dir / "mppi.jsonl.gz")
+        self.mppi = read_jsonl(recorded_names.result(self.dir))
         self._scenes = None
 
     def mppi_between(self, t0, t1):
@@ -302,7 +302,7 @@ def _branch_kind(name):
 
 
 def mppi_cause(ev, run):
-    """A cause from the road MPPI's own decisions (mppi.jsonl.gz: chosen branch, branch costs and terms,
+    """A cause from the road MPPI's own decisions (neural.jsonl.gz: chosen branch, branch costs and terms,
     targets, lines, speed and offset from the route line) in the MPPI_WINDOW_S before the event, and the
     evidence it read. None for a run without the log."""
     if not run.mppi:

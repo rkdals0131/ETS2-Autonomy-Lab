@@ -6,7 +6,7 @@
 #include "control/acc_mass_prior.hpp"
 #include "control/autopilot.hpp"
 #include "control/junction_turn.hpp"
-#include "control/mppi_drive.hpp"
+#include "control/neural_drive.hpp"
 #include "control/planner_cap.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/stop_point.hpp"
@@ -60,7 +60,7 @@ struct DriveSession : virtual DriveNode {
     std::shared_ptr<const drive_io::Publisher<nav_msgs::msg::Path>> lane_path;
     static constexpr uint64_t lane_end_id=lane_end_lead_id,stop_point_id=stop_point_lead_id; // stop_point.hpp
     double resume_speed=0; // the set speed of the last session, for a resume after a pause
-    bool mppi_drive=false;mppi::Settings mppi_settings;mppi::State mppi_state;
+    bool neural_drive=false;neural::Settings neural_settings;neural::State neural_state;
 
     static int predictor_index(const std::string& name);
     static double clock_s();

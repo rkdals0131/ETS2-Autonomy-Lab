@@ -47,13 +47,13 @@ def widgets(root):
 
 class WindowTest(unittest.TestCase):
     def test_main_screen(self):
-        """초기 센서 선택과 설정값 표시 및 동일 버튼의 기록 시작과 중지 확인"""
+        """초기 센서 선택과 설정값 표시, 동일 버튼의 기록 시작과 중지, 누가 운전할지 고르기 확인"""
 
         def inspect(window, *args):
             window.withdraw()
             window.update_idletasks()
             controls = {str(w.cget("text")): w for w in widgets(window)
-                        if w.winfo_class() in ("TButton", "TCheckbutton")}
+                        if w.winfo_class() in ("TButton", "TCheckbutton", "TRadiobutton")}
             offset = next(w for w in widgets(window) if w.winfo_class() == "TSpinbox")
             self.assertEqual(float(offset.get()), controller.assist_choices["offset_value"])
             record = controls["기록 시작"]
@@ -62,6 +62,10 @@ class WindowTest(unittest.TestCase):
             record.invoke()
             controls["카메라"].invoke()
             controls["라이다"].invoke()
+            for name in ("룰베이스", "신경망(기록만)", "신경망"):
+                self.assertEqual(controls[name].instate(["selected"]), name == "룰베이스")
+            for name in ("신경망", "신경망(기록만)", "룰베이스"):
+                controls[name].invoke()
             controls["중지"].invoke()
             window.destroy()
 
@@ -80,6 +84,9 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(controller.requests[3:], [
             ("sensors", {"camera": True, "lidar": True}),
             ("sensors", {"camera": True, "lidar": False}),
+            ("driving", {"driving": "neural"}),
+            ("driving", {"driving": "neural-record"}),
+            ("driving", {"driving": "rules"}),
             ("stop", {}),
         ])
 

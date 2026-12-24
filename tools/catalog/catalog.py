@@ -1,8 +1,8 @@
 """Build the local catalogue from study outputs and the implementation in this checkout."""
 if __package__:
-    from .development import read_plan, development
+    from .development import read_plan, development, recorded_names
 else:
-    from development import read_plan, development
+    from development import read_plan, development, recorded_names
 
 import csv
 import json
@@ -77,7 +77,7 @@ def yard_results(result, study, test):
 def same_run(a, b):
     """Compare execution inputs, not the experiment title or output directory."""
     return all(a.get(k) == b.get(k) for k in (
-        'name', 'strip', 'seed', 'args', 'policy', 'model', 'mppi_args', 'net_args', 'prefix', 'branch'))
+        'name', 'strip', 'seed', 'args', 'policy', 'model', 'neural_args', 'net_args', 'prefix', 'branch'))
 
 
 def roads(plan, *, campaign=False):
@@ -431,7 +431,7 @@ def locked_evaluation(root):
         if not plan.is_file():
             continue
         try:
-            runs = {r['name']:r for r in json.loads(plan.read_text(encoding='utf8'))['runs']}
+            runs = {r['name']:r for r in recorded_names.plan(json.loads(plan.read_text(encoding='utf8')))['runs']}
             records = json.loads(watch(summary).read_text(encoding='utf8'))['rows']
             footprint = watch(folder/'footprint.json')
             edges = json.loads(footprint.read_text(encoding='utf8'))['runs'] if footprint.is_file() else {}
@@ -445,7 +445,7 @@ def locked_evaluation(root):
             criterion = find('REQ-ETS-EDGE' if empty else 'REQ-ETS-TRAFFIC')
             policy = run['policy']
             if policy == 'v3':
-                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('mppi_args','').split() else 'v3-raw'
+                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('neural_args','').split() else 'v3-raw'
             raw = policy == 'v3-raw'
             files = {'평가 기록':'docs/learning/README.md', '실행 계획':plan,
                      '결과 집계':summary}

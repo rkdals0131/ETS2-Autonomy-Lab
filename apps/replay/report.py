@@ -6,7 +6,7 @@ drive_speed used, the planner's outputs at the time).
 
 Writes into the run folder:
 - timeline.csv: one row per planner tick (10 Hz), the columns in README.md;
-- mppi.csv: one row per returned plan in the replay interval, if MPPI was running;
+- neural.csv: one row per returned plan in the replay interval, if the network was running;
 - summary.md: each stop, yield, turn signal, lane change wish and toll press (when, where, why, what the
   truck did), the fidelity numbers, the suspicious decisions, and with --twin the repeat comparison;
 - report.json: the same numbers for scripts.
@@ -25,6 +25,8 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import replay_lib as rl  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+import recorded_names  # noqa: E402
 
 STOPPED_MPS = 0.5          # "stood": below this speed
 DECEL_LIMIT = 2.5          # the planner's own limit for a new stop (signal_stop.hpp, junction_yield.hpp)
@@ -295,10 +297,10 @@ def write_csv(path, rows):
             w.writerow(row)
 
 
-def mppi_timeline(run_dir, run):
-    """Associate MPPI decisions by their solver time, independently of the ROS timer.
+def neural_timeline(run_dir, run):
+    """Associate the network's decisions by their solver time, independently of the ROS timer.
     Use the scene's age at receipt to exclude plans made while the nodes drain at EOF."""
-    log = run_dir / "mppi.jsonl"
+    log = recorded_names.result(run_dir, "neural.jsonl")
     if not log.is_file():
         return None
     plans = {}
@@ -322,7 +324,7 @@ def mppi_timeline(run_dir, run):
             except EOFError:
                 print(f"report: {path.name} ended early, using complete records only", file=sys.stderr)
 
-    for path in run_dir.glob("mppi-*.jsonl.gz"):
+    for path in recorded_names.decision_logs(run_dir):
         for d in compressed(path):
             if d["t"] in plans:
                 row = plans[d["t"]]
@@ -344,7 +346,7 @@ def mppi_timeline(run_dir, run):
                                      y2_m=float(np.interp(2, t, y)) if t[-1] >= 2 else None,
                                      x8_m=float(np.interp(8, t, x)) if t[-1] >= 8 else None)
     rows = list(plans.values())
-    with (run_dir / "mppi.csv").open("w", encoding="utf-8", newline="") as f:
+    with (run_dir / "neural.csv").open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for row in rows for k in row)), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
@@ -813,7 +815,7 @@ def fmt_xy(xy):
     return f"({xy[0]:.1f}, {xy[1]:.1f})" if xy and all(isinstance(v, (int, float)) and math.isfinite(v) for v in xy) else "-"
 
 
-def write_summary(path, run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat=None, then_switches=None, mppi=None):
+def write_summary(path, run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat=None, then_switches=None, neural=None):
     L = []
     rec = Path(run["recording"]).name
     L.append(f"# 판단 재생 요약: {rec}\n")
@@ -837,13 +839,13 @@ def write_summary(path, run, rows, stops, yields, blinkers, lane_changes, tolls,
     L.append(f"- 재생 시간 정확도: 늦게 낸 메시지 p99 {late.get('p99')} ms, 최대 {late.get('max')} ms, 50 ms 넘게 늦음 {late.get('over_50ms')}개 / {run.get('published')}개"
              f", 우선순위 {run.get('priority', 'below')}")
     L.append(f"- planner 틱 {len(rows)}개, 차로 파일 사본 {run.get('lane_copies')}개\n")
-    if mppi and mppi["answers"]:
-        L.append(f"MPPI 응답 {mppi['answers']}개 중 첫 응답은 {mppi['first_ms']} ms, 전체 지연 99백분위는 {mppi['p99_ms']} ms입니다. "
-                 f"가장 강한 감속 요청은 {mppi['min_accel_mps2']} m/s²입니다. [시간별 계획](mppi.csv)에서 첫 가속 요청과 분기를 확인할 수 있습니다.\n")
-        if mppi["diagnostics"]:
-            L.append(f"진단과 연결된 {mppi['diagnostics']}개 중 출발 보류 {mppi['held']}개, 근거리 경로 막힘 {mppi['near_blocked']}개입니다. "
+    if neural and neural["answers"]:
+        L.append(f"신경망 응답 {neural['answers']}개 중 첫 응답은 {neural['first_ms']} ms, 전체 지연 99백분위는 {neural['p99_ms']} ms입니다. "
+                 f"가장 강한 감속 요청은 {neural['min_accel_mps2']} m/s²입니다. [시간별 계획](neural.csv)에서 첫 가속 요청과 분기를 확인할 수 있습니다.\n")
+        if neural["diagnostics"]:
+            L.append(f"진단과 연결된 {neural['diagnostics']}개 중 출발 보류 {neural['held']}개, 근거리 경로 막힘 {neural['near_blocked']}개입니다. "
                      "한 사건에 여러 판단이 포함될 수 있습니다.\n")
-        if opts := mppi.get("lane_options"):
+        if opts := neural.get("lane_options"):
             L.append(f"기록 전용 차로 정책을 {opts['ticks']}번 호출해 {opts['evaluated']}번 새로 비교했습니다. "
                      f"왼쪽 제안은 {opts['left']}번, 오른쪽 제안은 {opts['right']}번입니다. "
                      "반복해서 제안할 수 있고, 녹화 속 트럭에는 적용되지 않습니다.\n")
@@ -1048,11 +1050,11 @@ def main(argv=None):
         repeat = {"other": str(twin_dir), "tol_s": args.tol,
                   "kinds": repeat_comparison(run, outputs, twin_run, load_outputs(twin_dir), args.tol)}
     then = then_switches_of(run)
-    mppi = mppi_timeline(run_dir, run)
-    write_summary(run_dir / "summary.md", run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat, then, mppi)
+    neural = neural_timeline(run_dir, run)
+    write_summary(run_dir / "summary.md", run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat, then, neural)
     report = {"stops": stops, "yields": yields, "blinkers": blinkers, "lane_changes": lane_changes, "tolls": tolls, "stalls": stalls,
               "lane_fidelity": lane_fid, "recorded_comparison": recorded, "suspicious": flags, "repeat": repeat, "then_switches": then,
-              "mppi": mppi}
+              "neural": neural}
     (run_dir / "report.json").write_text(json.dumps(jsonable(report), indent=1), encoding="utf-8", newline="\n")
     print(f"report: {len(rows)} ticks, {len(stops)} stops, {len(yields)} junction decisions, {len(blinkers)} turn signals, "
           f"{len(lane_changes)} lane change wishes, {len(flags)} suspicious -> {run_dir / 'summary.md'}", flush=True)

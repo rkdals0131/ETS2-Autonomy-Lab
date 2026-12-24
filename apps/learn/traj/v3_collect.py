@@ -208,7 +208,7 @@ def plan(output, role, seconds):
                     args.extend(["--"+key, strip[key]])
             runs.append(dict(name=name+"-"+rig, strip=name, rig=rig, start_kmh=speed, offset_m=shift,
                              seed=seed, args=args, phase=1, policy="v3-teacher", dump=False,
-                             mppi_args=f"--samples 2048 --collect-rig {rig}"))
+                             neural_args=f"--samples 2048 --collect-rig {rig}"))
             # The late start on this short branch reaches lane_end after 88 ticks.
             # Preserve that episode and complete the sampling budget from the entry.
             if name == "s51-mon-02R" and rig == "double" and seconds > 8.8:

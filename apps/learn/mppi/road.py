@@ -457,7 +457,7 @@ def _cap_ahead(v_ref, s, cap, decel):
 
 def curves_past(v_ref, s, scene):
     """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) with the scene's curve rows past
-    the last station (planning/mppi_scene.hpp "curves": the distance from the drive axle along the followed lane, the
+    the last station (planning/neural_scene.hpp "curves": the distance from the drive axle along the followed lane, the
     lane's |curvature|): the last station at most the speed that slows at the curve rule's deceleration to each row's
     curve speed sqrt(lateral acceleration / |curvature|) by its distance, the stations before slowing to it. A new
     array; v_ref itself without such a row."""

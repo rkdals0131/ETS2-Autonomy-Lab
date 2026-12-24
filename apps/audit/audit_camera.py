@@ -131,7 +131,7 @@ def sheets(sig, logs, bag, out_dir):
             for k, blob in enumerate(blobs):
                 sheet.paste(_panel(blob), (x0 + k * PANEL_W, y0 + HEADER_H))
             name = al.WHO[who[i]]
-            draw.text((x0 + 4, y0 + 2), header(sig, name, t), fill="black" if name in ("rules", "MPPI") else "#c0392b", font=font)
+            draw.text((x0 + 4, y0 + 2), header(sig, name, t), fill="black" if name in ("rules", "neural") else "#c0392b", font=font)
         fname = f"s{s // per:03d}.jpg"
         sheet.save(out_dir / fname, quality=82)
         rows.append((f"{out_dir.name}/{fname}", float(chosen[part[0]]), float(chosen[part[-1]]), len(part)))

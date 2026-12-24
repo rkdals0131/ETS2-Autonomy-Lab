@@ -78,7 +78,7 @@ def plan(parent, seconds):
                         dump=True,
                         route_kind="own",
                         model=str(parent.resolve()) if policy == "v3" else None,
-                        mppi_args="--samples 2048" if policy == "mppi" else "",
+                        neural_args="--samples 2048" if policy == "mppi" else "",
                     ),
                 )
             )

@@ -1,7 +1,7 @@
 #pragma once
 // A trajectory as the lane in use's offset reference (offset, heading, curvature against the lane at s), the
 // same input LaneMerge gives the LCC MPC in a lane change: sim_city's trajectory policy and drive_speed's
-// mppi_drive keep LCC on the lane in use while the trajectory, not LCC, steers.
+// neural_drive keep LCC on the lane in use while the trajectory, not LCC, steers.
 #include "control/lane_merge.hpp"
 #include "control/path_following.hpp"
 #include <algorithm>

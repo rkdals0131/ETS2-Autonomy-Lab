@@ -574,7 +574,7 @@ def test_oracle_evaluation_scope():
     weight = "--v3-value-weight 0"
     for sim, flags in (([], weight), (["--no-traffic"], "--v3-hybrid "+weight), (["--no-traffic"], "")):
         with pytest.raises(ValueError):
-            vec_eval.groups(args, [dict(policy="v3", args=sim, mppi_args=flags)])
-    row = dict(policy="v3", args=["--no-traffic"], mppi_args=weight)
+            vec_eval.groups(args, [dict(policy="v3", args=sim, neural_args=flags)])
+    row = dict(policy="v3", args=["--no-traffic"], neural_args=weight)
     vec_eval.groups(args, [row])
     assert row["selection"] == "physics_oracle"

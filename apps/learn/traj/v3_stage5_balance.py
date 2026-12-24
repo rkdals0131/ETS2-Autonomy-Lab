@@ -76,7 +76,7 @@ def visits(model, rounds, seed):
                              "--density", str((6, 10, 14)[run_seed % 3]), "--spawn-route", "360",
                              "--spawn-branch", "160", "--ai-style", data.cf.STYLES[(run_seed//3) % 3]])
                 row = dict(name=key, base=key, strip=name, seed=run_seed, policy="v3", rig="single",
-                           args=args, phase=1, model=str(model), dump=True, mppi_args="", route_kind="own")
+                           args=args, phase=1, model=str(model), dump=True, neural_args="", route_kind="own")
                 data.checked("train", row)
                 report = check_run(row)
                 if report["ok"] and "spawn_exit" not in report["counts"]:
@@ -126,7 +126,7 @@ def collect(folder, out, model, jobs, cap, seed, check_assertive=False):
             path = args[args.index("--"+key)+1] if "--"+key in args else None
             if path != strip.get(key):
                 raise ValueError(f"{name}: different {key}")
-        if (data.cf.REPO / row["model"]).resolve() != model.resolve() or row.get("mppi_args"):
+        if (data.cf.REPO / row["model"]).resolve() != model.resolve() or row.get("neural_args"):
             raise ValueError("Use the same RAW checkpoint for parent and continuation")
         report = check_run(row)
         if not report["ok"] or "spawn_exit" in report["counts"]:

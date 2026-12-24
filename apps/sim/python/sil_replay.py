@@ -5,14 +5,18 @@ import json
 import math
 from pathlib import Path
 import subprocess
+import sys
 
 import numpy as np
+
+sys.path.append(str(Path(__file__).resolve().parents[3]/"tools"))
+import recorded_names  # noqa: E402
 
 
 def messages(bag, topics, *, period=None):
     from mcap.reader import make_reader
     from mcap_ros2.decoder import DecoderFactory
-    names = ["/ets2/" + topic for topic in topics.split()]
+    names = recorded_names.topics("/ets2/" + topic for topic in topics.split())
     files = sorted(bag.glob("*.mcap")) if bag.is_dir() else [bag]
     start = None
     last = {}
@@ -24,7 +28,7 @@ def messages(bag, topics, *, period=None):
             factory = DecoderFactory()
             decoders = {}
             for schema, channel, message in reader.iter_messages(topics=names):
-                k = channel.topic[6:]
+                k = recorded_names.topic(channel.topic)[6:]
                 t = (message.log_time-start)*1e-9
                 if period and t-last.get(k, -math.inf) < period.get(k, 0):
                     continue
@@ -303,7 +307,7 @@ def policy_audit(bag, policy):
     times = []
     fines = None
     latest = None
-    for t, topic, msg in messages(bag, "drive/state planning/mppi game/events"):
+    for t, topic, msg in messages(bag, "drive/state planning/neural game/events"):
         if topic == "game/events":
             event = json.loads(msg.data)
             if fines is None:
@@ -327,7 +331,7 @@ def policy_audit(bag, policy):
             if "answer_ns" in answer and "stamp_ns" in answer:
                 times.append((step, answer["stamp_ns"], answer["answer_ns"]))
     if not states:
-        raise ValueError(f"No /ets2/planning/mppi answers for {policy.name}")
+        raise ValueError(f"No /ets2/planning/neural answers for {policy.name}")
     counts = collections.defaultdict(lambda: dict(answers=0, all_zero=0, drivable_all=0, drivable_above_90_kmh=0))
     with gzip.open(policy, "rt", encoding="utf8") as stream:
         for line in stream:
@@ -360,13 +364,12 @@ def policy_audit(bag, policy):
 
 def event_comparison(logs, episodes, policy=()):
     """Separate unmeasured old summaries from zero entries in an instrumented run."""
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]/"tools"))
     from catalog.development import development
     if not all(development(p.resolve()) for p in (logs, *episodes, *policy)):
         raise ValueError("Expected development logs and summaries")
     drive, planner, follow = [(logs/(key+".log")).read_text(encoding="utf8").splitlines()
                               for key in ("drive", "planner", "follow")]
+    drive = [recorded_names.drive_line(s) for s in drive]
 
     def entries(active):
         return sum(on and not prev for on, prev in zip(active, [False]+active))
@@ -385,7 +388,7 @@ def event_comparison(logs, episodes, policy=()):
                 barrier=entries(["Stop in force: barrier" in s for s in planner if "Stop in force:" in s]),
                 activate_presses=sum("Activate press " in s for s in drive))
     for why in ("acc_emergency", "zone_detour", "stale"):
-        game[why] = sum("MPPI does not drive: "+why in s for s in drive)
+        game[why] = sum("Neural policy does not drive: "+why in s for s in drive)
     sil = collections.Counter()
     runs = 0
     terminations = 0
@@ -436,7 +439,7 @@ def main():
     driver.add_argument("inputs", type=Path, nargs="+")
     driver.add_argument("--out", type=Path, required=True)
     driver.add_argument("--exe", type=Path, default=Path(__file__).resolve().parents[1]/"build"/"drive_replay")
-    driver.add_argument("--pre-546c216", action="store_true", help="이전 RoadMppi의 차로 재탐색 규칙을 대조할 때만 사용")
+    driver.add_argument("--pre-546c216", action="store_true", help="이전 Python MPPI의 차로 재탐색 규칙을 대조할 때만 사용")
     driver.add_argument("--clock", choices=("logged", "delivered"), default="logged")
     test = actions.add_parser("regression")
     test.add_argument("plant_exe", type=Path)

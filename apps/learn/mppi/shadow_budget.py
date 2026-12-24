@@ -14,7 +14,7 @@ from pathlib import Path
 from . import budget as B
 from . import gpu_guard
 
-TOPIC = "/ets2/planning/mppi"
+TOPIC = "/ets2/planning/neural"
 DT_S = 0.1
 
 
@@ -32,7 +32,7 @@ def set_pause(on: bool) -> str:
 
 
 class Answers:
-    """The answers on /ets2/planning/mppi as cycle rows (ros2 topic echo in the pixi environment): wall_ms the
+    """The answers on /ets2/planning/neural as cycle rows (ros2 topic echo in the pixi environment): wall_ms the
     planner's sent-to-answered time, late_ms the scene's wait before it was sent."""
 
     def __init__(self, log: B.CsvLog):

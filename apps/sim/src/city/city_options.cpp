@@ -1,5 +1,5 @@
 #include "city/city_sim.hpp"
-#include "planning/mppi_scene.hpp"
+#include "planning/neural_scene.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -161,7 +161,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     cfg.sample_every_s=std::stod(get("--sample-every",opt.count("--direct-control")?"0.1":"0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
     cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));
     {
-        // A trajectory policy drives with the planner MPPI child's reach, the samples with theirs.
+        // A trajectory policy drives with the planner's neural policy child's reach, the samples with theirs.
         const auto reach=opt.count("--traj-policy")?planning::scene::policy_settings():planning::scene::Settings{};
         cfg.sample_past_s=std::stod(get("--past-s",std::to_string(reach.past_s)));
         cfg.sample_junction_m=reach.junction_m;

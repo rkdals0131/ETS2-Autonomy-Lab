@@ -2,7 +2,7 @@
 // The map provider's three lane files as the planner reads them (planner_node.cpp, sim_city): the followed lane
 // (path_file), the same-direction lanes beside it (<file>.left.json, <file>.right.json), and which of them holds
 // drive_speed's lane in use (AssistState's lane_path_id, lane_source and lateral_offset_m). The world's lane is
-// that one, so the tree, the stop point and MPPI's scene follow the lane drive_speed steers on, also from a lane
+// that one, so the tree, the stop point and the neural policy's scene follow the lane drive_speed steers on, also from a lane
 // change's start (drive_speed takes its target then) and while the provider's followed file is another lane. No
 // ROS here.
 #include "control/path_following.hpp"

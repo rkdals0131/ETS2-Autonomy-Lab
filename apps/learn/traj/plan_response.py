@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 from typing import NamedTuple
 
 import numpy as np
@@ -16,6 +17,9 @@ from mppi.planner import Config
 from . import response, traffic_fit, vehicle_response
 from .interaction_data import OBS
 from .train_interaction import load
+
+sys.path.append(str(Path(__file__).resolve().parents[3]/"tools"))
+import recorded_names  # noqa: E402
 
 
 def plans(speed, acceleration, requests, cfg):
@@ -64,7 +68,7 @@ def issued_speeds(recording, arrival):
     with next((recording / "bag").glob("*.mcap")).open("rb") as stream:
         reader = make_reader(stream, decoder_factories=[DecoderFactory()])
         messages = ((msg.log_time / 1e9, text.data) for _, _, msg, text in
-                    reader.iter_decoded_messages(topics=["/ets2/planning/mppi"]))
+                    reader.iter_decoded_messages(topics=recorded_names.topics(["/ets2/planning/neural"])))
         current = None
         upcoming = next(messages, None)
         for i in np.argsort(arrival):

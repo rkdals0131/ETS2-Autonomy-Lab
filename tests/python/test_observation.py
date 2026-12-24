@@ -78,7 +78,7 @@ def test_replay_transient_events_and_keyboard(tmp_path, monkeypatch):
     rows = [dict(t=i*.2, ego=[i,0,0,5,i,0], acc=[6 if i==1 else 0]) for i in range(3)]
     decisions = [dict(t=i*.1, choice=-1 if i==1 else 3, measured_edge_m=.051 if i==1 else .05,
                       lever=-1 if i==1 else 0) for i in range(5)]
-    for name, data in [('episode',rows),('mppi',decisions),('decisions',[dict(t=.2,event='red light crossed')])]:
+    for name, data in [('episode',rows),('neural',decisions),('decisions',[dict(t=.2,event='red light crossed')])]:
         (tmp_path/(name+'.jsonl')).write_text(''.join(json.dumps(x)+'\n' for x in data))
     metrics = tmp_path/'metrics.json'
     metrics.write_text(json.dumps(dict(end_reason='collision',collisions=1,red_violations=1)))

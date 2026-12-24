@@ -4,7 +4,11 @@ import gzip
 import json
 import math
 from pathlib import Path
+import sys
 import zlib
+
+sys.path.append(str(Path(__file__).resolve().parents[3]/"tools"))
+import recorded_names  # noqa: E402
 
 EVENTS = ('충돌', '적색 위반', '긴급 제동', '경계 5cm', '전부 탈락', '차로 요청', '저크', '차량 응답 차이')
 COLORS = ('#ce164c', '#f54524', '#d97100', '#9b46c5', '#253453', '#00887e', '#306cdb', '#934223')
@@ -73,9 +77,9 @@ class Recording:
 
     def legacy(self, root):
         def rows(name):
-            path = root / (name + '.jsonl')
+            path = recorded_names.result(root, name + '.jsonl')
             if not path.exists():
-                path = path.with_suffix('.jsonl.gz')
+                path = recorded_names.result(root, name + '.jsonl.gz')
             if path.exists():
                 with (gzip.open if path.suffix == '.gz' else open)(path, 'rt', encoding='utf8') as f:
                     yield from map(json.loads, f)
@@ -85,7 +89,7 @@ class Recording:
         episodes = list(rows('episode'))
         if not episodes:
             raise ValueError('저장된 주행 프레임이 없습니다.')
-        choices = list(rows('mppi'))
+        choices = list(rows('neural'))
         times = [r['t'] for r in episodes]
         # 정책 로그에 시각이 없는 구형 기록은 실행 설정의 호출 주기를 사용한다.
         period = result.get('execution', {}).get('sample_every_s', 0.1)

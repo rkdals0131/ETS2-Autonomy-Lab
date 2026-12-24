@@ -142,7 +142,7 @@ def archived(exclude):
             route = run.get('strip',name)
             policy = run.get('policy','')
             if policy == 'v3':
-                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('mppi_args','').split() else 'v3-raw'
+                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('neural_args','').split() else 'v3-raw'
             label = route_name(route)+'  '+controller(policy)
             key = str(folder.relative_to(catalog.ROOT))+'/'+name
             row = run_row(times if t else metric, key, timestamp(start), label, '시뮬레이션' if t else '결과 파일',
@@ -151,7 +151,7 @@ def archived(exclude):
                 row.properties['파일 저장 시각'] = row.properties.pop('실행 시각')
             row.files['실행 계획'] = plan
             row.conditions.update({'실행 ID':name, '경로 ID':route, '시드':run.get('seed'),
-                                   '모델 파일':run.get('model'), '제어 설정':run.get('mppi_args','')})
+                                   '모델 파일':run.get('model'), '제어 설정':run.get('neural_args','')})
             if run.get('model'):
                 row.properties['모델'] = catalog.model_name(run['model'])
             if run.get('policy')=='v3' and run.get('model'):
@@ -177,10 +177,10 @@ def simulations(index):
                 plans.setdefault(recipe['name'], []).append((row, recipe))
     for path in catalog.OUT.glob('city_dev_*.jsonl'):
         for i, case in records(path):
-            run, metrics = case['run'], case['metrics']
+            run, metrics = catalog.recorded_names.run(case['run']), case['metrics']
             policy = run.get('policy','규칙 기반 제어')
             if policy == 'v3':
-                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('mppi_args','').split() else 'v3-raw'
+                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('neural_args','').split() else 'v3-raw'
             route = run.get('strip') or run['name']
             kind = {'gui':'GUI','capture':'녹화','headless':'시뮬레이션'}[case['mode']]
             status = '실행 오류' if case['error'] else outcome(metrics['end_reason'])
@@ -191,7 +191,7 @@ def simulations(index):
             row = run_row(path, f'{path.name}#{i}', timestamp(case['start']), name, kind, status,
                           case['seconds'],('city',route,run.get('case')),case['error'])
             row.conditions.update({'실행 ID':run['name'],'시드':run.get('seed'),'제어 방식':controller(policy),
-                                   '실행 인자':' '.join(run['args']),'제어 설정':run.get('mppi_args','')})
+                                   '실행 인자':' '.join(run['args']),'제어 설정':run.get('neural_args','')})
             row.properties['시드'] = run.get('seed')
             if metrics.get('end_reason'):
                 row.properties['시뮬레이터 종료 사유'] = outcome(metrics['end_reason'])

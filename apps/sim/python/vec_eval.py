@@ -45,12 +45,12 @@ def groups(args, runs):
         model = (CB.ROOT/row["model"]).resolve()
         if not development(model) or not model.is_file():
             raise ValueError("개발용 V3 체크포인트를 찾을 수 없습니다.")
-        flags = shlex.split(row.get("mppi_args") or "")
+        flags = shlex.split(row.get("neural_args") or "")
         if args.mode:
             flags = [f for f in flags if f != "--v3-hybrid"]
             if args.mode == "hybrid":
                 flags.append("--v3-hybrid")
-            row["mppi_args"] = shlex.join(flags)
+            row["neural_args"] = shlex.join(flags)
         cfg = options.parse_args(flags)
         if getattr(args, "physics_oracle", False):
             if cfg.v3_hybrid or cfg.v3_value_weight != 0. or "--no-traffic" not in row["args"]:
@@ -101,7 +101,7 @@ class Episode:
         self.branch = "v3-hybrid" if hybrid else "v3-raw"
         self.start = time.time()
         folder.mkdir()
-        self.log = stack.enter_context(gzip.open(folder/"mppi.jsonl.gz", "xt", compresslevel=3, encoding="utf8"))
+        self.log = stack.enter_context(gzip.open(folder/"neural.jsonl.gz", "xt", compresslevel=3, encoding="utf8"))
         self.dump = None
         if run.get("dump"):
             self.dump = stack.enter_context(gzip.open(folder/"policy_scenes.jsonl.gz", "xt", compresslevel=3, encoding="utf8"))
@@ -359,7 +359,7 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("raw", "hybrid"), help="생략하면 계획의 채점 방식을 유지한다.")
     parser.add_argument("--case", action="append")
     parser.add_argument("--summary-only", action="store_true")
-    parser.add_argument("--compare-inputs", type=Path, help="녹화 mppi JSONL.gz와 SIL의 패커 채널별 분포를 inputs.json에 저장")
+    parser.add_argument("--compare-inputs", type=Path, help="녹화한 신경망 기록(JSONL.gz)와 SIL의 패커 채널별 분포를 inputs.json에 저장")
     parser.add_argument("--physics-oracle", action="store_true", help="V4 빈 도로 예측 물리 진단")
     args = parser.parse_args(argv)
     run(args)

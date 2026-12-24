@@ -4,7 +4,7 @@
 
 ## 0. 동결 결정 (A는 규칙·MPPI 비교 기준)
 
-1. **B안**은 신경망이 궤적·제어를 판단하고 하위 제어기가 실행한다. 시뮬레이터(`apps/sim/src/city/traj_follow.cpp`, `--traj-yaw`)와 실게임(`ros2/src/ets2_autonomy/src/control/mppi_drive.hpp`) 모두 호환되도록 물리 전개된 **`traj`와 `controls`를 동시에 출력**한다.
+1. **B안**은 신경망이 궤적·제어를 판단하고 하위 제어기가 실행한다. 시뮬레이터(`apps/sim/src/city/traj_follow.cpp`, `--traj-yaw`)와 실게임(`ros2/src/ets2_autonomy/src/control/neural_drive.hpp`) 모두 호환되도록 물리 전개된 **`traj`와 `controls`를 동시에 출력**한다.
 2. 주행 성향과 허용 감속은 §3.1을 따른다. 곡선 횡가속은 1.5 m/s²로 유지한다.
 3. **실게임 GPU 예산 선검증**: 본격 학습 전 **Step 0에서 더미 v3 모델(약 2.2M, FP16 GPU)**을 실제 ETS2 도심 실행과 동시에 띄워 `추가 VRAM ≤ 1.0 GiB`, `종단 p99 ≤ 80 ms`를 먼저 확인한다.
 4. **진급 지표**: 모든 단계의 진급 판정은 **필터 OFF(RAW 신경망 원점수 선택)** 성능을 기준으로 한다. 하드 필터는 배포 최후 안전망일 뿐, 연구 단계에서 안전 학습 실패를 가리는 용도로 쓰지 않는다.
@@ -17,7 +17,7 @@ v2의 전용 분기·부적합 후보 마스킹, 곡선·교차로 누락 채점
 
 ### 1.1 시공간 지평 일치 불변식
 - **계획 지평**: $H = 8.0\text{ s}$ (물리 전개 80스텝 @ 0.1 s, 월드모델·채점 그리드 $T = 16$스텝 @ 0.5 s).
-- **필수 관측 반경** (`ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp` 및 시뮬레이터 공통):
+- **필수 관측 반경** (`ros2/src/ets2_autonomy/src/planning/neural_scene.hpp` 및 시뮬레이터 공통):
   - `route_ahead_m >= 260 m` (90 km/h × 8 s = 200 m + 여유 60 m)
   - `lane_radius_m >= 220 m`
   - `object_radius_m >= 200 m`
@@ -31,7 +31,7 @@ v2의 전용 분기·부적합 후보 마스킹, 곡선·교차로 누락 채점
 | **Ego History** | `[1, 5, 10]` (과거 2s @ 0.5s) | `dx, dy, dyaw, v, a, yaw_rate, steer, accel_cmd, lever, valid` | 규칙 스택 `lane_change_state`, `stop_in_force`, `want_side` **완전 제거** |
 | **Prev Plan** | `[1, 16, 5]` + `valid` | 직전 선택 궤적을 현재 자차 좌표계로 변환한 `(x, y, cos, sin, v)` | **학습 시 25% 확률로 드롭아웃**해 초기 출발·수동 개입 직후 복구 내성 확보 |
 | **Rig Bodies** | `[4, 10]` | 트랙터·트레일러1·노출섀시·트레일러2의 `(cx, cy, cos, sin, half_l, half_w, hitch_c, l2, hitch_ang, valid)` | 전 차체 가중치 공유 + 개별 상대좌표 어텐션(B더블 후미 스윕 직접 인식) |
-| **Map Lanes & Nav** | `[96, 10, 11]` + `attr[10]` | 점별 `(x, y, tx, ty, width, posted_cap, curve_cap, junction_cap, set_cap, on_nav_corridor, dist_to_goal_norm)` + 차로 속성(`rel -2..+2, is_junction, is_exit, is_blocked`) | `mppi_scene.hpp`의 `curves`·`junction.cap_mps`·`speed_limits`를 점별 상한으로 투영. **규칙 스택 차로 선택이 박힌 단일 `route` 대신 모든 합법 인접 차로 + 네비 허용 경로 제공** |
+| **Map Lanes & Nav** | `[96, 10, 11]` + `attr[10]` | 점별 `(x, y, tx, ty, width, posted_cap, curve_cap, junction_cap, set_cap, on_nav_corridor, dist_to_goal_norm)` + 차로 속성(`rel -2..+2, is_junction, is_exit, is_blocked`) | `neural_scene.hpp`의 `curves`·`junction.cap_mps`·`speed_limits`를 점별 상한으로 투영. **규칙 스택 차로 선택이 박힌 단일 `route` 대신 모든 합법 인접 차로 + 네비 허용 경로 제공** |
 | **Signals & Conflicts** | `[24, 12]` | 정지선 `(x, y, d_bumper, state_onehot[7], is_stop_sign, is_give_way)`, 교차로 충돌점 `(x, y, own_prio, their_prio)`, **목적지 정지선 `(x, y, d_goal)`** | 신호 잔여시간은 배포 기준 마스킹. 목적지 정지선을 명시 토큰으로 제공 |
 | **Neighbor Agents** | `[32, 5, 11]` + `attr[12]` | 과거 2s `(x, y, cos, sin, v, a, valid)` + `(len, wid, kind_onehot[6], blinker_onehot[4])` | 실게임 `TrafficState.blinker_state` 채널 예약(시뮬레이터 미제공 시 `unknown`). **빈 도로는 `a_mask=False`로 동일 처리** |
 
@@ -131,7 +131,7 @@ $$
 
 | 단계 | 실행 내용 (한 세션 = 1단계 원칙) | 진급 필수 게이트 (Locked Held-Out 18주행 기준) |
 |---|---|---|
-| **Step 0 · 인프라·교사·GPU 선검증** | ① `mppi_scene` 반경 확장 + `curves`/`junction_cap`/`blinker` 반영<br>② v3 통합 채점기 + 다중 차로 격자 교사 구현 및 **가중치 확정·동결**<br>③ 더미 v3(2.2M, FP16 GPU) **ETS2 실게임 동시 실행 벤치마크**<br>④ `sim_city` 스냅샷 분기 구현(또는 Step 0/Stage 4 경계 전 완료) | - 오프라인 교사 폐루프: **충돌 0건, 적색 신호 위반 0건, ACC 비상 모드 진입 0회, 저크 p95 ≤ MPPI**<br>- 실게임 동시 실행: **추가 VRAM ≤ 1.0 GiB, p99 ≤ 80 ms** (미달 시 여기서 `D/K/N_rel` 축소 확정) |
+| **Step 0 · 인프라·교사·GPU 선검증** | ① `neural_scene` 반경 확장 + `curves`/`junction_cap`/`blinker` 반영<br>② v3 통합 채점기 + 다중 차로 격자 교사 구현 및 **가중치 확정·동결**<br>③ 더미 v3(2.2M, FP16 GPU) **ETS2 실게임 동시 실행 벤치마크**<br>④ `sim_city` 스냅샷 분기 구현(또는 Step 0/Stage 4 경계 전 완료) | - 오프라인 교사 폐루프: **충돌 0건, 적색 신호 위반 0건, ACC 비상 모드 진입 0회, 저크 p95 ≤ MPPI**<br>- 실게임 동시 실행: **추가 VRAM ≤ 1.0 GiB, p99 ≤ 80 ms** (미달 시 여기서 `D/K/N_rel` 축소 확정) |
 | **Step P0 · 실게임 월드모델 사전학습** | 실게임 녹화(7~11일)로 Stage A + Stage C 사전학습 (자차 미래 조건 + 30% 조건 드롭아웃) | 12/13 B더블 녹화 4초 `minADE`가 등속 및 기존 `TrafficNet`(4.79 m) 대비 개선 |
 | **빈 도로 주행과 경로 추종** | Train 22 스트립(단차/싱글/B더블 + 초기 교란) **≥ 25,000장면**, 5,000~10,000 스텝 + on-policy DAgger 2회(학생 16후보 스코어러 학습 포함) | **RAW(필터 OFF)**: GPS 완료 **≥ 95%**, 충돌, 신호 위반, 도로 이탈 각각 **0건**, ACC 비상 ≤ MPPI(목표 0), 저크 p95 ≤ 1.0 m/s³, B더블 회전반경 확장 확인 |
 | **선행차 추종과 추월** | 빈 도로 주행 데이터 30% 재사용 + 선행/정지/추월 시뮬 + 실게임 월드모델 공동학습 (**≥ 50,000장면**) | **RAW**: 충돌과 신호 위반 각각 **0건**, 완료 ≥ 90%, 빈 도로 시험에서 새로 발생한 실패 0건, 예측 궤적 변경 시 충돌/차간 선택 변화 확인 |
@@ -157,7 +157,7 @@ $$
 5. **상대 차량의 행동 예측이 자차의 주행 결정에 반영되는가?** Stage C의 예측을 상대 차량이 양보하지 않고 급가속하는 상황으로 바꾸면 Stage D가 즉시 양보하거나 감속하는 쪽으로 결정을 바꾸는지 확인한다.
 6. **비양보 차량**: "절대 양보 안 하는 AI"로 바꿨을 때 충돌 없이 정지·후방 합류로 전환하는가?
 7. **트레일러 궤적**: 동일 급커브/회전교차로에서 단차 → 싱글 → B더블로 바꿀 때 선택 궤적이 바깥으로 넓어지는가?
-8. **실게임 지연·제어 괴리**: ETS2 도심 실행 중 GPU 추론 p99 ≤ 80ms이고 `TrajFollow`/`mppi_drive` 추종 오차가 10cm 이내인가?
+8. **실게임 지연·제어 괴리**: ETS2 도심 실행 중 GPU 추론 p99 ≤ 80ms이고 `TrajFollow`/`neural_drive` 추종 오차가 10cm 이내인가?
 
 ## 7. 실험과 보고
 

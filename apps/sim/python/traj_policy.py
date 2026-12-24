@@ -1,6 +1,6 @@
 """실게임과 도시 SIL의 직접 제어 정책 실행기.
 
-mppi, mppi --v3-teacher, mppi --v3 <체크포인트>를 지원한다.
+--v3 <체크포인트>는 신경망, --v3-teacher는 학습 자료 생성용 교사, 둘 다 없으면 Python MPPI다.
 정책은 장면 기준 궤적과 조향·가속 요청을 함께 반환한다.
 """
 from __future__ import annotations
@@ -27,8 +27,8 @@ TIMES = collections.defaultdict(float)
 COUNTS = collections.Counter()
 
 
-class Mppi:
-    """apps/learn/mppi/planner.py's road MPPI: its weighted mean trajectory every 0.2 s to 8 s and the
+class Policy:
+    """The chosen planner: its trajectory every 0.2 s to 8 s and the
     lever of the chosen branch. At exit the solve times (median, p95, p99, max ms), the CUDA memory peak
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
@@ -70,7 +70,7 @@ class Mppi:
             from mppi.preview import Preview
             self.preview = Preview(sample_pipe, sample_log)
         self.warm_s = self.planner.warm()
-        TIMES["mppi_warm"] += self.warm_s
+        TIMES["policy_warm"] += self.warm_s
         if __name__ == "__main__" and device == "cuda":
             # Only in this dedicated worker. Scanning the long-lived Torch/compiler
             # graph paused a drive for ~160 ms. New scene objects still get collected.
@@ -159,7 +159,7 @@ def connections():
         yield conn, folder, dump
 
 
-def serve_mppi(args, view=None):
+def serve_episodes(args, view=None):
     """One Windows pipe per episode. Only the owning batch supplies paths, via stdin."""
     from contextlib import redirect_stderr
 
@@ -168,7 +168,7 @@ def serve_mppi(args, view=None):
     for conn, folder, dump in requests:
         start = time.perf_counter() if policy else START
         folder = Path(folder)
-        args.log = folder / "mppi.jsonl.gz"
+        args.log = folder / "neural.jsonl.gz"
         args.dump = folder / "policy_scenes.jsonl.gz" if dump else None
         TIMES.clear()
         COUNTS.clear()
@@ -189,28 +189,26 @@ def serve_mppi(args, view=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="cmd", required=True)
-    mp = sub.add_parser("mppi")
-    policy = mp.add_mutually_exclusive_group()
+    policy = p.add_mutually_exclusive_group()
     policy.add_argument("--v3-teacher", action="store_true", help="offline v3 multi-lane lattice with an MPPI candidate")
     policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
-    mp.add_argument("--view", choices=("gui", "capture"))
-    mp.add_argument("--capture-frame", type=int, action="append", default=[])
-    mp.add_argument("--view-speed", type=float, default=1.)
-    mp.add_argument("--v3-hybrid", action="store_true")
-    mp.add_argument("--v3-value-weight", type=float)
-    mp.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
-    mp.add_argument("--collect-rig", choices=("solo", "single", "double", "traffic", "traffic-solo", "traffic-single", "traffic-double"), help="write offline v3 supervision next to --log")
-    mp.add_argument("--device", default="cuda")
-    mp.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
-    mp.add_argument("--sample-pipe", help=argparse.SUPPRESS)
-    mp.add_argument("--sample-log", help="record sampled paths to jsonl.gz at 5 Hz")
-    mp.add_argument("--samples", type=int, default=2048)
-    mp.add_argument("--seed", type=int, default=0)
-    mp.add_argument("--log", default=None, help="each call's branch, branch costs, cost terms and times (jsonl.gz)")
-    mp.add_argument("--set", default="", help="Config fields: name=value,name=value")
-    mp.add_argument("--dump", default=None)
-    mp.add_argument("--dump-level", type=int, choices=range(10), default=9)
+    p.add_argument("--view", choices=("gui", "capture"))
+    p.add_argument("--capture-frame", type=int, action="append", default=[])
+    p.add_argument("--view-speed", type=float, default=1.)
+    p.add_argument("--v3-hybrid", action="store_true")
+    p.add_argument("--v3-value-weight", type=float)
+    p.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
+    p.add_argument("--collect-rig", choices=("solo", "single", "double", "traffic", "traffic-solo", "traffic-single", "traffic-double"), help="write offline v3 supervision next to --log")
+    p.add_argument("--device", default="cuda")
+    p.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--sample-pipe", help=argparse.SUPPRESS)
+    p.add_argument("--sample-log", help="record sampled paths to jsonl.gz at 5 Hz")
+    p.add_argument("--samples", type=int, default=2048)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--log", default=None, help="each call's branch, branch costs, cost terms and times (jsonl.gz)")
+    p.add_argument("--set", default="", help="Config fields: name=value,name=value")
+    p.add_argument("--dump", default=None)
+    p.add_argument("--dump-level", type=int, choices=range(10), default=9)
     args = p.parse_args(argv)
     if (args.v3_hybrid or args.v3_audit) and not args.v3:
         p.error("--v3-hybrid and --v3-audit require --v3")
@@ -226,18 +224,18 @@ def main(argv=None):
         with ExitStack() as stack:
             view = City(stack, args)
             if args.serve:
-                return serve_mppi(args, view)
+                return serve_episodes(args, view)
             return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START, view)
     if args.serve:
-        return serve_mppi(args)
+        return serve_episodes(args)
     return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START)
 
 
 def make_policy(args):
     overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
-    return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
-                v3_teacher=args.v3_teacher, collect_rig=args.collect_rig, v3=args.v3,
-                v3_hybrid=args.v3_hybrid, v3_audit=args.v3_audit, v3_value_weight=args.v3_value_weight)
+    return Policy(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
+                  v3_teacher=args.v3_teacher, collect_rig=args.collect_rig, v3=args.v3,
+                  v3_hybrid=args.v3_hybrid, v3_audit=args.v3_audit, v3_value_weight=args.v3_value_weight)
 
 
 def run_policy(policy, args, scenes, send, start, view=None):
@@ -291,7 +289,7 @@ def serve_scenes(policy, args, scenes, send, start, view):
     if dump:
         dump.close()
     TIMES["dump"] += time.perf_counter() - t_end
-    print("mppi: " + json.dumps(policy.summary(), sort_keys=True), file=sys.stderr, flush=True)
+    print("policy summary: " + json.dumps(policy.summary(), sort_keys=True), file=sys.stderr, flush=True)
     print("policy timing: " + json.dumps({**{k: round(v, 4) for k, v in TIMES.items()}, **COUNTS}, sort_keys=True), file=sys.stderr, flush=True)
     return 0
 

@@ -9,9 +9,14 @@ counterclockwise from +x (rad).
 from datetime import datetime, timedelta, timezone
 import json
 import math
+from pathlib import Path
 import re
+import sys
 
 import numpy as np
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+import recorded_names  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 
@@ -1225,17 +1230,18 @@ def follow_off_lane(status):
     return out
 
 
-WHO = ("off", "driver", "rules", "MPPI")
+WHO = ("off", "driver", "rules", "neural")
 
 
-def mppi_switches(events):
-    """drive.log's MPPI hand-overs: [(t, True)] at "MPPI drives:", [(t, False)] at "MPPI does not drive",
-    "MPPI handed back" and at every session start or end line ("... armed;", "Disengaged:")."""
+def neural_switches(events):
+    """drive.log's hand-overs to and from the network: [(t, True)] at "Neural policy drives:", [(t, False)] at
+    "Neural policy does not drive", "Neural policy handed back" and at every session start or end line ("... armed;", "Disengaged:")."""
     out = []
     for t, body in events:
-        if body.startswith("MPPI drives:"):
+        body = recorded_names.drive_line(body)
+        if body.startswith("Neural policy drives:"):
             out.append((t, True))
-        elif (body.startswith("MPPI does not drive") or body.startswith("MPPI handed back") or body.startswith("Disengaged:")
+        elif (body.startswith("Neural policy does not drive") or body.startswith("Neural policy handed back") or body.startswith("Disengaged:")
               or _ARMED.match(body)):
             out.append((t, False))
     return out
@@ -1243,16 +1249,16 @@ def mppi_switches(events):
 
 def who_drove(times, armed, paused, switches):
     """Per time, an index into WHO: off while the game is paused, driver while the assistance is not armed,
-    MPPI while armed and the last MPPI line said it drives, rules otherwise. armed and paused are sampled at
-    times (bool arrays); switches from mppi_switches."""
+    neural while armed and the last line said the network drives, rules otherwise. armed and paused are sampled at
+    times (bool arrays); switches from neural_switches."""
     times = np.asarray(times, dtype=float)
     code = np.where(np.asarray(armed, dtype=bool), 2, 1)
     if switches:
         st = np.array([t for t, _ in switches], dtype=float)
         on = np.array([v for _, v in switches], dtype=bool)
         k = np.searchsorted(st, times, side="right") - 1
-        mppi = (k >= 0) & on[np.clip(k, 0, None)]
-        code = np.where((code == 2) & mppi, 3, code)
+        neural = (k >= 0) & on[np.clip(k, 0, None)]
+        code = np.where((code == 2) & neural, 3, code)
     return np.where(np.asarray(paused, dtype=bool), 0, code)
 
 

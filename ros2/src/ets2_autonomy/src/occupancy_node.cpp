@@ -23,7 +23,7 @@
 // The LiDAR renders only while its topics have subscribers and the relay's lidar_enabled is
 // on, so without LiDAR this node publishes NaN and costs nothing in the game.
 #include "control/node_spin.hpp"
-#include "control/mppi_drive.hpp"
+#include "control/neural_drive.hpp"
 #include "control/path_following.hpp"
 #include "control/vehicle_geometry.hpp"
 #include "control/traj_reference.hpp"
@@ -173,8 +173,8 @@ int main(int argc,char** argv) {
         geometry_msgs::msg::PoseStamped::SharedPtr ego,trailer;Clock::time_point ego_time{},trailer_time{},traffic_time{};
         control::VehicleGeometry geometry;
         control::RigModel configured;
-        mppi::State forecast;
-        auto forecast_sub=node->create_subscription<std_msgs::msg::String>("/ets2/planning/mppi",rclcpp::QoS(1),
+        neural::State forecast;
+        auto forecast_sub=node->create_subscription<std_msgs::msg::String>("/ets2/planning/neural",rclcpp::QoS(1),
             [&](std_msgs::msg::String::SharedPtr m) {
                 if(configured.following_trailers.empty()) return;
                 forecast.receive(nlohmann::json::parse(m->data,nullptr,false));
@@ -309,7 +309,7 @@ int main(int argc,char** argv) {
                     const auto& a=*forecast.answer;
                     const auto stamp=std::chrono::nanoseconds(a.stamp_ns);
                     const double age=std::chrono::duration<double>(now.time_since_epoch()-stamp).count();
-                    if((a.mode=="drive" || (replay_shadow && a.mode=="shadow")) && std::abs(age)<=mppi::Settings{}.max_age_s)
+                    if((a.mode=="drive" || (replay_shadow && a.mode=="shadow")) && std::abs(age)<=neural::Settings{}.max_age_s)
                         ref.project(*lane,a.path);
                 }
                 for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=1) {

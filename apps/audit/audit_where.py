@@ -1,5 +1,5 @@
 """Where the truck drove, over the whole drive (apps/audit): raw signals for a person to read, no limits and
-no verdicts. Pages of page_s seconds (where/*.png), each with, shaded by who drove (MPPI, rules, driver,
+no verdicts. Pages of page_s seconds (where/*.png), each with, shaded by who drove (the network, rules, driver,
 off):
 
 - the truck's lateral offset from the lane drive_speed followed (/ets2/drive/assist, left positive);
@@ -20,8 +20,8 @@ import numpy as np  # noqa: E402
 import audit_lib as al  # noqa: E402
 import audit_plots as ap  # noqa: E402
 
-WHO_COLORS = {"off": "#d0d0d0", "driver": "#f9c9a8", "rules": "#bfe8d9", "MPPI": "#c6dcf6"}
-WHO_KO = {"off": "꺼짐(일시정지)", "driver": "운전자", "rules": "규칙(ACC·LCC)", "MPPI": "MPPI"}
+WHO_COLORS = {"off": "#d0d0d0", "driver": "#f9c9a8", "rules": "#bfe8d9", "neural": "#c6dcf6"}
+WHO_KO = {"off": "꺼짐(일시정지)", "driver": "운전자", "rules": "룰베이스", "neural": "신경망"}
 MOVING_MPS = 2.0
 SAME_COS = 0.7
 RADIUS_M = 1.5
@@ -33,7 +33,7 @@ def who_at(sig, logs, times):
     """Index into al.WHO per time."""
     armed = sig.many("drive", "armed", times, 0.5, 0.0) > 0.5
     paused = sig.many("vehicle", "paused", times, 0.5, 0.0) > 0.5
-    return al.who_drove(times, armed, paused, al.mppi_switches(logs.drive["events"]))
+    return al.who_drove(times, armed, paused, al.neural_switches(logs.drive["events"]))
 
 
 def _moving_traffic(sig):

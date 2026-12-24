@@ -149,7 +149,7 @@ inline double stop_line_decel(double v,double line_m,double margin) {
 }
 
 // The truck's reaction in the stopping distance of a stop it is told late (a junction yield, an amber or unknown
-// light; planning/junction_yield.hpp, planning/signal_stop.hpp): MPPI answers a new stop 0.1-0.2 s late and the
+// light; planning/junction_yield.hpp, planning/signal_stop.hpp): the neural policy answers a new stop 0.1-0.2 s late and the
 // plant lags 0.4 s behind the request (measured).
 inline constexpr double stop_reaction_s=.6;
 // The distance the truck goes in reaction_s at speed v; none below stop_line_precise_mps (the ACC stops within

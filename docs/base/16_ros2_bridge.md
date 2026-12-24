@@ -32,8 +32,8 @@ Windows 릴레이(`bridge/windows`)가 XCDRv1 메시지를 직접 발행한다. 
 | `/ets2/planning/behavior` | `planner` | 행동 트리 상태·차선 변경 FSM·결정 문자열·정책 상태 `BehaviorStatus` |
 | `/ets2/planning/turn_signal` | `planner` | 차선 변경 깜빡이 지시 `Int8` (−1 좌, 0 끔, +1 우, 교차로는 ±2) |
 | `/ets2/planning/stop` | `planner` | 정지선 위치·이유(신호/차단기/목적지/양보/정지 표지판/장애물)·옆 차로 대응 `StopPoint` |
-| `/ets2/planning/mppi` | `planner` | 계획 시각, 조향·가속과 궤적 응답(JSON String) |
-| `/ets2/planning/mppi_samples` | `planner` | 구독 시 발행하는 후보(JSON String, best effort) |
+| `/ets2/planning/neural` | `planner` | 신경망의 계획 시각, 조향·가속과 궤적 응답(JSON String) |
+| `/ets2/planning/neural_samples` | `planner` | 구독 시 발행하는 신경망의 후보(JSON String, best effort) |
 | `/ets2/planning/policy` | `planner` | 전술 모델 선택 로그(JSON String) |
 | `/ets2/drive/debug` | `drive_speed` | 실제 제어 경로와 요청(JSON String) |
 | `/ets2/planning/activate` | `planner` | 수동 요금소 결제 누름 요청 수 `UInt32`(`drive_speed`가 `DriveCommand.activate_presses`로 넘김) |

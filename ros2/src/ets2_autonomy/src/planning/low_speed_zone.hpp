@@ -20,8 +20,8 @@
 // The zone speed (LowSpeedZoneSettings::speed_mps, 0 none) holds on the spans (barriers and gates; the yards
 // and the route's end are areas off the lane and have their own drives): the planner's speed cap for
 // drive_speed (zone_speed_cap: speed_mps from a span's start to its end, before it the speed from which
-// approach_decel_mps2 brings the truck to speed_mps at the start) and the MPPI scene's speed limits
-// (mppi_scene.hpp: the spans as limits ahead).
+// approach_decel_mps2 brings the truck to speed_mps at the start) and the neural policy scene's speed limits
+// (neural_scene.hpp: the spans as limits ahead).
 #include "planning/world.hpp"
 #include "planning/yard_library.hpp"
 #include <algorithm>
@@ -149,7 +149,7 @@ inline ZoneSpeedCap zone_speed_cap(const ZoneMap& m,double front_s,const LowSpee
 // keyed with that prefab when the file has no toll_gate event for it), else (a gate without a prefab, or no such
 // junction event in the file) the barrier's zone span above. Between toll booths, islands and railings stand
 // between the lanes and the lane beside leads to another booth's arm, so no lane change starts in a plaza
-// (behavior.hpp's NotInBarrierPlaza, the planner's hold of MPPI's lever). None when the body is in no plaza.
+// (behavior.hpp's NotInBarrierPlaza, the planner's hold of the neural policy's lever). None when the body is in no plaza.
 struct BarrierPlaza {double from_s=NAN,to_s=NAN;uint64_t prefab_uid=0;uint32_t number=0;bool gate=false,prefab=false;};
 inline std::optional<BarrierPlaza> barrier_plaza(const World& w,const LowSpeedZoneSettings& s={}) {
     if(!w.lane) return std::nullopt;

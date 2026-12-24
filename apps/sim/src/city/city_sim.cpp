@@ -6,7 +6,7 @@
 #include "control/junction_speed.hpp"
 #include "planning/behavior.hpp"
 #include "planning/lane_files.hpp"
-#include "planning/mppi_scene.hpp"
+#include "planning/neural_scene.hpp"
 #include "planning/planner_debug.hpp"
 #include "planning/zone_detour_runner.hpp"
 #include <nlohmann/json.hpp>
@@ -133,8 +133,8 @@ struct PlannerState {
     int game_lever=0,wanted=0,gear=1;
     uint32_t presses_left=0,presses_right=0,room_reverse=0,room_up=0;
     std::vector<std::pair<double,int>> gear_due;
-    mppi::State answers;
-    std::map<mppi::Why,int> gates;
+    neural::State answers;
+    std::map<neural::Why,int> gates;
     std::map<std::string,int> events;
     bool mismatch=false,barrier_stop=false;
     std::map<int,int> age_ms;
@@ -1329,7 +1329,7 @@ void CitySim::control() {
     // Count entries, not the duration at 50 Hz. Use the same diagnostic as
     // drive.log for file swaps, including the case where the old path is kept.
     if(P.out.log.find("Lane file belongs to another path")!=std::string::npos) ++P.events["lane_file_other_path"];
-    if(cfg_.direct_control && P.out.why!=previous_gate) ++P.events[mppi::why_name(P.out.why)];
+    if(cfg_.direct_control && P.out.why!=previous_gate) ++P.events[neural::why_name(P.out.why)];
     if(!wide && !P.out.junction.wide.empty()) ++P.events["wide_turn"];
     const bool mismatch=P.drive.lane && !P.drive.lane->route_needs.empty();
     if(!P.mismatch && mismatch) ++P.events["route_lane_mismatch"];
@@ -1442,11 +1442,11 @@ void CitySim::control() {
         if(P.out.steering && P.drive.lane) ++metrics_.lateral.mpc_status[std::clamp(P.out.debug.mpc_status,0,4)];
         if(cfg_.direct_control) {
             ++P.gates[P.out.why];
-            if(P.out.why==mppi::Why::Drives) ++P.age_ms[int(std::lround(1000*P.out.age_s))];
+            if(P.out.why==neural::Why::Drives) ++P.age_ms[int(std::lround(1000*P.out.age_s))];
         }
         if(P.drive.lane) lane_s_=P.drive.lane->progress;
         // Nobody steering while moving: the episode ends (lane_departure).
-        if(!P.out.steering && P.out.why!=mppi::Why::Drives && v_>1) {if(lcc_off_since_<0) lcc_off_since_=t_;} else lcc_off_since_=-1;
+        if(!P.out.steering && P.out.why!=neural::Why::Drives && v_>1) {if(lcc_off_since_<0) lcc_off_since_=t_;} else lcc_off_since_=-1;
         if(P.out.lcc==Lcc::Search && v_>1) metrics_.lateral.lcc_search_s+=control_dt;
         if(!done_ && lcc_off_since_>=0 && t_-lcc_off_since_>cfg_.lane_departure_s) {
             done_=true;metrics_.end_reason="lane_departure";
@@ -1942,7 +1942,7 @@ void CitySim::write_log() {
     r["powertrain"]={powertrain_.gear,powertrain_.rpm,powertrain_.applied.throttle,powertrain_.applied.brake,
                      powertrain_.applied.retarder,powertrain_.applied.engine_brake,grade_};
     r["acc"]={P.out.acc.mode,round_to(P.out.acc.throttle,.001),round_to(P.out.acc.brake,.001),round_to(P.out.acc.a_des_mps2,.01)};
-    if(cfg_.direct_control) r["direct"]={{"age_s",P.out.age_s},{"gate",mppi::why_name(P.out.why)},{"request",P.out.request},{"steer",P.out.command.steering},
+    if(cfg_.direct_control) r["direct"]={{"age_s",P.out.age_s},{"gate",neural::why_name(P.out.why)},{"request",P.out.request},{"steer",P.out.command.steering},
                                         {"target",P.out.direct_target},{"held",P.out.held}};
     // turn_conflicts only: the turn decision in use (plan, the wait line from the reference point in provider s,
     // the conflict cap, creep, the vehicle, the interaction's phase, the wait line given to the ACC from the front).
@@ -2295,7 +2295,7 @@ void CitySim::receive_policy(PolicyClock::Answer answer) {
     stack_turn_=a.value("stack",false);
     auto& state=planner_->answers;
     if(stack_turn_) {state={};planner_->core.receive_policy(nullptr);return;}
-    mppi::receive_policy(state,a,answer.pose,answer.stamp);
+    neural::receive_policy(state,a,answer.pose,answer.stamp);
     planner_->core.receive_policy(state.invalid?nlohmann::json(nullptr):a);
 }
 
@@ -2559,7 +2559,7 @@ void CitySim::finish() {
         m["policy"]["dropped"]=policy_clock_.dropped;
         for(const auto& [age,count]:planner_->age_ms) m["policy"]["age_ms"][std::to_string(age)]=count;
     }
-    for(const auto& [why,count]:planner_->gates) m["policy"]["gate_frames"][mppi::why_name(why)]=count;
+    for(const auto& [why,count]:planner_->gates) m["policy"]["gate_frames"][neural::why_name(why)]=count;
     std::ofstream((std::filesystem::path(cfg_.out_dir)/"metrics.json").string(),std::ios::binary)<<m.dump(2)<<"\n";
     if(L.branches.is_open()) L.branches.close();
     L.episode.close();L.decisions.close();

@@ -49,7 +49,7 @@ def runs(role):
             base = name+"-"+case
             return dict(name=base, base=base, strip=name, case=case, route_kind="own", rig=rig,
                         seed=seed, args=args, phase=1, policy="v3-teacher", dump=dev,
-                        mppi_args=f"--samples 2048 --collect-rig traffic-{rig}")
+                        neural_args=f"--samples 2048 --collect-rig traffic-{rig}")
         for part in range(1 if dev else 3):
             extra = ["--density", str(5 if dev else 4+part), "--spawn-route", str(180+30*part),
                      "--spawn-branch", "60", "--ai-speed", str(45 if dev else 35+10*part)]

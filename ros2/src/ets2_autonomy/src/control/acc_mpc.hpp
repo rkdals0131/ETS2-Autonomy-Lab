@@ -44,7 +44,7 @@ public:
         // The acceleration ceiling and the ramp to a lower set speed (driving_style.hpp); NaN: the controller's own.
         // set_speed_brakes: that ramp may take the service brake, not the auxiliary brakes alone.
         double accel_max_mps2=NAN,set_speed_down_mps2=NAN;bool set_speed_brakes=false;
-        // An acceleration request in place of the MPC's (drive_speed's mppi_drive), NaN none: the allocator
+        // An acceleration request in place of the MPC's (drive_speed's neural_drive), NaN none: the allocator
         // spends it as the MPC's own. At standstill a request of at most 0 gets the HOLD brake (0.2) instead:
         // the game's automatic gearbox creeps at idle.
         double accel_request_mps2=NAN;

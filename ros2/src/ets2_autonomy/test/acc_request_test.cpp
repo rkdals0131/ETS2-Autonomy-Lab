@@ -1,5 +1,5 @@
 /// 검증 수준: 구성요소 시험
-// The ACC's external acceleration request (acc_mpc.hpp accel_request_mps2, drive_speed's mppi_drive): the
+// The ACC's external acceleration request (acc_mpc.hpp accel_request_mps2, drive_speed's neural_drive): the
 // allocator spends it in place of the MPC's own, and at standstill a request of at most 0 holds with the
 // HOLD brake 0.2.
 #include "control/acc_mpc.hpp"

@@ -49,21 +49,21 @@
 // company yards from yard_library, the route's end): on the lane's spans (barriers and gates) the zone
 // speed zone_speed_kmh (default 30, 0 none) is the planner's speed cap on /ets2/planning/speed_cap
 // (std_msgs/Float64, m/s, NaN none; every tick, with the junction entry's cap on C9 the lower of the two)
-// and a limit in MPPI's scene.
+// and a limit in the neural policy's scene.
 // Its reasons for recordings (planning/planner_debug.hpp, P1-10): one JSON object per tick on
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
 // traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
 // flow), the toll booth and the lane change wishes. On by default (debug:=false: none).
-// The unified MPPI (planner/mppi_child.hpp, apps/learn/mppi): mppi:=shadow builds the policy scene every tick
-// (planning/mppi_scene.hpp, the same scene sim_city gives it) and hands it to the MPPI child on its own thread;
-// every answer and its solve time goes to /ets2/planning/mppi (std_msgs/String, control/mppi_drive.hpp's
-// format). mppi:=drive also marks the answers for drive_speed's mppi_drive, which then drives with them, and MPPI's
+// The neural policy (planner/neural_child.hpp, apps/learn/mppi): neural:=shadow builds the policy scene every tick
+// (planning/neural_scene.hpp, the same scene sim_city gives it) and hands it to the neural policy child on its own thread;
+// every answer and its solve time goes to /ets2/planning/neural (std_msgs/String, control/neural_drive.hpp's
+// format). neural:=drive also marks the answers for drive_speed's neural_drive, which then drives with them, and the neural policy's
 // lever takes the place of the tree's lane change command on /ets2/planning/turn_signal (planning::published_lever, as
-// sim_city's trajectory policy): drive_speed's turn signal lane change, blinker and lane switch then follow MPPI's
+// sim_city's trajectory policy): drive_speed's turn signal lane change, blinker and lane switch then follow the neural policy's
 // choice, the rest of the tree and its state machine run as before; the junction turn signal (-2/2) stays while the
 // lever is 0. Each change of the lever command and its source is in the log and the debug record's "lever".
-// mppi_near:=true (default) adds the LiDAR near grid to the scene ("near", MPPI's static obstacle cost and detour).
-#include "control/mppi_drive.hpp"
+// neural_near:=true (default) adds the LiDAR near grid to the scene ("near", the neural policy's static obstacle cost and detour).
+#include "control/neural_drive.hpp"
 #include "control/node_spin.hpp"
 #include "control/defaults.hpp"
 #include "control/kinematic_axles.hpp"
@@ -73,8 +73,8 @@
 #include "node_io/node_io.hpp"
 #include "planning/behavior.hpp"
 #include "planner/adapter.hpp"
-#include "planning/mppi_scene.hpp"
-#include "planner/mppi_child.hpp"
+#include "planning/neural_scene.hpp"
+#include "planner/neural_child.hpp"
 #include "planner/sample_pipe.hpp"
 #include "planning/planner_debug.hpp"
 #include "planning/policy_model.hpp"
@@ -233,7 +233,7 @@ int main(int argc,char** argv) {
         const auto style_name=node->declare_parameter<std::string>("driving_style","brisk");
         const auto planner_style=driving_style::named(style_name);
         if(!planner_style) throw std::runtime_error("driving_style must be brisk or relaxed");
-        // drive_speed's speed rule for MPPI's scene (planning/mppi_scene.hpp SpeedRule), its parameters of the same
+        // drive_speed's speed rule for the neural policy's scene (planning/neural_scene.hpp SpeedRule), its parameters of the same
         // names and defaults (control/defaults.hpp): engage autopilot, a limit l with the player's offset,
         // l (1 + speed_offset_percent / 100) + speed_offset_kmh / 3.6 at most max_speed_kmh (autopilot.hpp); else
         // l (1 + speed_limit_tolerance) - speed_limit_margin_mps. The offsets are read for every scene: the launcher
@@ -379,37 +379,37 @@ int main(int argc,char** argv) {
                          <<", given "<<(*policy_actions==planning::policy::ActionSet::Lane?"lane":"all")<<" -> /ets2/planning/policy"<<std::endl;
             else std::cout<<"Policy ("<<c.policy<<") unavailable: "<<model.error()<<" (the tree decides alone)"<<std::endl;
         }
-        // MPPI: off (default), shadow or drive; the child's command line from mppi_python (apps/learn/.venv-cuda's
-        // python.exe), mppi_script (apps/sim/python/traj_policy.py), mppi_device (cuda or cpu), mppi_samples and
-        // mppi_args (more traj_policy.py mppi options, e.g. --set name=value); its stderr and its per-call log
-        // (--log) go to mppi_log_dir (default: the working folder).
-        const auto mppi_mode=node->declare_parameter<std::string>("mppi","off");
-        if(mppi_mode!="off" && mppi_mode!="shadow" && mppi_mode!="drive") throw std::runtime_error("mppi must be off, shadow or drive");
-        const auto mppi_python=node->declare_parameter<std::string>("mppi_python","");
-        const auto mppi_script=node->declare_parameter<std::string>("mppi_script","");
-        const auto mppi_device=node->declare_parameter<std::string>("mppi_device","cuda");
+        // The neural policy: off (default), shadow or drive; the child's command line from neural_python (apps/learn/.venv-cuda's
+        // python.exe), neural_script (apps/sim/python/traj_policy.py), neural_device (cuda or cpu), mppi_samples and
+        // neural_args (more traj_policy.py options, e.g. --set name=value); its stderr and its per-call log
+        // (--log) go to neural_log_dir (default: the working folder).
+        const auto neural_mode=node->declare_parameter<std::string>("neural","off");
+        if(neural_mode!="off" && neural_mode!="shadow" && neural_mode!="drive") throw std::runtime_error("neural must be off, shadow or drive");
+        const auto neural_python=node->declare_parameter<std::string>("neural_python","");
+        const auto neural_script=node->declare_parameter<std::string>("neural_script","");
+        const auto neural_device=node->declare_parameter<std::string>("neural_device","cuda");
         const auto mppi_samples=node->declare_parameter<int64_t>("mppi_samples",2048);
-        const auto mppi_args=node->declare_parameter<std::string>("mppi_args","");
-        const auto mppi_log_dir=node->declare_parameter<std::string>("mppi_log_dir","");
-        // mppi_pause (settable while running, ros2 param set /ets2_planner mppi_pause true): no scenes go to the child,
+        const auto neural_args=node->declare_parameter<std::string>("neural_args","");
+        const auto neural_log_dir=node->declare_parameter<std::string>("neural_log_dir","");
+        // neural_pause (settable while running, ros2 param set /ets2_planner neural_pause true): no scenes go to the child,
         // which keeps its GPU memory (the GPU budget's OFF phases, apps/learn/mppi/README.md).
-        node->declare_parameter("mppi_pause",false);
-        if(mppi_mode!="off" && (mppi_python.empty() || mppi_script.empty())) throw std::runtime_error("mppi needs mppi_python and mppi_script");
-        if(mppi_device!="cuda" && mppi_device!="cpu") throw std::runtime_error("mppi_device must be cuda or cpu");
+        node->declare_parameter("neural_pause",false);
+        if(neural_mode!="off" && (neural_python.empty() || neural_script.empty())) throw std::runtime_error("neural needs neural_python and neural_script");
+        if(neural_device!="cuda" && neural_device!="cpu") throw std::runtime_error("neural_device must be cuda or cpu");
         if(mppi_samples<16) throw std::runtime_error("mppi_samples must be at least 16");
-        // mppi:=drive: MPPI's lever takes the place of the tree's lane change command (planning::published_lever), so
+        // neural:=drive: the neural policy's lever takes the place of the tree's lane change command (planning::published_lever), so
         // the planner commands the turn signal.
-        if(mppi_mode=="drive") command=true;
-        // mppi_near (default true; with mppi on): the occupancy node's near grid (/ets2/perception/occupancy_near,
+        if(neural_mode=="drive") command=true;
+        // neural_near (default true; with neural on): the occupancy node's near grid (/ets2/perception/occupancy_near,
         // which it builds only while it has a subscriber) kept in a local map (perception/local_map.hpp), given to
-        // MPPI as the scene's "near" field while a grid came within 1 s (planning/mppi_scene.hpp near_if_fresh).
-        const bool mppi_near=node->declare_parameter("mppi_near",true) && mppi_mode!="off";
+        // the neural policy as the scene's "near" field while a grid came within 1 s (planning/neural_scene.hpp near_if_fresh).
+        const bool neural_near=node->declare_parameter("neural_near",true) && neural_mode!="off";
         const planning::scene::NearSettings near_settings;
-        // mppi_lever_max_age_s: MPPI's lever counts while its scene is at most this old. Longer than drive_speed's
-        // mppi_max_age_s so a late answer does not hand the lane change command to the tree between two answers.
-        mppi::Settings lever_settings{1.0};
-        lever_settings.max_age_s=node->declare_parameter("mppi_lever_max_age_s",lever_settings.max_age_s);
-        if(!std::isfinite(lever_settings.max_age_s) || lever_settings.max_age_s<=0) throw std::runtime_error("mppi_lever_max_age_s must be finite and positive");
+        // neural_lever_max_age_s: the neural policy's lever counts while its scene is at most this old. Longer than drive_speed's
+        // neural_max_age_s so a late answer does not hand the lane change command to the tree between two answers.
+        neural::Settings lever_settings{1.0};
+        lever_settings.max_age_s=node->declare_parameter("neural_lever_max_age_s",lever_settings.max_age_s);
+        if(!std::isfinite(lever_settings.max_age_s) || lever_settings.max_age_s<=0) throw std::runtime_error("neural_lever_max_age_s must be finite and positive");
         c.commands_signal=command;
         const planning::policy::ModelFunction run_model=[&model](const float* obs,const float* mask) {return model.run(obs,mask);};
         const auto started=Clock::now();
@@ -429,7 +429,7 @@ int main(int argc,char** argv) {
             input.ego.signal=signal;
             speed_limit=m->speed_limit_mps;speed_limit_time=Clock::now();
         });
-        // MPPI's ego: the acceleration and yaw rate (base_link), the axle geometry (the relay's latched
+        // The neural policy's ego: the acceleration and yaw rate (base_link), the axle geometry (the relay's latched
         // /ets2/sensors/config and the wheels on the ground, as drive_speed's), the fifth wheel and the trailer's
         // kingpin and wheels (/ets2/vehicle/configuration) and the trailer's heading.
         double trailer_yaw=NAN;
@@ -441,13 +441,13 @@ int main(int argc,char** argv) {
         auto vs=node_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),[&](ets2_msgs::msg::VehicleState::SharedPtr m) {
             input.ego.speed=m->speed_mps;input.ego.accel=m->acceleration_base_mps2[0];input.ego.yaw_rate=m->angular_velocity_base_radps[2];
         });
-        auto cs=mppi_mode=="off"?nullptr:node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
+        auto cs=neural_mode=="off"?nullptr:node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
             geometry_json(m->data,[&](const nlohmann::json& data) {geometry.truck=control::truck_geometry(data);axles_known=true;});
         });
         auto boxes_sub=node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/vehicle/boxes",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
             geometry_json(m->data,[&](const nlohmann::json& data) {geometry.boxes=control::vehicle_boxes(data);});
         });
-        auto ws=mppi_mode=="off"?nullptr:node_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr m) {
+        auto ws=neural_mode=="off"?nullptr:node_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr m) {
             if(m->index.size()==m->on_ground.size()) for(size_t i=0;i<m->index.size();++i) geometry.grounded[m->index[i]]=m->on_ground[i];
         });
         auto vcs=node_io::subscribe<ets2_msgs::msg::VehicleConfiguration>(*node,"/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
@@ -502,7 +502,7 @@ int main(int argc,char** argv) {
                 }
             });
         perception::LocalObstacleMap near_map;Clock::time_point near_time{};bool near_received=false,said_near=false;
-        auto ns=!mppi_near?nullptr:node_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
+        auto ns=!neural_near?nullptr:node_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
             [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
                 const auto now=Clock::now();
                 const auto& o=m->info.origin.position;const double half=m->info.resolution/2;
@@ -535,14 +535,14 @@ int main(int argc,char** argv) {
         auto policy_record=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/policy",rclcpp::QoS(10));
         auto activate=node_io::advertise<std_msgs::msg::UInt32>(*node,"/ets2/planning/activate",rclcpp::QoS(1));
         auto debug_topic=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/debug",rclcpp::QoS(10));
-        auto mppi_topic=mppi_mode=="off"?nullptr:node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10));
+        auto neural_topic=neural_mode=="off"?nullptr:node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/neural",rclcpp::QoS(10));
         const auto steady_ns=[](Clock::time_point t) {return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());};
-        auto sample_topic=mppi_topic?node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi_samples",rclcpp::QoS(1).best_effort()):nullptr;
+        auto sample_topic=neural_topic?node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/neural_samples",rclcpp::QoS(1).best_effort()):nullptr;
         std::unique_ptr<SamplePipe> sample_pipe;
         // The child's thread turns its steering into this truck's: the rig and its tag axle.
         const auto steering_rig=std::make_shared<std::atomic<std::shared_ptr<const std::pair<control::RigModel,bool>>>>();
-        std::unique_ptr<MppiChild> mppi;
-        if(mppi_topic) {
+        std::unique_ptr<NeuralChild> neural;
+        if(neural_topic) {
             const std::time_t wall=std::time(nullptr);std::tm local{};
 #ifdef _WIN32
             localtime_s(&local,&wall);
@@ -550,27 +550,27 @@ int main(int argc,char** argv) {
             localtime_r(&wall,&local);
 #endif
             char stamp[32];std::strftime(stamp,sizeof stamp,"%Y%m%d-%H%M%S",&local);
-            const auto dir=std::filesystem::path(mppi_log_dir.empty()?".":mppi_log_dir);
-            const auto base=(dir/(std::string("mppi-")+stamp)).string();
+            const auto dir=std::filesystem::path(neural_log_dir.empty()?".":neural_log_dir);
+            const auto base=(dir/(std::string("neural-")+stamp)).string();
             // -E: the ROS environment's PYTHONPATH (the pixi Python's site-packages) breaks another Python's numpy.
-            std::string child_command=LineProcess::quote(mppi_python)+" -E "+LineProcess::quote(mppi_script)+" mppi --device "+mppi_device+" --samples "+std::to_string(mppi_samples)
+            std::string child_command=LineProcess::quote(neural_python)+" -E "+LineProcess::quote(neural_script)+" --device "+neural_device+" --samples "+std::to_string(mppi_samples)
                                 +" --log "+LineProcess::quote(base+".jsonl.gz");
             sample_pipe=std::make_unique<SamplePipe>();
             if(!sample_pipe->name().empty()) child_command+=" --sample-pipe "+LineProcess::quote(sample_pipe->name());
-            if(!mppi_args.empty()) child_command+=" "+mppi_args;
-            mppi=std::make_unique<MppiChild>(MppiChild::Settings{child_command,base+".log",mppi_mode},
-                [mppi_topic,&planner,steering_rig](const nlohmann::json& answer) {
+            if(!neural_args.empty()) child_command+=" "+neural_args;
+            neural=std::make_unique<NeuralChild>(NeuralChild::Settings{child_command,base+".log",neural_mode},
+                [neural_topic,&planner,steering_rig](const nlohmann::json& answer) {
                     auto m=answer;
                     if(const auto rig=steering_rig->load()) planning::scene::steer_for_rig(m,rig->first,rig->second);
                     planner.receive_policy(m);
-                    std_msgs::msg::String text;text.data=m.dump();mppi_topic->publish(text);
+                    std_msgs::msg::String text;text.data=m.dump();neural_topic->publish(text);
                 },
                 [steady_ns] {return steady_ns(Clock::now());});
-            std::cout<<"MPPI ("<<mppi_mode<<"): scenes at 10 Hz to "<<child_command<<" -> /ets2/planning/mppi"<<(mppi_mode=="drive"?" (drive_speed's mppi_drive applies them)":"")
-                     <<(mppi_near?"; the near grid (/ets2/perception/occupancy_near)":"")<<std::endl;
+            std::cout<<"Neural policy ("<<neural_mode<<"): scenes at 10 Hz to "<<child_command<<" -> /ets2/planning/neural"<<(neural_mode=="drive"?" (drive_speed's neural_drive applies them)":"")
+                     <<(neural_near?"; the near grid (/ets2/perception/occupancy_near)":"")<<std::endl;
         }
-        // The objects' past and the scene file's junction curves for MPPI's scene.
-        bool said_mppi_wait=false;
+        // The objects' past and the scene file's junction curves for the neural policy's scene.
+        bool said_neural_wait=false;
         auto speed_cap=node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1));
 
         auto& tree=planner.tree;
@@ -610,14 +610,14 @@ int main(int argc,char** argv) {
             input.style=*planner_style;
             speed.speed_offset_percent=node->get_parameter("speed_offset_percent").as_double();
             speed.speed_offset_kmh=node->get_parameter("speed_offset_kmh").as_double();
-            input.policy_drives=mppi_mode=="drive";input.lever_settings=lever_settings;
-            input.request_scene=bool(mppi);
+            input.policy_drives=neural_mode=="drive";input.lever_settings=lever_settings;
+            input.request_scene=bool(neural);
             input.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
             if(now-blocked_time>500ms) input.blocked_m=NAN;
             if(now-junction_wait_time>500ms) input.junction_wait={};
             input.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
             input.semaphores_usable=semaphores_usable;
-            input.near_map=mppi_near?&near_map:nullptr;input.near_settings=near_settings;
+            input.near_map=neural_near?&near_map:nullptr;input.near_settings=near_settings;
             input.near_age_s=near_received?std::chrono::duration<double>(now-near_time).count():INFINITY;
             auto& ego=input.ego;
             const bool live=assist && now-assist_time<=500ms;
@@ -667,7 +667,7 @@ int main(int argc,char** argv) {
             if(!path_file.empty() && planner.lanes_due(input.t,in_use)) {
                 local.files=std::make_shared<planning::LaneFiles>(planning::read_lane_files(path_file));
                 local.extra.clear();
-                if(mppi) try {
+                if(neural) try {
                     const auto& lane=planning::lane_file(*local.files,planning::lane_in_use_file(*local.files,in_use,ego.x,ego.y)).lane;
                     local.extra=planning::scene::scene_file_lanes(planning::read_map_json(side_file(path_file,"scene")),lane?lane->width:3.5);
                 } catch(const std::exception&) {}
@@ -697,8 +697,8 @@ int main(int argc,char** argv) {
             });
             const auto& lever=plan.lever;
             const auto& newest_lever=plan.newest_lever;
-            const auto& mppi_lever=plan.policy_lever;
-            const auto& mppi_branch=plan.branch;
+            const auto& neural_lever=plan.policy_lever;
+            const auto& neural_branch=plan.branch;
             const auto lever_held=plan.lever_held;
             const int tree_command=plan.tree_command,lane_followed=plan.followed;
             if(local.files) {
@@ -758,14 +758,14 @@ int main(int argc,char** argv) {
             // The policy's running counts (or why it is unavailable) after the decision words.
             if(const auto policy=decisions.status(c.policy);!policy.empty()) message.decision+=(message.decision.empty()?"":"; ")+policy;
             status->publish(message);
-            // Its lane change's signal (-1, 1), else a junction's turn signal (-2, 2) with turn_blinkers, else 0; in mppi
-            // drive MPPI's lever in place of the tree's lane change.
+            // Its lane change's signal (-1, 1), else a junction's turn signal (-2, 2) with turn_blinkers, else 0; in neural
+            // drive the neural policy's lever in place of the tree's lane change.
             if(command) turn_signal->publish(wanted);
-            // Each change of the command, its source, MPPI's newest lever or the tree's command in the log.
+            // Each change of the command, its source, the neural policy's newest lever or the tree's command in the log.
             if(const auto said=std::make_tuple(lever.command,lever.by,newest_lever,tree_command,lever_held!=nullptr);said!=said_lever) {
                 std::cout<<"Lever: "<<(command?"":"(not commanded) ")<<lever.command<<" by "<<planning::lever_by_name(lever.by)<<"; the tree's command "<<tree_command
-                         <<", MPPI's lever "<<(newest_lever?std::to_string(*newest_lever)+" (branch "+mppi_branch+", "+mppi_mode+(mppi_lever?")":", older than mppi_lever_max_age_s)")
-                                                       :std::string(mppi?"none":"off"))<<(lever_held && mppi?std::string("; MPPI's lever held: ")+lever_held:std::string())<<std::endl;
+                         <<", the neural policy's lever "<<(newest_lever?std::to_string(*newest_lever)+" (branch "+neural_branch+", "+neural_mode+(neural_lever?")":", older than neural_lever_max_age_s)")
+                                                       :std::string(neural?"none":"off"))<<(lever_held && neural?std::string("; the neural policy's lever held: ")+lever_held:std::string())<<std::endl;
                 said_lever=said;
             }
             // The manual booth's presses asked so far (only with toll_activate; it rises only with
@@ -871,17 +871,17 @@ int main(int argc,char** argv) {
             }
             if(debug_on) {
                 auto record=planning::debug::planner_debug(c);
-                // The lever command and where it came from (mppi: null without a fresh answer or with mppi off).
+                // The lever command and where it came from (neural: null without a fresh answer or with neural off).
                 record["lever"]={{"command",lever.command},{"by",planning::lever_by_name(lever.by)},{"commanded",command},{"tree",tree_command},
-                                 {"mppi",mppi_lever?nlohmann::json(*mppi_lever):nlohmann::json(nullptr)},{"mppi_mode",mppi_mode},{"mppi_held",lever_held?lever_held:""}};
-                if(mppi_lever) record["lever"]["mppi_branch"]=mppi_branch;
-                // The file the world's lane (and MPPI's scene route) comes from, and drive_speed's lane in use (null: none).
+                                 {"neural",neural_lever?nlohmann::json(*neural_lever):nlohmann::json(nullptr)},{"neural_mode",neural_mode},{"neural_held",lever_held?lever_held:""}};
+                if(neural_lever) record["lever"]["neural_branch"]=neural_branch;
+                // The file the world's lane (and the neural policy's scene route) comes from, and drive_speed's lane in use (null: none).
                 record["lane_file"]=lane_followed;
                 record["lane_in_use"]=in_use?nlohmann::json{{"path_id",in_use->path_id},{"file",in_use->side},{"offset_m",std::round(in_use->offset*100)/100}}:nlohmann::json(nullptr);
                 std_msgs::msg::String text;text.data=record.dump();debug_topic->publish(text);
             }
-            // MPPI's scene (planning/mppi_scene.hpp) for the child, at the drive axle (kinematic_axles.hpp's rear point).
-            if(mppi) {
+            // The neural policy's scene (planning/neural_scene.hpp) for the child, at the drive axle (kinematic_axles.hpp's rear point).
+            if(neural) {
                 const bool samples=!sample_pipe->name().empty() && sample_topic->get_subscription_count()>0;
                 if(samples) {
                     std_msgs::msg::String frame;
@@ -889,17 +889,17 @@ int main(int argc,char** argv) {
                     if(!frame.data.empty()) sample_topic->publish(frame);
                 }
                 if(!plan.wait.empty()) {
-                    if(!said_mppi_wait) std::cout<<"MPPI waits: "<<plan.wait<<std::endl;
-                    said_mppi_wait=true;
+                    if(!said_neural_wait) std::cout<<"Neural policy waits: "<<plan.wait<<std::endl;
+                    said_neural_wait=true;
                 } else {
-                    said_mppi_wait=false;
+                    said_neural_wait=false;
                     if(samples) plan.scene["show_samples"]=true;
                     const bool grid=plan.scene.contains("near");
-                    if(mppi_near && grid!=said_near) {
+                    if(neural_near && grid!=said_near) {
                         std::cout<<"근거리 점유 격자 "<<(grid?"사용":"최신 관측 없음")<<std::endl;
                         said_near=grid;
                     }
-                    if(!node->get_parameter("mppi_pause").as_bool()) mppi->offer(std::move(plan.scene),input.stamp_ns);
+                    if(!node->get_parameter("neural_pause").as_bool()) neural->offer(std::move(plan.scene),input.stamp_ns);
                 }
             }
         });

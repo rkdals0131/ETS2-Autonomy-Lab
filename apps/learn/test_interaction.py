@@ -248,8 +248,8 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_game_scene(self):
         """실게임의 빈 연결부와 정지·후진·시간 단절 입력에서도 같은 단독 트랙터 제어열을 반환한다.
-        [실게임 장면](../../ros2/src/ets2_autonomy/src/planning/mppi_scene.hpp)
-        [제어열 형식](../../ros2/src/ets2_autonomy/src/control/mppi_drive.hpp)
+        [실게임 장면](../../ros2/src/ets2_autonomy/src/planning/neural_scene.hpp)
+        [제어열 형식](../../ros2/src/ets2_autonomy/src/control/neural_drive.hpp)
         """
         import json
         from pathlib import Path
@@ -452,7 +452,7 @@ class InteractionTest(unittest.TestCase):
         """
         import json
         from pathlib import Path
-        from apps.sim.python.traj_policy import Mppi
+        from apps.sim.python.traj_policy import Policy
         from mppi.planner import warm_scenes
         from traj.v3_obs import observe
         from traj.v3_teacher import total_score
@@ -462,7 +462,7 @@ class InteractionTest(unittest.TestCase):
         scene = next(x for x in warm_scenes() if x["objects"])
         obs, _ = observe(scene)
         for weight in (0., 2.):
-            policy = Mppi(v3=checkpoint, v3_value_weight=weight)
+            policy = Policy(v3=checkpoint, v3_value_weight=weight)
             driver = policy.planner
             out = driver.diagnostics(obs)
             h = out["heads"]
@@ -814,13 +814,14 @@ class InteractionTest(unittest.TestCase):
         from pathlib import Path
         from traj.v3_stage5_branches import data
         from mppi.planner import warm_scenes
-        from traj_policy import Mppi
+        from traj_policy import Policy
         from bag_parity import replay_decisions
         model = data.cf.REPO / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
         with tempfile.TemporaryDirectory() as tmp:
             for hybrid in (False, True):
-                log = Path(tmp)/f"mppi-20261218-00000{int(hybrid)}.jsonl.gz"
-                m = Mppi(v3=model, v3_hybrid=hybrid, log=log)
+                log = Path(tmp)/f"neural/neural-20261218-00000{int(hybrid)}.jsonl.gz"
+                log.parent.mkdir(exist_ok=True)
+                m = Policy(v3=model, v3_hybrid=hybrid, log=log)
                 requested = {}
                 try:
                     for i in range(3):
@@ -836,7 +837,7 @@ class InteractionTest(unittest.TestCase):
                 self.assertGreater(record["cuda_ms"], 0)
                 self.assertEqual(record["wall_infer_ms"], record["infer_ms"])
                 self.assertGreaterEqual(record["vram_reserved_mb"], record["vram_alloc_mb"])
-                result = replay_decisions({a["policy_log"]: requested}, log.parent)
+                result = replay_decisions({a["policy_log"]: requested}, Path(tmp))
                 self.assertEqual(result["matched"], 3)
                 self.assertEqual(result["score_max"], 0)
 

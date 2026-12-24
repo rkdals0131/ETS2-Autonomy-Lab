@@ -1,12 +1,12 @@
 #pragma once
-// MPPI driving the truck in drive_speed (mppi_drive): the planner's MPPI child answers on
-// /ets2/planning/mppi (std_msgs/String, one JSON object; planner/mppi_child.hpp writes them):
+// The neural policy driving the truck in drive_speed (neural_drive): the planner's neural policy child answers on
+// /ets2/planning/neural (std_msgs/String, one JSON object; planner/neural_child.hpp writes them):
 //   {"kind": "answer", "mode": "shadow" | "drive", "stamp_ns": <steady ns of the scene>, "t": <scene t>,
 //    "solve_ms": <the child's answer time>, "branch": "lane/go", "lever": -1 | 0 | 1,
 //    "controls": {"dt": 0.1, "steer": [applied units from the scene's time], "accel": [m/s^2 per dt]},
 //    "traj": [[t, x, y, yaw, v], ...], "pose": [x, y, yaw]}
 //   {"kind": "child", "state": "started" | "exited" | "start_failed", "error": "..."}
-// The gate decides each frame whether MPPI's controls drive (MppiWhy::Drives) or why the ACC and LCC
+// The gate decides each frame whether the neural policy's controls drive (Why::Drives) or why the ACC and LCC
 // drive instead; the controls are then applied as sim_city --direct-control does (direct_control.hpp).
 #include "control/direct_control.hpp"
 #include <nlohmann/json.hpp>
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace mppi {
+namespace neural {
 
 struct Answer {
     int64_t stamp_ns=0;double t=0,solve_ms=NAN;
@@ -89,8 +89,8 @@ inline const char* why_name(Why w) {
 // "start_failed" since the last "started" or answer; invalid: the last message was an answer that did not
 // parse (newer than the answer kept); acc_run: drive_speed's ACC runs this frame (armed, not taken back, the
 // autopilot's start done); lcc: the steering axis is armed and not taken back (LCC's own state, Search included, is
-// no reason: MPPI steers itself); make_room, zone_detour: that maneuver drives the truck (it reverses or leaves the
-// lane, which MPPI's forward lane branches do not).
+// no reason: the neural policy steers itself); make_room, zone_detour: that maneuver drives the truck (it reverses or leaves the
+// lane, which the neural policy's forward lane branches do not).
 struct Frame {
     bool drive=false;bool make_room=false,zone_detour=false;bool answer=false;bool planner_drive=false;bool invalid=false;bool child_alive=true;double answer_age_s=INFINITY;
     bool acc_run=false,acc_mpc=false,acc_emergency=false,toll_plaza=false;
@@ -126,7 +126,7 @@ inline Why gate(const Frame& f,const Settings& s,bool zone_hold=false) {
 struct State {
     std::optional<Answer> answer;bool invalid=false;std::string invalid_why;bool child_alive=true;std::string child_error;
     Why said=Why::Off;bool said_once=false;
-    // A message from /ets2/planning/mppi.
+    // A message from /ets2/planning/neural.
     void receive(const nlohmann::json& m) {
         const std::string kind=m.is_object()?m.value("kind",""):"";
         if(kind=="child") {
@@ -147,7 +147,7 @@ struct State {
     }
 };
 
-// The planner's view of MPPI's lever (planning::Context::planner_lever in mppi drive): the newest answer's lever
+// The planner's view of the neural policy's lever (planning::Context::planner_lever in neural drive): the newest answer's lever
 // (-1, 0, 1; an answer without one counts as 0) while its scene is at most max_age_s old (drive_speed's gate,
 // Settings::max_age_s), none after an answer with an error or the child's exit.
 struct LeverWatch {
@@ -167,4 +167,4 @@ struct LeverWatch {
     }
 };
 
-} // namespace mppi
+} // namespace neural

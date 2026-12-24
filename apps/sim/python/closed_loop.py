@@ -28,6 +28,7 @@ import driving_quality as quality  # noqa: E402
 import city_batch as CB  # noqa: E402
 import profile_chain as PC  # noqa: E402
 from catalog.development import development, new_observation  # noqa: E402
+import recorded_names  # noqa: E402
 
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
@@ -63,7 +64,7 @@ def parity_args(options):
 
 
 def plan(args):
-    base = json.loads(Path(args.from_plan).read_text(encoding="utf-8"))["runs"] if args.from_plan else CB.plan(args)
+    base = recorded_names.plan(json.loads(Path(args.from_plan).read_text(encoding="utf-8")))["runs"] if args.from_plan else CB.plan(args)
     runs = []
     for b in base:
         for p in _policies(args.policies):
@@ -75,7 +76,7 @@ def plan(args):
                 raise ValueError(f"지원하지 않는 정책 {p['name']}")
             runs.append({**b, "args": sim_args, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
                          "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump,
-                         **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
+                         **({"neural_args": args.neural_args} if args.neural_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
@@ -92,8 +93,8 @@ def policy_command(r, out, python):
             if not r.get("model"):
                 raise ValueError(f"{p} requires a checkpoint")
             option = f' --{p} "{r["model"]}"'
-        log = f' --log "{(out / r["name"] / "mppi.jsonl.gz").resolve()}"'
-        return f'{head} mppi{option}{log}{dump} {r.get("mppi_args", "")}'
+        log = f' --log "{(out / r["name"] / "neural.jsonl.gz").resolve()}"'
+        return f'{head}{option}{log}{dump} {r.get("neural_args", "")}'
     raise SystemExit(f"unknown policy {p}")
 
 
@@ -124,8 +125,8 @@ def gzip_episode(folder):
     return time.time() - started
 
 
-class MppiWorkers:
-    """One warm MPPI per slot, for consecutive runs with the same policy arguments."""
+class PolicyWorkers:
+    """One warm policy per slot, for consecutive runs with the same policy arguments."""
 
     def __init__(self, cwd, out, flags):
         self.cwd, self.out, self.flags = cwd, out, flags
@@ -133,10 +134,10 @@ class MppiWorkers:
 
     @staticmethod
     def key(run):
-        return run.get("mppi_args", "").strip(), bool(run.get("dump")), run["policy"], run.get("model")
+        return run.get("neural_args", "").strip(), bool(run.get("dump")), run["policy"], run.get("model")
 
     def take(self, slot, todo):
-        # Prefer the loaded configuration within a block of independent MPPI runs.
+        # Prefer the loaded configuration within a block of independent policy runs.
         if slot in self.slots:
             key, _ = self.slots[slot]
             for i, run in enumerate(todo):
@@ -157,17 +158,17 @@ class MppiWorkers:
         if slot not in self.slots:
             env = CB._env()
             # 상주 워커마다 컴파일 결과를 분리하고 같은 슬롯을 다시 시작할 때만 재사용한다.
-            cache = Path(env.get("ETS2_MPPI_CACHE_ROOT", self.out / "torch_cache")).resolve() / f"slot-{slot}"
+            cache = Path(env.get("ETS2_NEURAL_CACHE_ROOT", self.out / "torch_cache")).resolve() / f"slot-{slot}"
             env["TORCHINDUCTOR_CACHE_DIR"] = str(cache / "inductor")
             env["TRITON_CACHE_DIR"] = str(cache / "triton")
-            with (self.out / f"mppi-slot{slot}.log").open("a", encoding="utf-8") as log:
+            with (self.out / f"neural-slot{slot}.log").open("a", encoding="utf-8") as log:
                 proc = subprocess.Popen(command + " --serve", cwd=self.cwd, stdin=subprocess.PIPE,
                                         stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=self.flags)
             self.slots[slot] = key, proc
         _, proc = self.slots[slot]
         folder = (self.out / run["name"]).resolve()
         folder.mkdir(parents=True, exist_ok=True)
-        name = "ets2-mppi-" + secrets.token_hex(16)
+        name = "ets2-neural-" + secrets.token_hex(16)
         proc.stdin.write((json.dumps([name, str(folder), run.get("dump", False)]) + "\n").encode())
         proc.stdin.flush()
         return f"pipe:{name} {command}"
@@ -175,7 +176,7 @@ class MppiWorkers:
     def died(self, slot, sim):
         if slot in self.slots and self.slots[slot][1].poll() is not None:
             # A failed import can leave sim_city waiting to connect. Other slots can finish.
-            print(f"MPPI worker exited, see {self.out / f'mppi-slot{slot}.log'}", flush=True)
+            print(f"policy worker exited, see {self.out / f'neural-slot{slot}.log'}", flush=True)
             if sim.poll() is None:
                 sim.kill()
                 sim.wait()
@@ -253,7 +254,7 @@ def run(args):
         raise ValueError("The viewer requires V3 policies")
     if args.capture_frame and args.view != "capture":
         raise ValueError("--capture-frame requires --view capture")
-    if args.view == "capture" and args.resident_mppi:
+    if args.view == "capture" and args.resident_neural:
         raise ValueError("Video capture requires one encoder per run")
     # Keep the window and warm model across consecutive scenes. Each sim_city still starts clean.
     reuse_gui = args.view == "gui" and args.jobs == 1 and len(runs) > 1
@@ -288,7 +289,7 @@ def run(args):
     cwd = args.cwd or ROOT
     providers = Providers(str((ROOT / args.provider).resolve()), args.game, cwd, out, flags) if args.resident_provider else None
     failures = []
-    workers = MppiWorkers(cwd, out, flags) if args.resident_mppi or reuse_gui else None
+    workers = PolicyWorkers(cwd, out, flags) if args.resident_neural or reuse_gui else None
     zipper = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     active = []
     try:
@@ -665,7 +666,7 @@ def summary(args):
         out.mkdir(parents=True, exist_ok=False)
         (out/"plan.json").write_text(json.dumps(dict(runs=runs), indent=2), encoding="utf8")
     else:
-        runs = json.loads(Path(args.plan or out / "plan.json").read_text(encoding="utf-8"))["runs"]
+        runs = recorded_names.plan(json.loads(Path(args.plan or out / "plan.json").read_text(encoding="utf-8")))["runs"]
     timelines = {}
     rows = load(out, runs, args.route_root, timelines)
     scorecard = quality.aggregate(rows)
@@ -761,7 +762,7 @@ def main(argv=None):
     a.add_argument("--policies", required=True)
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
-    a.add_argument("--mppi-args", default="", help="more traj_policy.py arguments of the mppi runs (--samples, --device)")
+    a.add_argument("--neural-args", default="", help="more traj_policy.py arguments of the policy runs (--samples, --device)")
     a.add_argument("--policy-sim-args", default="", help="정책 장면의 관측 범위 등 sim_city 추가 옵션. "
                    "예를 들어 --route-ahead 250 --lane-radius 150 --object-radius 120")
     a.add_argument("--auto-share", type=float, default=0.0)
@@ -783,8 +784,8 @@ def main(argv=None):
     r.add_argument("--capture-frame", type=int, action="append", default=[], help="also save a PNG at this zero-based video frame")
     r.add_argument("--view-model", help="override the model only for a new viewer session")
     r.add_argument("--view-speed", type=float, default=1., help="GUI rate, 0 for unlimited")
-    r.add_argument("--resident-mppi", action="store_true",
-                   help="reuse a warm MPPI worker per job slot (Windows, sim_city with pipe: support)")
+    r.add_argument("--resident-neural", action="store_true",
+                   help="reuse a warm policy worker per job slot (Windows, sim_city with pipe: support)")
     r.add_argument("--exe", default="apps/sim/build/sim_city.exe")
     r.add_argument("--provider", default=str(CB.DEFAULT_PROVIDER))
     r.add_argument("--game", default=CB.DEFAULT_GAME)

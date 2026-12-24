@@ -1,4 +1,4 @@
-#include "planner/mppi_child.hpp"
+#include "planner/neural_child.hpp"
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -6,14 +6,14 @@
 #include <iostream>
 #include <utility>
 
-MppiChild::MppiChild(Settings settings,Publish publish,Clock clock)
+NeuralChild::NeuralChild(Settings settings,Publish publish,Clock clock)
     :settings_(std::move(settings)),publish_(std::move(publish)),clock_(std::move(clock)),thread_([this] {
         run();
         std::lock_guard lock(mutex_);
         finished_=true;wake_.notify_all();
     }) {}
 
-MppiChild::~MppiChild() {
+NeuralChild::~NeuralChild() {
     // Finish an in-flight answer before LineProcess closes stdin. EOF lets the policy
     // finalize its gzip streams. A stuck ask must still unblock within launcher shutdown.
     {
@@ -25,7 +25,7 @@ MppiChild::~MppiChild() {
     thread_.join();
 }
 
-void MppiChild::offer(nlohmann::json scene,int64_t stamp_ns) {
+void NeuralChild::offer(nlohmann::json scene,int64_t stamp_ns) {
     {
         std::lock_guard lock(mutex_);
         ++counts_.offered;
@@ -35,12 +35,12 @@ void MppiChild::offer(nlohmann::json scene,int64_t stamp_ns) {
     wake_.notify_one();
 }
 
-MppiChild::Counts MppiChild::counts() const {
+NeuralChild::Counts NeuralChild::counts() const {
     std::lock_guard lock(mutex_);
     return counts_;
 }
 
-nlohmann::json MppiChild::answer_message(const std::string& line,int64_t stamp_ns,double t,int64_t sent_ns,int64_t answered_ns,const std::string& mode,
+nlohmann::json NeuralChild::answer_message(const std::string& line,int64_t stamp_ns,double t,int64_t sent_ns,int64_t answered_ns,const std::string& mode,
                                          const nlohmann::json& pose) {
     nlohmann::json out{{"kind","answer"},{"mode",mode},{"stamp_ns",stamp_ns},{"t",t},{"answer_ns",answered_ns},
                        {"solve_ms",std::round(double(answered_ns-sent_ns)/1e5)/10},{"latency_ms",std::round(double(answered_ns-stamp_ns)/1e5)/10}};
@@ -53,7 +53,7 @@ nlohmann::json MppiChild::answer_message(const std::string& line,int64_t stamp_n
     return out;
 }
 
-bool MppiChild::start() {
+bool NeuralChild::start() {
     uint64_t starts=0;
     {
         std::lock_guard lock(mutex_);
@@ -71,17 +71,17 @@ bool MppiChild::start() {
             std::lock_guard lock(mutex_);
             process_=std::move(process);
         }
-        std::cout<<"MPPI child started ("<<settings_.mode<<"): "<<settings_.command<<" (stderr "<<log<<")"<<std::endl;
+        std::cout<<"Neural policy child started ("<<settings_.mode<<"): "<<settings_.command<<" (stderr "<<log<<")"<<std::endl;
         publish_({{"kind","child"},{"state","started"},{"log",log}});
         return true;
     } catch(const std::exception& e) {
-        std::cout<<"MPPI child did not start: "<<e.what()<<"; again in "<<settings_.restart_s<<" s"<<std::endl;
+        std::cout<<"Neural policy child did not start: "<<e.what()<<"; again in "<<settings_.restart_s<<" s"<<std::endl;
         publish_({{"kind","child"},{"state","start_failed"},{"error",e.what()}});
         return false;
     }
 }
 
-void MppiChild::run() {
+void NeuralChild::run() {
     for(;;) {
         std::pair<nlohmann::json,int64_t> scene;
         std::shared_ptr<LineProcess> process;
@@ -117,7 +117,7 @@ void MppiChild::run() {
                 ++counts_.sent;++counts_.failed;process_.reset();stopping=stop_;
             }
             if(stopping) return;
-            std::cout<<"MPPI child exited: "<<e.what()<<"; again in "<<settings_.restart_s<<" s"<<std::endl;
+            std::cout<<"Neural policy child exited: "<<e.what()<<"; again in "<<settings_.restart_s<<" s"<<std::endl;
             publish_({{"kind","child"},{"state","exited"},{"error",e.what()}});
             next_start_ns_=clock_()+int64_t(settings_.restart_s*1e9);
         }

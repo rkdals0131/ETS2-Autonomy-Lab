@@ -33,9 +33,9 @@ class BagParityTest(unittest.TestCase):
                                                         branch="v3-hybrid", choice=-1)))
 
         rows = [(0., "drive/state", SimpleNamespace(armed=False, active=False)),
-                (.02, "planning/mppi", answer(1)), (.03, "planning/mppi", answer(1)),
+                (.02, "planning/neural", answer(1)), (.03, "planning/neural", answer(1)),
                 (.12, "drive/state", SimpleNamespace(armed=True, active=True)),
-                (.14, "planning/mppi", answer(2)), (.42, "planning/mppi", answer(3))]
+                (.14, "planning/neural", answer(2)), (.42, "planning/neural", answer(3))]
         with tempfile.TemporaryDirectory() as tmp, patch.object(bp.sil_replay, "messages", return_value=rows):
             path = Path(tmp)/"p.gz"
             with gzip.open(path, "wt", encoding="utf8") as stream:

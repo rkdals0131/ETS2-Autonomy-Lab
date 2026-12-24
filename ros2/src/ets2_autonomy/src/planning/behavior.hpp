@@ -136,7 +136,7 @@ struct Context {
     // lever change on the side it commands, not attributed yet, is its own (DriverSignal).
     bool commands_signal=false;
     // A trajectory planner's lane choice that takes the place of the tree's lane change command
-    // (published_lever): MPPI's lever in the planner's mppi drive, the policy's in sim_city; nullopt: the tree's.
+    // (published_lever): the neural policy's lever in the planner's neural drive, the policy's in sim_city; nullopt: the tree's.
     std::optional<int> planner_lever;
 
     void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);yield_trace.clear();}
@@ -237,14 +237,14 @@ inline int turn_signal_command(const Context& c) {
 }
 
 // Who the lever command comes from: none (0), the tree's lane change, the tree's junction turn signal, or a
-// trajectory planner's lane choice (MPPI's lever in the planner's mppi drive, sim_city's trajectory policy).
-enum class LeverBy {None,Tree,Junction,Mppi};
+// trajectory planner's lane choice (the neural policy's lever in the planner's neural drive, sim_city's trajectory policy).
+enum class LeverBy {None,Tree,Junction,Neural};
 inline const char* lever_by_name(LeverBy b) {
     switch(b) {
         case LeverBy::None: return "none";
         case LeverBy::Tree: return "tree";
         case LeverBy::Junction: return "junction";
-        case LeverBy::Mppi: return "mppi";
+        case LeverBy::Neural: return "neural";
     }
     return "?";
 }
@@ -257,7 +257,7 @@ struct LeverCommand {int command=0;LeverBy by=LeverBy::None;};
 inline LeverCommand lever_command(int tree_command,std::optional<int> planner_lever,bool executing,bool lever_off=false) {
     const auto tree_by=[](int command) {return command==0?LeverBy::None:std::abs(command)==2?LeverBy::Junction:LeverBy::Tree;};
     if(!planner_lever || (executing && std::abs(tree_command)==1) || lever_off) return {tree_command,tree_by(tree_command)};
-    if(*planner_lever!=0) return {*planner_lever>0?1:-1,LeverBy::Mppi};
+    if(*planner_lever!=0) return {*planner_lever>0?1:-1,LeverBy::Neural};
     if(std::abs(tree_command)==2) return {tree_command,LeverBy::Junction};
     return {};
 }

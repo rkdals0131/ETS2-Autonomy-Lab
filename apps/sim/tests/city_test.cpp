@@ -1941,7 +1941,7 @@ void CityDirectSignalHold() {
     TwoLanes map;
     control::DriveCore core;
     core.lane=map.load(0);
-    mppi::State policy;
+    neural::State policy;
     std::vector<TrafficObject> actors;
     bool launched=false;
     for(int k=0;k<160;++k) {
@@ -1961,23 +1961,23 @@ void CityDirectSignalHold() {
             const double a=k<40?-.055:.75;
             json reply={{"branch","v3-raw"},{"choice",8},{"lever",0},{"traj",{{0,0,0,0,.13},{8,2,0,0,0}}},
                         {"controls",{{"dt",.1},{"steer",{0.,0.}},{"accel",{a}}}}};
-            mppi::receive_policy(policy,reply,{in.ego_x,0.,0.},int64_t(k)*20000000);
+            neural::receive_policy(policy,reply,{in.ego_x,0.,0.},int64_t(k)*20000000);
         }
         city::PlantCommand cmd;
         const auto out=city::drive_tick(core,in,cmd);
         CHECK(out.release.empty());
         if(k==32 || k==80) {
-            CHECK(out.why==mppi::Why::Drives && out.acc.mode==AccMpc::Hold);
+            CHECK(out.why==neural::Why::Drives && out.acc.mode==AccMpc::Hold);
             CHECK(out.lead.id==stop_point_lead_id && !out.resume);
             CHECK(cmd.pedals.brake>=.2 && cmd.pedals.throttle==0);
         }
-        if(!red && out.why==mppi::Why::Drives && cmd.pedals.throttle>0 && cmd.pedals.brake==0) launched=true;
+        if(!red && out.why==neural::Why::Drives && cmd.pedals.throttle>0 && cmd.pedals.brake==0) launched=true;
     }
     CHECK(launched);
 }
 
 struct DriveTrace {
-    mppi::Why why;
+    neural::Why why;
     uint8_t mode;
     long long path;
     uint64_t steering,throttle,brake,request;
@@ -1989,7 +1989,7 @@ struct DriveTrace {
 struct DriveScenario {
     TwoLanes map;
     control::DriveCore core;
-    mppi::State policy;
+    neural::State policy;
     std::vector<TrafficObject> objects;
     bool changing;
     explicit DriveScenario(bool turn):changing(turn) {core.lane=map.load(0);}
@@ -2028,24 +2028,24 @@ struct DriveScenario {
             json reply={{"branch","v3-hybrid"},{"choice",accel==-4?-1:3},{"lever",*in.wanted_signal},
                         {"traj",{{0,0,0,0,10},{8,80,0,0,10}}},
                         {"controls",{{"dt",.1},{"steer",{steer,steer+.01}},{"accel",{accel}}}}};
-            mppi::receive_policy(policy,reply,{in.ego_x,in.ego_y,0},int64_t(k)*20000000);
+            neural::receive_policy(policy,reply,{in.ego_x,in.ego_y,0},int64_t(k)*20000000);
         }
         struct RelayMessage : control::DriveCommand {uint8_t axes=0;} message;
         city::PlantCommand plant;
         const auto out=game?drive_speed::drive_tick(core,in,message):city::drive_tick(core,in,plant);
         CHECK(out.release.empty());
-        if(k==2) CHECK(out.why==mppi::Why::Drives && out.debug.path_id==7);
+        if(k==2) CHECK(out.why==neural::Why::Drives && out.debug.path_id==7);
         if(changing) {
             if(k==10) CHECK(core.lane_change.request==-1 && out.debug.path_id==7);
             if(k==28) CHECK(out.debug.path_id==6);
-            if(k==60) CHECK(out.why==mppi::Why::ZoneDetour && !(out.request>0));
-            if(k==101) CHECK(out.why==mppi::Why::Stale);
+            if(k==60) CHECK(out.why==neural::Why::ZoneDetour && !(out.request>0));
+            if(k==101) CHECK(out.why==neural::Why::Stale);
             if(k==125) CHECK(out.request==-4 && out.command.brake>0);
-            if(k==160) CHECK(out.lcc==Lcc::Search && out.debug.path_id==0 && out.why==mppi::Why::Drives);
+            if(k==160) CHECK(out.lcc==Lcc::Search && out.debug.path_id==0 && out.why==neural::Why::Drives);
         } else {
             if(k==30) CHECK(out.debug.path_id==7 && out.debug.vehicle_id==19 && out.request<=-1.25);
-            if(k==115) CHECK(out.why==mppi::Why::AccEmergency && out.acc.mode==AccMpc::Emergency && out.command.brake>0);
-            if(k==210) CHECK(out.why==mppi::Why::Drives && out.acc.mode!=AccMpc::Emergency);
+            if(k==115) CHECK(out.why==neural::Why::AccEmergency && out.acc.mode==AccMpc::Emergency && out.command.brake>0);
+            if(k==210) CHECK(out.why==neural::Why::Drives && out.acc.mode!=AccMpc::Emergency);
         }
         const auto bits=[](double x) {return std::bit_cast<uint64_t>(x);};
         return {out.why,out.acc.mode,out.debug.path_id,bits(game?message.steering:plant.steering),
@@ -2267,7 +2267,7 @@ void approach_zone(double planner_stop_m) {
     sim::Powertrain plant;
     double v=26.5/3.6,a=0,x=0;
     plant.reset(v,0,25760,true,false,.018,.02);
-    mppi::State state;mppi::DirectDrive direct;
+    neural::State state;neural::DirectDrive direct;
     json answer={{"controls",{{"dt",.1},{"steer",{0,0}},{"accel",{.73}}}}};
     bool braking=false;
     for(int i=0;i<1000;++i) {
@@ -2278,13 +2278,13 @@ void approach_zone(double planner_stop_m) {
         if(!i) CHECK_NEAR(decision.hold_m,planner_stop_m,1e-8);
         CHECK(decision.hold_m>=0 && x+decision.hold_m<=38.6-z.margin_m);
         const int64_t ns=1000000000LL+i*20000000LL;
-        mppi::receive_policy(state,answer,{0,0,0},ns);
-        mppi::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
+        neural::receive_policy(state,answer,{0,0,0},ns);
+        neural::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
         if(!i) {
-            CHECK(direct.select(f,state,ns,{})==mppi::Why::Drives);
+            CHECK(direct.select(f,state,ns,{})==neural::Why::Drives);
             CHECK_NEAR(direct.now->accel,.73,1e-6);
         }
-        CHECK(direct.select(f,state,ns,{},true)==mppi::Why::ZoneDetour && !direct.now);
+        CHECK(direct.select(f,state,ns,{},true)==neural::Why::ZoneDetour && !direct.now);
         AccMpc::Input in;in.enable=true;in.ego_speed_mps=v;in.ego_accel_mps2=a;in.set_speed_mps=15;
         in.lead_valid=true;in.lead_gap_m=stop_line_lead(decision.hold_m+4.658+2,4.658,2).gap;
         plant.feedback(in,0);
@@ -2332,23 +2332,23 @@ void CityPolicyClock() {
         PolicyClock clock;clock.latency=latency*1000000LL;
         if(recorded) clock.service_ns=service;
         std::vector<int> stamps,ages;
-        mppi::State state;
-        mppi::DirectDrive direct;
+        neural::State state;
+        neural::DirectDrive direct;
         const auto solve=[](const json&) {return json{{"controls",{{"dt",.1},{"steer",{0,0}},{"accel",{0}}}}};};
         const auto deliver=[&](PolicyClock::Answer a){
             stamps.push_back(int(a.stamp/1000000));
-            mppi::receive_policy(state,a.reply,a.pose,a.stamp);
+            neural::receive_policy(state,a.reply,a.pose,a.stamp);
         };
         for(int t=0;t<=(recorded?380:720);t+=20) {
             const int64_t ns=t*1000000LL;
             clock.advance(ns,solve,deliver);
             if(t%100==0) {clock.offer(scene(t));clock.advance(ns,solve,deliver);}
-            mppi::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
+            neural::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
             const auto why=direct.select(f,state,ns,{});
-            if(!state.answer) CHECK(why==mppi::Why::NoAnswer);
-            else if(latency==350 || (recorded && t==320)) CHECK(why==mppi::Why::Stale && !direct.now);
+            if(!state.answer) CHECK(why==neural::Why::NoAnswer);
+            else if(latency==350 || (recorded && t==320)) CHECK(why==neural::Why::Stale && !direct.now);
             else {
-                CHECK(why==mppi::Why::Drives);
+                CHECK(why==neural::Why::Drives);
                 if(ages.size()<5) ages.push_back(int(std::lround(1000*f.answer_age_s)));
             }
         }

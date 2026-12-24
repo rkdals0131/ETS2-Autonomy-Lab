@@ -42,7 +42,7 @@ add_executable(hud src/hud_node.cpp)
 target_compile_features(hud PRIVATE cxx_std_20)
 ament_target_dependencies(hud rclcpp ets2_msgs geometry_msgs nav_msgs std_msgs visualization_msgs)
 # Behavior tree and lane change state machine over the world model (planning/), shadow mode.
-add_executable(planner src/planner_node.cpp src/planner/ros_io.cpp src/planner/mppi_child.cpp)
+add_executable(planner src/planner_node.cpp src/planner/ros_io.cpp src/planner/neural_child.cpp)
 target_compile_features(planner PRIVATE cxx_std_20)
 target_include_directories(planner PRIVATE src)
 target_link_libraries(planner nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp onnxruntime::onnxruntime)
@@ -90,7 +90,7 @@ if(BUILD_TESTING)
   target_link_libraries(longitudinal_test acc_controller)
   ament_add_gtest(planning_test test/planning_test.cpp test/signal_stop_test.cpp test/barrier_destination_test.cpp test/junction_yield_test.cpp
     test/stop_sign_test.cpp test/planner_debug_test.cpp test/junction_intent_test.cpp test/junction_c9_test.cpp test/gate_barrier_test.cpp
-    test/obstacle_stop_test.cpp test/mppi_scene_test.cpp ENV ROS_DOMAIN_ID=67)
+    test/obstacle_stop_test.cpp test/neural_scene_test.cpp ENV ROS_DOMAIN_ID=67)
   target_compile_features(planning_test PRIVATE cxx_std_20)
   target_include_directories(planning_test PRIVATE src)
   target_link_libraries(planning_test behaviortree_cpp::behaviortree_cpp)
@@ -129,7 +129,7 @@ if(BUILD_TESTING)
     test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
     test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp test/yard_drive_test.cpp test/hud_input_test.cpp
     test/prediction_test.cpp test/intent_predictor_test.cpp test/make_room_test.cpp test/lane_keep_test.cpp test/curve_lead_test.cpp
-    test/lane_change_files_test.cpp test/mppi_drive_test.cpp src/planner/mppi_child.cpp
+    test/lane_change_files_test.cpp test/neural_drive_test.cpp src/planner/neural_child.cpp
     ENV ROS_DOMAIN_ID=71)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)

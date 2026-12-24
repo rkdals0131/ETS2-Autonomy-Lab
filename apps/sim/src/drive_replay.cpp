@@ -18,7 +18,7 @@ struct Replay {
     std::ifstream grid,answers;
     Json header;
     std::vector<int8_t> cells;
-    mppi::State policy;
+    neural::State policy;
     int answer=-1,epoch=-1;
     int64_t previous=0;
     std::optional<uint32_t> activate;
@@ -89,7 +89,7 @@ struct Replay {
         in.settings.engage="autopilot";in.settings.speed_offset_percent=9;
         in.map=&lanes;
         in.signal_t=in.zone_t=t;
-        // The MPPI gate says zone_detour for both a protective hold and a manoeuvre.
+        // The neural policy gate says zone_detour for both a protective hold and a manoeuvre.
         Json detour;
         in.zone=[this,&detour](const control::RigModel& rig,const planning::ZoneRunnerInput& input) {
             zone.set_model(rig);
@@ -139,7 +139,7 @@ struct Replay {
         const auto& u=o.command;
         auto& prediction=o.debug.prediction;
         if(prediction.is_object()) prediction.erase("cost_ms");
-        return {{"seq",r.at("seq")},{"why",mppi::why_name(o.why)},{"policy",o.debug.mppi},
+        return {{"seq",r.at("seq")},{"why",neural::why_name(o.why)},{"policy",o.debug.neural},
                 {"joined",o.direct_target},{"request",o.request},{"lane",core.lane?core.lane->path_id:0},
                 {"vehicle",o.debug.vehicle_id.value_or(0)},{"vehicle_gap",o.debug.vehicle_gap},
                 {"lead",drive_debug::lead_name(o.debug.lead)},{"gap",o.lead.valid?o.lead.gap_m:NAN},

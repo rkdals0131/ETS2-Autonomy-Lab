@@ -123,7 +123,7 @@ def plans(run):
                     raise ValueError(row["strip"])
                 opt = "--v3-audit" + (" --v3-hybrid" if name == "hybrid" else "")
                 plan.append(dict(row, policy="v3", model=str((run/"best.pt").resolve()),
-                                 dump=True, mppi_args=opt, name=row["base"]+"__"+name))
+                                 dump=True, neural_args=opt, name=row["base"]+"__"+name))
             with (RUN_ROOT/f"{group}-{name}.json").open("x") as f:
                 json.dump(dict(runs=plan), f, indent=1)
 

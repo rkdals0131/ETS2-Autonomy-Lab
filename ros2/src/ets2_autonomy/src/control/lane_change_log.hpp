@@ -1,7 +1,7 @@
 #pragma once
-// drive_speed's record of each lane change: who asked (the driver's lever, the planner's tree, MPPI's lever), when
+// drive_speed's record of each lane change: who asked (the driver's lever, the planner's tree, the neural policy's lever), when
 // the planner asked, when the turn signal went on, when the lane in use switched (the turn signal lane change's
-// start, or the truck re-found in the lane on that side while MPPI drives) and how it ended. One log line per
+// start, or the truck re-found in the lane on that side while the neural policy drives) and how it ended. One log line per
 // event, one summary line per change, and the open change for the debug record.
 #include <nlohmann/json.hpp>
 #include <cmath>
@@ -12,17 +12,17 @@
 
 namespace lane_change_log {
 
-enum class By {Driver,Tree,Mppi};
-inline const char* by_name(By b) {return b==By::Driver?"driver":b==By::Tree?"tree":"mppi";}
+enum class By {Driver,Tree,Neural};
+inline const char* by_name(By b) {return b==By::Driver?"driver":b==By::Tree?"tree":"neural";}
 
 // One frame's facts. planner: the planner's lane change request (-1/1; 0 none or a junction's turn signal);
-// planner_mppi: MPPI's lever (the newest answer in drive mode) is that side; lever: the game's lever (-1, 0, 1);
+// planner_neural: the neural policy's lever (the newest answer in drive mode) is that side; lever: the game's lever (-1, 0, 1);
 // lever_by: who set it (TurnSignalControl::by: 1 the driver, 2 the assistance); started: the turn signal lane
 // change started (the lane in use is its target); changing: the side of the change under way (0 none); refound: the side of the lane the truck was re-found in while
-// MPPI drives (0 none); ended: the side of the change that ended (LaneChangeRequest::finish), interrupted how;
+// the neural policy drives (0 none); ended: the side of the change that ended (LaneChangeRequest::finish), interrupted how;
 // withdrawn: the lever went off while the request waited.
 struct Frame {
-    double t=0;int planner=0;bool planner_mppi=false;int lever=0,lever_by=0;
+    double t=0;int planner=0;bool planner_neural=false;int lever=0,lever_by=0;
     bool started=false;int changing=0,refound=0,ended=0;bool interrupted=false,withdrawn=false;
 };
 
@@ -36,7 +36,7 @@ public:
         if(f.planner!=closed_ && f.lever!=closed_) closed_=0;
         if(!open_) {
             if(f.planner && f.planner!=closed_) {
-                open_=Change{f.planner,f.planner_mppi?By::Mppi:By::Tree,f.t};
+                open_=Change{f.planner,f.planner_neural?By::Neural:By::Tree,f.t};
                 lines.push_back("Lane change asked: "+side(f.planner)+" by "+asker(open_->by));
             } else if(f.lever && f.lever_by==1 && f.lever!=closed_) {
                 open_=Change{f.lever,By::Driver,f.t,f.t};
@@ -52,7 +52,7 @@ public:
         }
         if(std::isnan(c.switched) && (f.started || f.refound==c.side)) {
             c.switched=f.t;
-            lines.push_back(head+"lane in use switched to the target lane ("+(f.started?"the change started":"the truck re-found in it while MPPI drives")+"), "
+            lines.push_back(head+"lane in use switched to the target lane ("+(f.started?"the change started":"the truck re-found in it while the neural policy drives")+"), "
                             +after(f.t,std::isnan(c.lever_on)?c.asked:c.lever_on)+" after the turn signal");
         }
         std::string end;
@@ -79,7 +79,7 @@ private:
     std::optional<Change> open_;
     int closed_=0;   // the side of the change that just ended, until neither the planner nor the lever is on it
     static std::string side(int s) {return s<0?"left":"right";}
-    static std::string asker(By b) {return b==By::Driver?"the driver":b==By::Tree?"the planner's tree":"MPPI";}
+    static std::string asker(By b) {return b==By::Driver?"the driver":b==By::Tree?"the planner's tree":"the neural policy";}
     static std::string number(double v) {char b[32];std::snprintf(b,sizeof b,"%.2f",v);return b;}
     static std::string after(double t,double from) {return number(t-from)+" s";}
 };

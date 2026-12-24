@@ -14,6 +14,7 @@ import numpy as np
 import city_strips
 import map_sanity
 import sil_replay
+from sil_replay import recorded_names
 
 ROOT = city_strips.ROOT
 sys.path.insert(0, str(ROOT/"apps/sim"))
@@ -109,10 +110,10 @@ def inventory(bag):
             starts.append(s.statistics.message_start_time)
             ends.append(s.statistics.message_end_time)
             for i, n in s.statistics.channel_message_counts.items():
-                topics[s.channels[i].topic.removeprefix("/ets2/")] += n
+                topics[recorded_names.topic(s.channels[i].topic).removeprefix("/ets2/")] += n
     groups = ["ground_truth/ego/pose",
               "vehicle/state drive/state drive/command vehicle/actuation vehicle/powertrain",
-              "map/lane_file/main", "planning/mppi", "ground_truth/traffic ground_truth/semaphores"]
+              "map/lane_file/main", "planning/neural", "ground_truth/traffic ground_truth/semaphores"]
     return dict(seconds=(max(ends)-min(starts))*1e-9, topics=topics,
                 inputs=[all(topics[k] for k in group.split()) for group in groups],
                 cargo_recorded=bool(topics["game/job"]))
@@ -432,9 +433,9 @@ def replay_decisions(requests, log_dir, checkpoint=None):
     maximum = 0.
     driver = None
     for name, wanted in requests.items():
-        if not re.fullmatch(r"mppi-\d{8}-\d{6}\.jsonl\.gz", name):
+        if not re.fullmatch(r"[a-z]+-\d{8}-\d{6}\.jsonl\.gz", name):
             raise ValueError("Invalid policy log name")
-        with gzip.open(log_dir/name, "rt", encoding="utf8") as f:
+        with gzip.open(recorded_names.decision_log(log_dir, name), "rt", encoding="utf8") as f:
             for line in f:
                 row = json.loads(line)
                 step = row["policy_step"]
@@ -521,7 +522,7 @@ def local_map(bag, folder, game, *, dest=None, geometry_only=False, checkpoint=N
     versions, ferries = set(), []
     answers = Counter()
     requests = {}
-    topics = "ground_truth/ego/pose map/lane_file/main ground_truth/semaphores planning/mppi"
+    topics = "ground_truth/ego/pose map/lane_file/main ground_truth/semaphores planning/neural"
     if lights:
         topics += " ground_truth/traffic"
     if geometry_only:
@@ -571,7 +572,7 @@ def local_map(bag, folder, game, *, dest=None, geometry_only=False, checkpoint=N
                     rank["same" if lane["lane_rank"] == target["rank"] else "different"] += 1
                 if "lane_width_m" in lane:
                     offsets.append(100*max(d, abs(lane["lane_width_m"]-target["width_m"])/2))
-        elif topic == "planning/mppi":
+        elif topic == "planning/neural":
             a = json.loads(m.data)
             if a.get("kind") == "answer":
                 answers["choice" if "choice" in a else "no_choice"] += 1
@@ -614,7 +615,7 @@ def local_map(bag, folder, game, *, dest=None, geometry_only=False, checkpoint=N
                                 decel.append(m.accel_mps2[i])
                 if stopped:
                     queues[key] = t, min(stopped)[1]
-    decisions = replay_decisions(requests, ROOT/"bridge/recordings/logs/mppi", checkpoint) if requests else None
+    decisions = replay_decisions(requests, ROOT/"bridge/recordings/logs", checkpoint) if requests else None
     return dict(policy_replay=decisions, **road_segments(graph, track, dest), distance_m=total,
                 outside_m=outside, game_versions=sorted(versions), ferry_events=ferries,
                 jump_m=jumps, inside_m=inside, road_rank=rank, map_samples=len(offsets),
@@ -671,7 +672,7 @@ def main():
     parser.add_argument("--game", default=city_strips.DEFAULT_GAME)
     parser.add_argument("--sd", type=Path, default=ROOT/"apps/sim/out/rosbag-sil-parity/sdmap-cache.bin")
     parser.add_argument("--pre-546c216", action="append", default=[], metavar="RECORDING",
-                        help="Use historical RoadMppi lane selection only for the named recording")
+                        help="Use historical Python MPPI lane selection only for the named recording")
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--check-high-speed", action="store_true",
                         help="Check the fixed original replay cohort against high speed 8 s limits")

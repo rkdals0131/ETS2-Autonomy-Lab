@@ -1,7 +1,7 @@
 #pragma once
-// A child process that answers one stdout line per stdin line (the map provider, the trajectory and MPPI
+// A child process that answers one stdout line per stdin line (the map provider, the trajectory and the neural policy
 // policies of apps/sim/python/traj_policy.py). command: the whole command line; log_file: its stderr. The
-// child ends at the end of its input. sim_city and the planner's MPPI child use it.
+// child ends at the end of its input. sim_city and the planner's neural policy child use it.
 #include <memory>
 #include <string>
 

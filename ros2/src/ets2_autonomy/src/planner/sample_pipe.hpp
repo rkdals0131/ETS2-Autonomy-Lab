@@ -16,7 +16,7 @@ class SamplePipe {
 public:
     SamplePipe() {
 #ifdef _WIN32
-        name_=R"(\\.\pipe\ets2-mppi-)" + std::to_string(GetCurrentProcessId());
+        name_=R"(\\.\pipe\ets2-neural-)" + std::to_string(GetCurrentProcessId());
         buffer_.resize(128*1024);
         pipe_=CreateNamedPipeA(name_.c_str(),PIPE_ACCESS_INBOUND|FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,

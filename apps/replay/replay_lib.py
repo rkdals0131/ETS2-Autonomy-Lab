@@ -38,17 +38,17 @@ OUTPUT_TOPICS = {
     "/ets2/planning/turn_signal": "std_msgs/msg/Int8",
     "/ets2/planning/activate": "std_msgs/msg/UInt32",
 }
-# What the planner reads besides for the road MPPI (its mppi parameter, replay.py --mppi): the axles
+# What the planner reads besides for the network (its neural parameter, replay.py --neural): the axles
 # (/ets2/sensors/config) and the wheels on the ground for the drive axle, the fifth wheel and the trailer's
 # axles. The two configurations are latched (one message per recording): the last one before the start is
 # sent first, on a transient local publisher.
-MPPI_TOPICS = {
+NEURAL_TOPICS = {
     "/ets2/sensors/config": "std_msgs/msg/String",
     "/ets2/wheels/state": "ets2_msgs/msg/WheelState",
 }
-MPPI_LATCHED = ("/ets2/sensors/config",)
+NEURAL_LATCHED = ("/ets2/sensors/config",)
 # The recorded LiDAR occupancy (replay.py --perception): the obstacle stop's blocked distance and, with the
-# MPPI child, the near grid (perception_mppi_inputs). The occupancy node builds the near grid only for a
+# neural policy child, the near grid (perception_neural_inputs). The occupancy node builds the near grid only for a
 # subscriber, so a recording made without one has only the occupancy grid; that one is sent under the near
 # grid's name (PERCEPTION_AS): the same cell values (perception/occupancy.hpp) in ego-aligned 0.5 m cells,
 # which the planner's local map samples onto its own.
@@ -56,7 +56,7 @@ PERCEPTION_TOPICS = {
     "/ets2/perception/blocked_m": "std_msgs/msg/Float32",
 }
 NEAR_GRID = "/ets2/perception/occupancy_near"
-PERCEPTION_MPPI_TOPICS = {
+PERCEPTION_NEURAL_TOPICS = {
     "/ets2/perception/occupancy": "nav_msgs/msg/OccupancyGrid",
 }
 PERCEPTION_AS = {"/ets2/perception/occupancy": NEAR_GRID}
@@ -65,7 +65,7 @@ PERCEPTION_AS = {"/ets2/perception/occupancy": NEAR_GRID}
 # The occupancy node run on the bag (replay.py --occupancy) in place of the recorded perception topics: what it
 # reads besides the planner's inputs (INPUT_TOPICS: the GT poses, traffic, semaphores, the assist state), the
 # recordings' range images (its lidar_input range/compressed) and transforms; the beam tables and the static
-# transforms are latched (one message per recording), sent like MPPI_LATCHED.
+# transforms are latched (one message per recording), sent like NEURAL_LATCHED.
 LIDARS = ("L_F", "L_PL", "L_PR")
 OCCUPANCY_TOPICS = {**{f"/ets2/lidar/{n}/range/compressed": "sensor_msgs/msg/CompressedImage" for n in LIDARS},
                     "/tf": "tf2_msgs/msg/TFMessage"}
@@ -73,13 +73,13 @@ OCCUPANCY_LATCHED = {**{f"/ets2/lidar/{n}/beams": "sensor_msgs/msg/PointCloud2" 
                      "/tf_static": "tf2_msgs/msg/TFMessage"}
 
 
-def perception_mppi_inputs(bag_topics):
-    """The MPPI child's near grid input from a bag with these topics: the recorded near grid as it is, else the
+def perception_neural_inputs(bag_topics):
+    """The neural policy child's near grid input from a bag with these topics: the recorded near grid as it is, else the
     occupancy grid (sent as the near grid, PERCEPTION_AS). {bag topic: message type}."""
     if NEAR_GRID in bag_topics:
         return {NEAR_GRID: "nav_msgs/msg/OccupancyGrid"}
-    return dict(PERCEPTION_MPPI_TOPICS)
-MPPI_OUTPUT = "/ets2/planning/mppi"
+    return dict(PERCEPTION_NEURAL_TOPICS)
+NEURAL_OUTPUT = "/ets2/planning/neural"
 POSE = "/ets2/ground_truth/ego/pose"
 TRAFFIC = "/ets2/ground_truth/traffic"
 

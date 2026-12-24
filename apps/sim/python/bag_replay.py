@@ -273,7 +273,7 @@ def extract(bag, folder, at, seconds, game, cache, *, margin_m=500.):
     print(f"{name}: 주변 차 {len({t['id'] for t in tracks})}대, 신호 {len(plans)}개"
           f"{'' if agreement is None else f' (기록과 일치 {agreement:.1%})'}, {length:g}초")
     return dict(name=name, base=name, strip=name, case="recorded", lane=0, route_kind="own", turn="own", overtake="auto",
-                seed=1, base_seed=1, args=args, phase=1, dump=False, policy="v3", model=MODEL, mppi_args="--v3-hybrid")
+                seed=1, base_seed=1, args=args, phase=1, dump=False, policy="v3", model=MODEL, neural_args="--v3-hybrid")
 
 
 def main():

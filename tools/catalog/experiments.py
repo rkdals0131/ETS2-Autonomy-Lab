@@ -88,7 +88,7 @@ def traffic(item):
         name = route_name(recipe['strip']) + ('  '+scenario if scenario else '')
         policy = recipe.get('policy', '규칙 기반 제어')
         if policy == 'v3':
-            policy = 'v3-hybrid' if '--v3-hybrid' in recipe.get('mppi_args','').split() else 'v3-raw'
+            policy = 'v3-hybrid' if '--v3-hybrid' in recipe.get('neural_args','').split() else 'v3-raw'
         if recipe.get('rig'):
             conditions['차량 편성'] = recipe['rig']
         if case:
@@ -121,7 +121,7 @@ def traffic(item):
                             '충돌': m['collisions'], '차로 변경': changes['done']})
         conditions['결과 폴더'] = directory.relative_to(catalog.ROOT).as_posix()
         row.properties = {'차량 모델': m['lateral']['model']}
-        conditions['제어 설정'] = recipe.get('mppi_args', '')
+        conditions['제어 설정'] = recipe.get('neural_args', '')
         conditions['실제 시드'] = m['seed']
         if samples:
             conditions['처음 기록된 속도'] = f"{samples[0][1]:.1f} km/h   ({samples[0][0]} s)"
@@ -191,7 +191,7 @@ def experiments(item):
         if run.get('model'):
             row.columns['모델'] = catalog.model_name(run['model'])
             row.conditions['모델 파일'] = run['model']
-        row.conditions['제어 설정'] = run.get('mppi_args','')
+        row.conditions['제어 설정'] = run.get('neural_args','')
         show_finish(row, r)
         yield row
     if '_parking' in item:

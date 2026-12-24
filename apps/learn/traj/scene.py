@@ -179,7 +179,7 @@ def tracking_answer(scene, path):
 
 
 def finite_scene(scene):
-    """A copy of a policy scene (planning/mppi_scene.hpp) whose numbers are all finite. JSON has no NaN:
+    """A copy of a policy scene (planning/neural_scene.hpp) whose numbers are all finite. JSON has no NaN:
     a producer's NaN or infinity arrives as null. A null ego, trailer, stop or time field is left out, so
     the reader's default for a missing field applies; a null lane width too (unknown width); an object
     row with a null position, heading, speed or size is left out (a null acceleration reads 0), as are a
