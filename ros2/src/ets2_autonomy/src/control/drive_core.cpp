@@ -57,7 +57,7 @@ struct DriveEpoch {
     double change_start_offset=0;
     TrajReference neural_ref;
     RigPath rig_path;
-    double next_rig_path=0;
+    double next_rig_path=0,rig_path_ms=NAN;
     std::optional<LaneMerge> rig_merge;long long rig_merge_path=0;   // the last merge, until the lane changes: the trailer follows it later
     bool neural_ref_last=false,neural_driving=false,lost_policy_road=false;
     long long neural_off_path=0;
@@ -163,7 +163,10 @@ void DriveEpoch::plan_rig_path(DriveCore& owner,const DriveInput& frame,const La
         }
         return w;
     };
-    if(rig_path.update(in)) return;
+    const auto begin=Clock::now();
+    const bool solved=rig_path.update(in);
+    rig_path_ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+    if(solved) return;
     log<<"Rig path: none from "<<goal.offset<<" m, "<<goal.heading_error<<" rad off path "<<lane.path_id<<'\n';
     if(!merge && !neural_ref_on && !rig_path.at(goal.s,lane,window)) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.speed);
 }
@@ -1191,7 +1194,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     dbg.winner=drive_debug::winner(dbg.caps,acc,mpc,dbg.acc_mode,dbg.lead);
     dbg.lcc=lcc;dbg.on_lane=fit.on_lane;dbg.settled=fit.settled;dbg.driver_steering=driver_steering;
     if(steering) dbg.wheel_rad=wheel_angle;
-    if(lane && rig_path.at(goal.s,*lane,1)) dbg.rig_over_m=rig_path.over_m();
+    if(lane && rig_path.at(goal.s,*lane,1)) {dbg.rig_over_m=rig_path.over_m();dbg.rig_path_ms=rig_path_ms;}
     if(merge) {dbg.merge_length_m=merge->length;dbg.merge_left_m=merge->s0+merge->length-goal.s;}
     dbg.wide_turn=junction.wide;dbg.prediction=junction.prediction;
     dbg.trailer=frame.trailer;

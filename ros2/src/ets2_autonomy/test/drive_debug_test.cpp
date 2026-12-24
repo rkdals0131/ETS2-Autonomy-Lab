@@ -36,7 +36,7 @@ Frame full_frame() {
     f.file_problem="Lane file belongs to another path";f.files_checked=true;f.file_path_id={0,33,34};
     f.request=1;f.waiting="a vehicle in the gap";f.planner_signal=1;
     f.stop=true;f.stop_reason=1;f.stop_prefab=0x4cd14de4d9269cbfULL;f.stop_number=1;f.stop_path_id=32;f.stop_s=400.2;f.stop_ahead_m=110.9;f.stop_line_m=111.4;f.stop_on_path=true;
-    f.frame_ms=.41;f.frame_ms_max=1.234;f.debug_ms=.03;
+    f.frame_ms=.41;f.frame_ms_max=1.234;f.debug_ms=.03;f.rig_path_ms=.87;
     return f;
 }
 } // namespace
@@ -111,7 +111,7 @@ TEST(DriveDebug,JsonCarriesTheReasonsRoundedAndOnlyWhatApplies) {
     EXPECT_EQ(j["lane_change"]["waiting"],"a vehicle in the gap");EXPECT_EQ(j["lane_change"]["planner_signal"],1);
     EXPECT_EQ(j["stop"]["reason"],"traffic_light");EXPECT_EQ(j["stop"]["prefab"],"4cd14de4d9269cbf");EXPECT_EQ(j["stop"]["number"],1);
     EXPECT_DOUBLE_EQ(j["stop"]["line_m"].get<double>(),111.4);
-    EXPECT_DOUBLE_EQ(j["timing"]["frame_ms_max"].get<double>(),1.234);
+    EXPECT_DOUBLE_EQ(j["timing"]["frame_ms_max"].get<double>(),1.234);EXPECT_DOUBLE_EQ(j["timing"]["rig_path_ms"].get<double>(),.87);
     // A full record stays small (it goes out 20 times a second): about 1.3 KB.
     EXPECT_LT(text.size(),1800u)<<text;
     std::printf("full debug record: %zu bytes\n",text.size());

@@ -156,8 +156,9 @@ struct Frame {
     // "stopped"; "" while someone steers).
     bool autopilot=false;double pilot_limit_mps=NAN;std::string pilot_source;bool pilot_capped=false;
     std::string pilot_start,pilot_wait,pilot_arrival,pilot_arrival_at,pilot_unsteered;std::vector<std::string> pilot_steps;bool pilot_started=false;
-    // Timing (ms): the last frame's computation, its maximum over the last second, the last record's build.
-    double frame_ms=NAN,frame_ms_max=NAN,debug_ms=NAN;
+    // Timing (ms): the last frame's computation, its maximum over the last second, the last record's build, the
+    // steered path's last solution (ten a second at most).
+    double frame_ms=NAN,frame_ms_max=NAN,debug_ms=NAN,rig_path_ms=NAN;
 };
 
 namespace detail {

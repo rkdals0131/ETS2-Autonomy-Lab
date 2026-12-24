@@ -104,6 +104,7 @@ nlohmann::json to_json(const Frame& f) {
     }
     nlohmann::json timing=nlohmann::json::object();
     put(timing,"frame_ms",f.frame_ms,3);put(timing,"frame_ms_max",f.frame_ms_max,3);put(timing,"debug_ms",f.debug_ms,3);
+    put(timing,"rig_path_ms",f.rig_path_ms,3);
     if(!timing.empty()) out["timing"]=std::move(timing);
     return out;
 }
