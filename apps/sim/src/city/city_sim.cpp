@@ -579,7 +579,7 @@ void CitySim::lateral_measures() {
     // Past the followed lane's edge (not during a lane change: the truck crosses it on purpose); in a
     // junction span of the lane or on a road.
     const auto in_span=[&](double s) {
-        const double ps=drive_?P.drive.junction_turns.provider_s(lane,s):lane.start_s+s;
+        const double ps=lane.provider_s(s);
         for(const auto& sp:P.drive.spans) if(ps>=sp.s && ps<=sp.s_end) return true;
         return false;
     };
@@ -1110,7 +1110,7 @@ void CitySim::plan_tick() {
     // else the file's limit at its first point.
     double limit=P.drive.start_limit;
     if(P.drive.lane) {
-        const double front_s=drive_?P.drive.junction_turns.provider_s(*P.drive.lane,P.drive.lane->progress+ego_front):P.drive.lane->start_s+P.drive.lane->progress+ego_front;
+        const double front_s=P.drive.lane->provider_s(P.drive.lane->progress+ego_front);
         // A recording may start past the sign, on a strip with only the
         // default road class. Keep the actual SDK limit until a new sign.
         if(P.initial_limit && (P.limit_path!=P.drive.lane->path_id || !std::isfinite(P.limit_origin))) {
@@ -1502,7 +1502,7 @@ void CitySim::measure_stops() {
         // At a turn conflict's wait (Wait, Blocked) or a creep's end (turn_conflicts).
         double turn_ahead=NAN;std::string turn_detail;
         if(const auto& J=planner_->out.junction;cfg_.turn_conflicts && planner_->drive.lane && std::isfinite(J.wait_line_s) && (J.plan=="wait" || J.plan=="blocked" || J.plan=="creep")) {
-            turn_ahead=planner_->drive.junction_turns.lane_s(*planner_->drive.lane,J.wait_line_s)-lane_s_-ego_front;
+            turn_ahead=planner_->drive.lane->lane_s(J.wait_line_s)-lane_s_-ego_front;
             turn_detail="turn "+J.turn+": "+J.plan+" for "+std::to_string(J.deciding)+" ("+J.phase+")";
         }
         if(std::isfinite(turn_ahead) && turn_ahead<12 && !real_lead) {
@@ -1707,7 +1707,7 @@ void CitySim::watch_turns() {
     auto& P=*planner_;
     if(!drive_ || !P.drive.lane) return;
     const auto& lane=*P.drive.lane;
-    const double ref=P.drive.junction_turns.provider_s(lane,lane_s_);
+    const double ref=lane.provider_s(lane_s_);
     const double front=ref+ego_front,rear=front-ego_length;
     auto& turns=metrics_.turns;
     std::vector<size_t> reach;
@@ -1720,7 +1720,7 @@ void CitySim::watch_turns() {
         u.s=sp.s;u.s_end=sp.s_end;u.t_last=t_;u.closing_t=NAN;
         // The followed lane's smallest radius in the span (the wide turn's when it is spliced in), from the
         // front's entry into it.
-        if(front>=sp.s && !std::isfinite(u.radius_m)) u.radius_m=junction_radius(lane,P.drive.junction_turns.lane_s(lane,sp.s),P.drive.junction_turns.lane_s(lane,sp.s_end));
+        if(front>=sp.s && !std::isfinite(u.radius_m)) u.radius_m=junction_radius(lane,lane.lane_s(sp.s),lane.lane_s(sp.s_end));
         // The own lanes start with the graph lanes along the followed path from the C1 tracker's lane at the
         // record's open (the approach, 40 m before the span) to 30 m past the span: at each branch the successor
         // whose points stay nearest the followed path (the largest distance over its points and, looking one lane
@@ -1729,7 +1729,7 @@ void CitySim::watch_turns() {
         // trailer then counted 5.4 m out on a 10 m turn where it was 1.0 m out of the route's curve.
         if(!u.own_seeds && c1_lane_>=0) {
             u.own_seeds=1;
-            const double a=std::max(0.0,P.drive.junction_turns.lane_s(lane,sp.s)-30),b=std::min(lane.points.back().s,P.drive.junction_turns.lane_s(lane,sp.s_end)+30);
+            const double a=std::max(0.0,lane.lane_s(sp.s)-30),b=std::min(lane.points.back().s,lane.lane_s(sp.s_end)+30);
             const auto far=[&](int l) {
                 double most=-1;
                 for(const auto& q:graph_.lanes[size_t(l)].points) {
@@ -1834,7 +1834,7 @@ void CitySim::watch_turns() {
     const double from=std::max(0.0,lane_s_-30),to=std::min(lane.points.back().s,lane_s_+20);
     for(const auto& p:pts) {
         // The span this point counts for.
-        const double ps=P.drive.junction_turns.provider_s(lane,lane.project(p.x,p.y,from,to).s);
+        const double ps=lane.provider_s(lane.project(p.x,p.y,from,to).s);
         size_t k=turns.size();double kd=25;
         for(const size_t r:reach) {
             const auto& u=turns[r];
@@ -1948,7 +1948,7 @@ void CitySim::write_log() {
     // the conflict cap, creep, the vehicle, the interaction's phase, the wait line given to the ACC from the front).
     if(cfg_.turn_conflicts && !P.out.junction.plan.empty() && P.drive.lane) {
         const auto& J=P.out.junction;
-        const double here=P.drive.junction_turns.provider_s(*P.drive.lane,lane_s_);
+        const double here=P.drive.lane->provider_s(lane_s_);
         r["c9"]={J.turn,J.plan,std::isfinite(J.wait_line_s)?nlohmann::json(round_to(J.wait_line_s-here,.01)):nlohmann::json(),
                  std::isfinite(J.conflict_cap)?nlohmann::json(round_to(J.conflict_cap,.01)):nlohmann::json(),J.creep,J.deciding,J.phase,
                  std::isfinite((P.out.debug.turn_line_m-P.out.front_offset))?nlohmann::json(round_to((P.out.debug.turn_line_m-P.out.front_offset),.01)):nlohmann::json()};

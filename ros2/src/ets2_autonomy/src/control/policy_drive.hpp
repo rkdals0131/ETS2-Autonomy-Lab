@@ -28,7 +28,7 @@ inline bool lane_control(const State& state,double age_s,const Settings& setting
            age_s>=0 && age_s<=settings.max_age_s;
 }
 
-// Stay on the lane through a wide turn or while following the previous policy reference.
+// Stay on the lane beside its middle or while following the previous policy reference.
 inline bool keep_lane(const LanePath& lane,bool moved,int side,bool driver_steering,bool policy_reference,
                       double x,double y) {
     if(driver_steering) return false;

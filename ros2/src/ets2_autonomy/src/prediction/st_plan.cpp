@@ -72,13 +72,13 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
             if(std::isfinite(off) && std::abs(off)+a->width/2<=w.own_half_m && along<-rear.hl && std::cos(double(b0.yaw)-w.own[ko][2])>=follower_cos) continue;
         }
         for(const auto& box:h.boxes) {
-            // Behind the truck: its own box meets the truck's body now first (the header's rule).
+            // Behind the truck, or held by it: its own box meets the truck's body now first (the header's rule).
             if(moving) {
                 const double cb=std::cos(double(box.yaw)),sb=std::sin(double(box.yaw));
                 const detail::Obb own{box.x,box.y,cb,sb,a->length/2,a->width/2};
                 const auto behind=[&](const detail::Obb& part) {
                     if(std::hypot(own.cx-part.cx,own.cy-part.cy)>std::hypot(own.hl,own.hw)+std::hypot(part.hl,part.hw)) return false;
-                    return detail::overlap(own,part) && cb*part.ux+sb*part.uy>=follower_cos;
+                    return detail::overlap(own,part) && (a->stopped_s>0 || cb*part.ux+sb*part.uy>=follower_cos);
                 };
                 if(behind(now->tractor) || (now->trailer_ok && behind(now->trailer))) {open=false;break;}
             }

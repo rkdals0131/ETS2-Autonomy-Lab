@@ -1,16 +1,15 @@
 #pragma once
-// The truck's own occupancy along the path it follows (docs/43 contract C9-1, stage 2, occupancy). No ROS.
+// The truck's own occupancy along the path it follows in its lane. No ROS.
 //
-// Stations every step_m (0.5 m) of the reference point (the drive axle, junction_path::Vehicle): the
+// Stations every step_m (0.5 m) of the reference point (the drive axle, junction_geometry::Vehicle): the
 // tractor on the path exactly, the trailer on a tractrix from the present hitch angle (hitch_now; NaN:
 // straight), with both outlines' corners (no margin). The time is not here: stage 4 (st_plan.hpp)
 // puts a speed profile s(t) on the stations.
 //
-// Each station is measured against the own lane's band (the own lane's centre line +- half its
-// width; with a wide turn spliced in, the unspliced lane: SweepOptions::own): out_m is the largest
+// Each station is measured against the own lane's band (its centre line +- half its width): out_m is the largest
 // distance of an outline point outside it (1 m spacing along the sides and ends; negative: inside),
 // side the side of that point. A point out by more than tolerance_m (0.1 m) is classified by the
-// scene's lines (docs/43 stage 2, an approximation: the scene has no lane directions):
+// scene's lines (an approximation: the scene has no lane directions):
 //   Oncoming  beyond a road's centre line (a "centre" line within centre_reach_m, 6 m, roughly
 //             parallel to the own lane, with the own lane on its other side)
 //   SameWay   beyond a "lane" line between two lanes of one direction (as above), inside the band
@@ -29,11 +28,11 @@
 // Junction, Unknown), else of its farthest point out (OffRoad), else Own.
 //
 // leave_s: the first station with a point in someone else's space; back_s: the first one after it
-// with the whole body back in the band. The wait (docs/43, the wait line): the reference point wait_back_m
-// (2 m; docs/43 says 0.5, see wait_back_m) before leave_s, as a StopPoint line (provider s, the front
+// with the whole body back in the band. The wait: the reference point wait_back_m before leave_s, as a StopPoint line (provider s, the front
 // bumper stop_margin_m before it): wait_line_s.
-#include "control/junction_path.hpp"
+#include "control/junction_geometry.hpp"
 #include "control/path_following.hpp"
+#include "control/turn_space.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -42,6 +41,7 @@
 #include <functional>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,7 +91,7 @@ struct SceneSpace {
 SceneSpace scene_space(const nlohmann::json& scene);
 
 struct Station {
-    double s=0;                  // the reference point's arc length on the followed path (step_m apart)
+    double s=0;                  // the lane distance beside the reference point (step_m apart)
     double path_s=NAN;           // the same place's provider s
     double x=0,y=0,yaw=0;        // the reference point's pose
     double hitch=NAN;            // hitch angle (tractor - trailer yaw); NaN without a trailer
@@ -103,7 +103,7 @@ struct Station {
 };
 
 struct EgoSweep {
-    std::uint64_t path_id=0;long long revision=-1;std::string splice;  // the path, its revision and splice this is of
+    std::uint64_t path_id=0;long long revision=-1;   // the lane and its revision
     double step_m=.5,tractor_margin_m=.35;
     double front_m=0,rear_m=0;   // reference point to the front bumper, to the trailer's rear end (straight)
     std::vector<Station> stations;
@@ -155,19 +155,17 @@ struct EgoSweep {
 };
 
 struct SweepOptions {
-    const LanePath* own=nullptr;               // the own lane's band centre when it is not the path (a wide turn's unspliced lane)
-    std::function<double(double)> provider_s;  // path s -> provider s; empty: path.start_s + s
-    std::function<double(double)> own_s;       // path s -> own lane s (projection seeds); empty: provider_s(s) - own.start_s
+    std::function<double(double)> offset;      // the path's offset from the lane's middle at a lane distance (left +); empty: the middle
     double front_m=NAN;                        // reference point to the front bumper; NaN: vehicle.front
     double roll_from_s=NAN;                    // the rig rolled from here (hitch_now there) when it is before from_s; NaN: from_s
     double tolerance_m=.1;                    // out of the band by more than this counts
     double stop_margin_m=2;                    // StopPoint meaning: the front bumper stops this far before a line
-    // The wait this far before leave_s. docs/43 asks 0.5 m; 2 m leaves the creep (interaction.hpp, which
-    // ends 0.5 m before leave_s) 1.5 m to show the truck's intent.
+    // The wait this far before leave_s: 2 m leaves the creep (interaction.hpp, which ends 0.5 m before
+    // leave_s) 1.5 m to show the truck's intent.
     double wait_back_m=2;
     bool trailer=true;                         // a trailer is coupled
-    double tractor_margin_m=.35;               // tracking error allowance on the tractor (junction_path's)
-    junction_path::Settings path;              // headings (fit_half_m, curvature_window_m), trailer step, outline spacing
+    double tractor_margin_m=.35;               // tracking error allowance on the tractor
+    junction_geometry::Settings path;          // headings (fit_half_m, curvature_window_m), trailer step, outline spacing
 };
 
 namespace detail {
@@ -212,10 +210,14 @@ inline double seg_distance(const Seg& g,double x,double y,double* side=nullptr) 
 }
 } // namespace detail
 
-// path: the followed lane (a wide turn spliced in), vehicle: junction_path::Vehicle (rig_model.hpp values),
-// hitch_now: the present hitch angle, own_width: the own lane's width, scene: the lines the spaces are
-// told by (nullptr: Unknown everywhere out of the band), from_s..to_s: the range on path.
-EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,double hitch_now,double own_width,
+// lane: the followed lane, vehicle: rig_model.hpp's values, hitch_now: the present hitch angle, scene: the
+// lines the spaces are told by (nullptr: Unknown everywhere out of the band), from_s..to_s: the range on lane.
+EgoSweep ego_sweep(const LanePath& lane,const junction_geometry::Vehicle& vehicle,double hitch_now,
                           const SceneSpace* scene,double from_s,double to_s,double step_m=.5,const SweepOptions& options={});
+
+// The first station out of the own lane whose tractor or trailer meets one of the vehicles, their boxes grown
+// by margin_m.
+struct Touch {std::uint64_t id=0;double s=NAN;};
+std::optional<Touch> first_touch(const EgoSweep& sweep,const std::vector<control::StandingVehicle>& vehicles,double margin_m);
 
 } // namespace prediction

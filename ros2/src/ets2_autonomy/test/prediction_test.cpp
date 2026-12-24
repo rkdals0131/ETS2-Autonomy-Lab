@@ -1,5 +1,5 @@
 /// 검증 수준: 구성요소 시험
-// The C9 headers without ROS (docs/43 contract C9, prediction/*.hpp): the truck's occupancy on a path that
+// Turn conflicts without ROS (prediction/*.hpp): the truck's occupancy on a path that
 // leaves its lane (where it leaves, the space, the wait), the predictions (moving, standing near the space,
 // parked, yielding, a trailer at its tractor's speed) and the distance-time decision (go when the other is
 // far, wait at the wait until it has passed, blocked by a parked car on the path).
@@ -14,17 +14,17 @@ namespace pr=prediction;
 
 namespace {
 constexpr double pi=std::numbers::pi;
-// A 3 m lane along +x (centre y 0) and the path followed: shifted shift m left from x 50 to 80 (10 m ramps).
-std::vector<std::array<double,2>> shifted(double shift,double length=200) {
+// A 3 m lane along +x (centre y 0) and the path followed: 1.5 m left from x 50 to 80 (10 m ramps).
+std::vector<std::array<double,2>> straight_lane(double length=200) {
     std::vector<std::array<double,2>> out;
-    for(double x=0;x<=length+1e-9;x+=.5) {
-        double y=0;
-        if(x>40 && x<50) y=shift*(1-std::cos(pi*(x-40)/10))/2;
-        else if(x>=50 && x<=80) y=shift;
-        else if(x>80 && x<90) y=shift*(1+std::cos(pi*(x-80)/10))/2;
-        out.push_back({x,y});
-    }
+    for(double x=0;x<=length+1e-9;x+=.5) out.push_back({x,0});
     return out;
+}
+double shifted(double x) {
+    if(x>40 && x<50) return 1.5*(1-std::cos(pi*(x-40)/10))/2;
+    if(x>=50 && x<=80) return 1.5;
+    if(x>80 && x<90) return 1.5*(1+std::cos(pi*(x-80)/10))/2;
+    return 0;
 }
 // The road's centre line 1.5 m left of the lane: left of it is the oncoming lane.
 pr::SceneSpace centre_line() {
@@ -33,11 +33,11 @@ pr::SceneSpace centre_line() {
     return s;
 }
 struct Case {
-    LanePath own{shifted(0),3},path{shifted(1.5),3};
+    LanePath lane{straight_lane(),3};
     pr::SceneSpace scene=centre_line();
+    static pr::SweepOptions off() {pr::SweepOptions o;o.offset=shifted;return o;}
     pr::EgoSweep sweep(double from=0,double to=150) const {
-        pr::SweepOptions o;o.own=&own;
-        return pr::ego_sweep(path,junction_path::Vehicle{},0,3,&scene,from,to,.5,o);
+        return pr::ego_sweep(lane,junction_geometry::Vehicle{},0,&scene,from,to,.5,off());
     }
 };
 TrafficObject car(uint64_t id,double x,double y,double yaw,double speed) {return {id,x,y,yaw,speed,4.5,1.9};}
@@ -47,8 +47,7 @@ TrafficObject car(uint64_t id,double x,double y,double yaw,double speed) {return
 TEST(EgoSweep,WhereThePathLeavesItsLane) {
     const Case c;
     // The lane as it is: the body stays in its band (a straight path; the trailer follows it).
-    pr::SweepOptions o;
-    const auto straight=pr::ego_sweep(c.own,junction_path::Vehicle{},0,3,&c.scene,0,150,.5,o);
+    const auto straight=pr::ego_sweep(c.lane,junction_geometry::Vehicle{},0,&c.scene,0,150);
     EXPECT_TRUE(std::isnan(straight.leave_s));
     EXPECT_TRUE(std::isnan(straight.wait_line_s));
     // Shifted 1.5 m left: the tractor's left side (1.25 m) crosses the centre line 1.5 m left on the ramp
@@ -67,7 +66,7 @@ TEST(EgoSweep,WhereThePathLeavesItsLane) {
         if(st.s>40+5 && st.s<80) {EXPECT_EQ(st.space,pr::Space::Oncoming)<<st.s;EXPECT_EQ(st.side,1);}
     }
     // Without scene lines the space out of the band is unknown, still someone else's.
-    const auto unknown=pr::ego_sweep(c.path,junction_path::Vehicle{},0,3,nullptr,0,150,.5,[&]{pr::SweepOptions p;p.own=&c.own;return p;}());
+    const auto unknown=pr::ego_sweep(c.lane,junction_geometry::Vehicle{},0,nullptr,0,150,.5,Case::off());
     EXPECT_EQ(unknown.leave_space,pr::Space::Unknown);
     EXPECT_NEAR(unknown.leave_s,w.leave_s,.6);
 }
@@ -372,6 +371,30 @@ TEST(SpeedDecision,AFollowerBehindTheTruckDoesNotMakeItWait) {
     const auto d=pr::decide(w,p,in,set);
     for(const auto& k:d.conflicts) EXPECT_NE(k.front,77u)<<d.text;
     EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+}
+
+/// @brief 트럭 옆면에 막혀 선 차가 먼저 지나가기를 기다리지 않음
+TEST(SpeedDecision,AStandingVehicleHeldByTheTrailerDoesNotMakeItWait) {
+    const Case c;
+    const auto w=c.sweep();
+    ASSERT_TRUE(std::isfinite(w.leave_s));
+    pr::SpeedSettings set;
+    // The trailer lies across the way of a car standing 1 m beside its middle, heading at it; the truck stands.
+    pr::SpeedInputs in;in.t=0;in.speed=0;in.s_now=62;in.caps={{0.f,3.f}};in.what="turn x";in.last=pr::Plan::Wait;
+    const auto now=pr::ego_now(w,in.s_now);
+    ASSERT_TRUE(now.valid && now.trailer_ok);
+    const auto front=[&](double x) {
+        auto actors=pr::actors_from({car(56,x,now.trailer.cy-now.trailer.hw-1-2.25,pi/2,0)},nullptr,0);
+        actors[0].stopped_s=5;
+        return pr::decide(w,pr::predict(actors,pr::PredictContext{},pr::PredictSettings{}),in,set);
+    };
+    const auto held=front(now.trailer.cx);
+    for(const auto& k:held.conflicts) EXPECT_TRUE(k.front!=56 || k.source==pr::Source::Standing)<<held.text;
+    // The same car ahead of the tractor, its way free: its launch counts.
+    const auto free=front(now.tractor.cx+now.tractor.hl+6);
+    bool launch=false;
+    for(const auto& k:free.conflicts) launch|=k.front==56 && k.source!=pr::Source::Standing;
+    EXPECT_TRUE(launch)<<free.text;
 }
 
 // 43-1b: a standing vehicle counts only where its own box touches the path: touching, the truck is blocked

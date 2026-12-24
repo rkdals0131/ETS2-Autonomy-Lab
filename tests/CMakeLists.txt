@@ -40,12 +40,12 @@ set_property(TEST motion_sensors APPEND PROPERTY LABELS "바퀴 회전량과 관
 include("${ROOT}/ros2/src/ets2_autonomy/core_sources.cmake")
 ets2_autonomy_add_libraries(portable_autonomy_core)
 
-# Junction turn path (P2-4b, docs/36): synthetic turns, and the P2-4a study's real turns when its
-# git-ignored research/junction_turn/lanes/ is present (skipped otherwise).
-add_executable(junction_path_test junction_path_test.cpp)
-target_link_libraries(junction_path_test PRIVATE portable_autonomy_core)
-add_test(NAME junction_path COMMAND junction_path_test "${ROOT}/research/junction_turn")
-set_property(TEST junction_path APPEND PROPERTY LABELS "직각 및 기록 교차로에서 회전 경로와 진출 차로 연결")
+# The path through a junction turn: synthetic turns, and the study's real turns when its git-ignored
+# research/junction_turn/lanes/ is present (skipped otherwise).
+add_executable(turn_path_test turn_path_test.cpp)
+target_link_libraries(turn_path_test PRIVATE portable_autonomy_core)
+add_test(NAME turn_path COMMAND turn_path_test "${ROOT}/research/junction_turn")
+set_property(TEST turn_path APPEND PROPERTY LABELS "직각 및 실제 지도 교차로에서 차체가 교차로 차로 안에 드는 회전 경로")
 
 # Yard trajectory, planner and follower (S34, docs/42 C5/C6): trajectory rules and the rig model; a
 # synthetic C6 yard closed loop (fixtures/yard_synthetic.json). The study's seven yards

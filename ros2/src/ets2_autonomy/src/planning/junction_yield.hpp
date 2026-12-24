@@ -54,7 +54,7 @@
 //     the passing speed is at most drive_speed's junction cap too (control/junction_speed.hpp: max(8
 //     km/h, sqrt(a(R) R)), R the lane's unblended radius over the span, spans under 30 m only), which is
 //     the profile drive_speed then drives: the same span, the same reference point, the same 0.45 m/s^2
-//     before it. R here is the lane file's; a wide turn (drive_speed's junction_paths) drives a larger
+//     before it. R here is the lane file's; the path through a turn (drive_speed's junction_paths) has a larger
 //     radius and so passes no slower than this assumes. Without it the old model (the curve rule
 //     alone). The launch (P1-13): in the fourth drive (2026-12-01) the truck with its trailer covered 2,
 //     5, 10, 20, 30 and 40 m in about 3.0, 4.3, 6.2, 9.4, 12.5 and 15.5 s from a yield's release (four
@@ -167,7 +167,7 @@
 // sign), equal (first come) or ours (defence below). A cell the merge rule let pass ("passes first",
 // "follows the truck") yields. The decision:
 //   The overlap rule above decides first: no overlap is a go. With c9_rear the rear is the body's real one
-//     (World::body_rear_m: junction_path::Vehicle's hitch + trailer rear, its cab's rear without a trailer;
+//     (World::body_rear_m: junction_geometry::Vehicle's hitch + trailer rear, its cab's rear without a trailer;
 //     EgoSweep's rear_m) instead of gap_rear_m; unknown: gap_rear_m.
 //   Slow (c9_slow; a moving truck, at least slow_min_mps - 0.2): where the rule wants a yield, the truck
 //     slows instead when one of st_plan.hpp's Slow profiles (the present speed held, or down at slow_decel_mps2
@@ -303,8 +303,8 @@ inline void apply_style(YieldSettings& s,const driving_style::Values& v) {
     s.lateral_accel_mps2=v.curve_lateral_mps2;s.curve_decel_mps2=v.curve_deceleration_mps2;s.launch_mps2=v.launch_mps2;
     s.junction_cap=driving_style::junction_cap(v,s.junction_cap);
 }
-// World::body_rear_m for a truck with or without a trailer (junction_path::Vehicle's values, as EgoSweep's rear_m).
-inline double body_rear_m(bool trailer) {const junction_path::Vehicle v;return trailer?v.hitch+v.trailer_rear:v.cab_rear;}
+// World::body_rear_m for a truck with or without a trailer (junction_geometry::Vehicle's values, as EgoSweep's rear_m).
+inline double body_rear_m(bool trailer) {const junction_geometry::Vehicle v;return trailer?v.hitch+v.trailer_rear:v.cab_rear;}
 inline const char* intent_use_name(YieldSettings::Intent i) {return i==YieldSettings::Intent::On?"on":i==YieldSettings::Intent::Shadow?"shadow":"off";}
 inline std::optional<YieldSettings::Intent> intent_use_from(const std::string& s) {
     if(s=="off") return YieldSettings::Intent::Off;

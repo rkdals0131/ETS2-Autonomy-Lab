@@ -61,7 +61,7 @@ inline LaneFiles read_lane_files(const std::string& path_file) {
 struct LaneInUse {long long path_id=0;int side=0;double offset=NAN;};
 
 // The file (-1, 0, 1) whose lane is drive_speed's lane in use, for the truck at (x, y), in this order: the file with
-// its path id (a wide turn drive_speed spliced into its lane moves its offset away from the file's lane); a file
+// its path id; a file
 // whose lane has the truck at drive_speed's offset (the two differ by at most half its width), the one it named
 // first, else the nearest offset (a replay's provider numbers its paths anew); the file it named; the followed file.
 inline int lane_in_use_file(const LaneFiles& files,const std::optional<LaneInUse>& in_use,double x,double y) {

@@ -5,7 +5,7 @@
 set(ETS2_AUTONOMY_SRC ${CMAKE_CURRENT_LIST_DIR}/src)
 set(ETS2_AUTONOMY_ACC_GENERATED ${CMAKE_CURRENT_LIST_DIR}/../../../apps/control/matlab/acc/generated)
 set(ETS2_AUTONOMY_CORE_SOURCES
-  ${ETS2_AUTONOMY_SRC}/control/drive_debug.cpp ${ETS2_AUTONOMY_SRC}/control/junction_path.cpp
+  ${ETS2_AUTONOMY_SRC}/control/drive_debug.cpp ${ETS2_AUTONOMY_SRC}/control/junction_geometry.cpp ${ETS2_AUTONOMY_SRC}/control/turn_space.cpp
   ${ETS2_AUTONOMY_SRC}/planning/world.cpp ${ETS2_AUTONOMY_SRC}/planning/junction_yield.cpp
   ${ETS2_AUTONOMY_SRC}/planning/signal_stop.cpp ${ETS2_AUTONOMY_SRC}/planning/stop_sign.cpp
   ${ETS2_AUTONOMY_SRC}/planning/barrier_stop.cpp ${ETS2_AUTONOMY_SRC}/planning/destination_stop.cpp

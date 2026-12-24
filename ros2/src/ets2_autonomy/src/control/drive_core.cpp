@@ -141,11 +141,15 @@ void DriveEpoch::plan_rig_path(DriveCore& owner,const DriveInput& frame,const La
     in.lane=&lane;in.s=goal.s;in.offset=goal.offset;in.heading=goal.heading_error;in.speed=frame.speed;in.rig=frame.rig;
     in.curvature=frame.rig.curvature(frame.rig.front_per_unit*(std::isfinite(frame.steering_applied)?frame.steering_applied:0));
     in.trailer=frame.trailer;in.hitch=frame.hitch;in.following=frame.following_hitches;
-    const auto wide=owner.junction_turns.wide_spans(lane);
     const double half=lane.width/2,rig_length=frame.trailer?frame.rig.trailer_rear_behind_base_m():0;
     in.wanted=[&](double s) {
         RigPath::Wanted w{{},set.pull_m,half,-half};
-        const auto reach=[&](double offset) {w.left=std::max(w.left,offset+half);w.right=std::min(w.right,offset-half);};
+        if(const auto turn=owner.junction_turns.edges(lane,s)) w={{},set.pull_m,turn->left,turn->right,turn->tractor_left,turn->tractor_right,half,-half};
+        const auto reach=[&](double offset) {
+            w.left=std::max(w.left,offset+half);w.right=std::min(w.right,offset-half);
+            w.tractor_left=std::max(w.tractor_left,offset+half);w.tractor_right=std::min(w.tractor_right,offset-half);
+            w.lane_left=std::max(w.lane_left,offset+half);w.lane_right=std::min(w.lane_right,offset-half);
+        };
         const auto line=[&](const LaneMerge::Reference& r) {w.line={r.offset,r.heading,r.curvature};w.pull_m=set.change_pull_m;};
         if(rig_merge) {
             if(!rig_merge->done(s)) line(rig_merge->at(std::max(s,rig_merge->s0)));
@@ -156,7 +160,6 @@ void DriveEpoch::plan_rig_path(DriveCore& owner,const DriveInput& frame,const La
             line(*r);reach(r->offset);
             reach(neural_ref.reference(s-rig_length)->offset);
         }
-        for(const auto& [from,to]:wide) if(s>=from && s<=to) {w.pull_m=set.wide_pull_m;w.left=1e6;w.right=-1e6;}
         return w;
     };
     if(rig_path.update(in)) return;
@@ -176,7 +179,6 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
     auto& merge=owner.merge;
     auto& lane_change=owner.lane_change;
     auto& turn_signals=owner.turn_signals;
-    auto& junction_turns=owner.junction_turns;
     const auto& wanted_signal=frame.wanted_signal;
     const auto& neural_state=frame.policy;
     const auto& axles=frame.axles;
@@ -189,7 +191,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
         next_lane_read=frame.t+.25;
         bool moved=!lane;
         std::string problem;
-        if(lane) try {frame.map->extend(junction_turns,*lane,lane_side);} catch(const std::exception& e) {moved=true;problem=e.what();}
+        if(lane) try {frame.map->extend(*lane,lane_side);} catch(const std::exception& e) {moved=true;problem=e.what();}
         if(lane_side!=0 && problem.starts_with("Cannot open lane file ")) problem="side lane gone with the main reset";
         const bool keep_lane=lane && neural::keep_lane(*lane,moved,lane_side,driver_steering,neural_ref_last,
                                                      rear[0],rear[1]);
@@ -278,7 +280,7 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
             const bool refind=frame.replay_pre_546c216 ?
                 !(lane_change.changing && offset*change_start_offset>0 &&
                   std::abs(offset)<=std::abs(change_start_offset)+lane->width/2) :
-                neural::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
+                neural::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return lane->lane_s(provider);});
             std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
             const auto& branch=neural_state.answer->branch;
             const bool lost=(branch=="v3-hybrid" || branch=="v3-raw") && !driver_steering &&
@@ -341,7 +343,7 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
         const double hitch=trailer?frame.hitch:NAN;
         const double v=frame.speed;
         make_room.record(frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v);
-        // Not while the neural policy drives: the reverse is decided on the wide turn's plan, which the neural policy does not follow.
+        // Not while the neural policy drives: the reverse is decided on the turn's plan, which the neural policy does not follow.
         if((!room || !room->controlling()) && !direct.now) {
             const auto d=make_room.decide(session_t,frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v,junction.plan,junction.inside,junction.deciding,junction.turn,frame.actors);
             result.room_call=d.call;result.reverse_m=d.step_m;
@@ -494,7 +496,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // as of the last frame's progress) with the player's offset, at most the top speed (autopilot.hpp).
     if(pilot_mode) {
         double map_limit=NAN;
-        if(lane) {read_limit_events();map_limit=map_limit_at(limit_events,owner.start_limit,junction_turns.provider_s(*lane,lane->progress));}
+        if(lane) {read_limit_events();map_limit=map_limit_at(limit_events,owner.start_limit,lane->provider_s(lane->progress));}
         pilot=autopilot::target_speed(speed_limit,map_limit,{settings->speed_offset_percent,settings->speed_offset_kmh,settings->max_speed_kmh,settings->no_limit_speed_kmh});
     }
     auto speed_target=pilot_mode?pilot.mps:cruise_engage?set_speed:settings->target_speed_mps;
@@ -521,11 +523,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // it while within half a lane width.
     // The axles come from the GT geometry; without GT (start mode without path_file) there
     // is no lane to use them on.
-    // Junctions (junction_turn.hpp): the wide turn spliced into the lane ahead (junction_paths: planned
-    // once per lane or scene file version when a junction is within 100 m, its width chosen per case:
-    // the own lane's path while the space outside the lane is taken; fixed 3 m before its start) and the speed cap through junctions
-    // (junction_speed_cap, applied with the curve speed below). The lane may be rebuilt here, ahead of
-    // the truck only. The lane file's junction events are read every 0.25 s, at once on a new path.
+    // Junctions (junction_turn.hpp): the space a turn may use beside the lane (junction_paths), when to go into
+    // it (turn_conflicts) and the speed cap through junctions (junction_speed_cap, applied with the curve speed
+    // below). The lane file's junction events are read every 0.25 s, at once on a new path.
     const auto junction_start=cost_time();
     auto& junction=result.junction;
     const bool cap_on=frame.cap_on,paths_on=frame.paths_on,conflicts_on=frame.conflicts_on;
@@ -535,7 +535,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             next_junction_read=session_t+.25;junction_events_path=lane->path_id;
             junction_events=frame.map->spans(lane_side,lane->path_id);
         }
-        const double at=junction_turns.provider_s(*lane,lane->progress);
+        const double at=lane->provider_s(lane->progress);
         toll_plaza=junction_turn::in_toll_plaza(junction_events,at+front_offset,at);
     }
     if(lane && (cap_on || paths_on || conflicts_on)) {
@@ -546,6 +546,12 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         in.cap=cap_on;junction_turns.cap_settings(driving_style::junction_cap(style,junction_turns.settings().cap));in.paths=paths_on;
         in.actors=&frame.actors;in.ego_z=frame.ego_z;in.grade=grade.grade;in.stop_s=junction_stop_line(stop_points,last_stop_s);
         in.scene=[&] {return frame.map?frame.map->scene():junction_turn::Scene{};};
+        // The neural policy steers along its own line.
+        if(!neural_ref_on) in.path=[&](double s) {
+            const auto offset=rig_path.offset_at(s,lane->path_id,lane->start_s);
+            return offset?std::optional(*offset-decided(owner,s,false).offset):std::nullopt;
+        };
+        in.path_end_s=rig_path.end_s();
         // Turn conflicts: the truck's acceleration and hitch angle, its cap before the curve and
         // junction caps (set speed and road limit) for the decision's Go profile, and a planner stop the truck
         // keeps within 150 m (any reason but a yield or an obstacle: no creep past it). last_stop_s stays the planner's line.
@@ -557,7 +563,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             in.set_speed=speed_target;
             in.predictor=frame.turn_predictor;in.planned=frame.planned;
             in.must_stop=stop_points.active() && stop_points.stop().reason!=stop_reason::yield && std::isfinite(in.stop_s)
-                         && in.stop_s-junction_turns.provider_s(*lane,lane->progress)<150;
+                         && in.stop_s-lane->provider_s(lane->progress)<150;
         }
         junction=junction_turns.update(*lane,junction_events,in);
         for(const auto& line:junction.log) log<<line<<'\n';
@@ -710,9 +716,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         preview_settings.tolerance=settings->speed_limit_tolerance;preview_settings.margin_mps=settings->speed_limit_margin_mps;
         // Autopilot: the limits ahead with its own rule, l (1 + p / 100) + k / 3.6 (speed_limit_preview.hpp).
         if(pilot_mode) {preview_settings.tolerance=settings->speed_offset_percent/100;preview_settings.margin_mps=-settings->speed_offset_kmh/3.6;}
-        // The provider's arc length (the events'): past a wide turn's splice the lane's own differs.
-        const double reference_s=junction_turns.provider_s(*lane,lane->progress);
-        const auto preview=limit_preview(limit_events,junction_turns.provider_s(*lane,lane->progress+front_offset),reference_s,preview_settings);
+        const double reference_s=lane->provider_s(lane->progress);
+        const auto preview=limit_preview(limit_events,lane->provider_s(lane->progress+front_offset),reference_s,preview_settings);
         if(std::isfinite(preview.cap)) {
             dbg.caps.set(drive_debug::LimitPreview,preview.cap);
             dbg.preview_limit_mps=preview.limit_mps;dbg.preview_s=preview.s;dbg.preview_distance_m=preview.distance_m;dbg.preview_passed=preview.passed;
@@ -755,9 +760,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // the line (the nearer of it and the lane end); the PID stops there on a speed ramp.
     // The entry for the followed path (the main one or a lane beside); none matching right
     // after a lane change: the last distance, counted down, for up to 3 s.
-    // The reference point's provider arc length (the stop's s is the provider's; past a wide turn's
-    // splice the lane's own distance differs: junction_turns maps them).
-    const double path_s=lane?junction_turns.provider_s(*lane,lane->progress):NAN;
+    // The reference point's provider arc length, as the stop's s.
+    const double path_s=lane?lane->provider_s(lane->progress):NAN;
     auto stop_frame=stop_points.update(frame.signal_t,lane?std::optional<long long>(lane->path_id):std::nullopt,path_s,travelled);
     // The driver's throttle drops an obstacle stop's line at once (stop_point.hpp's ObstacleThrottleRelease).
     const bool obstacle_in_force=stop_points.active() && stop_points.stop().reason==stop_reason::obstacle;
@@ -771,13 +775,13 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     last_stop_s=!lane?NAN:stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
     double line_ahead_m=NAN;  // the planner's stop line from the reference point on the lane, NaN none placed
     // Turn conflicts: a junction turn's wait line (Wait, Blocked) nearer than the planner's line is the
-    // line given instead, the same way (the planner's stays last_stop_s, the wide turn's condition). A creep's end
+    // line given instead, the same way (the planner's stays last_stop_s). A creep's end
     // is not given: CrawlSpeed stops there.
     const bool planner_line=lane_frame && acc && (stop_frame.ahead || stop_frame.s);
     const bool turn_wait=lane_frame && acc && std::isfinite(junction.wait_line_s) && !junction.creep && (!planner_line || junction.wait_line_s<last_stop_s);
     if(planner_line || turn_wait) {
-        if(planner_line) {line_ahead_m=junction_turns.lane_s(*lane,last_stop_s)-lane->progress;dbg.stop_line_m=line_ahead_m;}
-        const double line_ahead=turn_wait?junction_turns.lane_s(*lane,junction.wait_line_s)-lane->progress:line_ahead_m;
+        if(planner_line) {line_ahead_m=lane->lane_s(last_stop_s)-lane->progress;dbg.stop_line_m=line_ahead_m;}
+        const double line_ahead=turn_wait?lane->lane_s(junction.wait_line_s)-lane->progress:line_ahead_m;
         if(turn_wait) {dbg.turn_wait=true;dbg.turn_line_m=line_ahead;}
         if(mpc) {
             const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
@@ -954,7 +958,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // Settle on the provider's path before the lanes fan out. The
         // obstacle/zone detour guard remains limited to the plaza itself.
         f.toll_plaza=toll_plaza || (lane && !lane_change.changing &&
-            lane->approaching_booth(junction_turns.provider_s(*lane,lane->progress)+front_offset));
+            lane->approaching_booth(lane->provider_s(lane->progress)+front_offset));
         f.no_lane=lost_policy_road;
         f.drive=true;f.make_room=room && room->controlling();
         f.zone_detour=zone_drive && zone_drive->controlling();
@@ -1106,7 +1110,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // stopped lead, acc_leads.hpp), and holds the brake there. Not past the planner's line nearer than its end,
     // not in the ACC's emergency, not with a vehicle lead within 5 m beyond its end: the ACC's pedals then.
     const double creep_end=lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
-                           ?junction_turns.lane_s(*lane,junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
+                           ?lane->lane_s(junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
     const bool creeping=!zone_holding && !neural_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
                         && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                         && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);

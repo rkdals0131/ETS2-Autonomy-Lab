@@ -79,16 +79,15 @@ int GtDrive::run() {
     // junction_speed_cap (default false; the launcher's traffic rules switch turns it on) caps the speed
     // in a junction's span at max(8 km/h, sqrt(1.0 m/s^2 R)) on the path driven (control/junction_speed.hpp)
     // and slows for it before at the driving style's curve deceleration; junction_paths (default false; the launcher's
-    // wide turn trial checkbox) splices a wide turn path (control/junction_path.hpp) into the lane ahead
-    // of a junction when the space it needs outside the lane is free of traffic. Both can be set while
-    // running (ros2 param set /ets2_drive_speed junction_paths true).
+    // wide turn trial checkbox) lets a turn use the junction's lanes beside its own (control/turn_space.hpp).
+    // Both can be set while running (ros2 param set /ets2_drive_speed junction_paths true).
     junction_cap_on=node->declare_parameter("junction_speed_cap",false);
     junction_paths_on=node->declare_parameter("junction_paths",false);
     // turn_conflicts (default false; the launcher's turn conflicts checkbox; can be set while running).
     // In a junction turn the truck's occupancy on the path followed is checked against the
     // traffic's predictions: it waits at a wait line before it leaves its lane (merged with the planner's
     // stop line, the nearer), slows (cap conflict), or creeps at CrawlSpeed to show its intent to a vehicle
-    // standing for it; the wide turn's choice then no longer falls back to the lane as is (junction_turn.hpp).
+    // standing for it. Without it a turn stays within its lane's outer edge.
     turn_conflicts_on=node->declare_parameter("turn_conflicts",false);
     // make_room (default true; can be set while running): the autopilot reverses along the path it drove when
     // a vehicle waits in front of it at a turn (control/make_room.hpp).

@@ -5,7 +5,7 @@
 
 Per bag: GT base_link pose, GT trailer origin pose (kingpin = origin + hook along the trailer yaw),
 applied steering, yaw rate and speed. Models (c = fifth wheel behind base_link, L2 = kingpin to the
-trailer's no-slip point, the tractrix junction_path::roll uses):
+trailer's no-slip point, the tractrix junction_geometry::detail::roll uses):
   research_s24: c 0.478, L2 7.851, delta = 0.70 applied, L1 3.158
   measured:     c 0.513, L2 7.937, delta = 0.698 applied, L1 3.126 + 0.276 delta^2
 Output: one JSON per bag with per-turn metrics and steering-curvature residuals.

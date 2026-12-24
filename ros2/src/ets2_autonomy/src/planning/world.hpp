@@ -163,7 +163,7 @@ struct World {
     // drive_speed's truck front (AssistState) and 15 m with a trailer, 3 m without; 6 and 15
     // until known.
     double gap_front_m=6,gap_rear_m=15;
-    // C9 (junction_yield.hpp): the body's real rear end behind (x, y), m: junction_path::Vehicle's
+    // C9 (junction_yield.hpp): the body's real rear end behind (x, y), m: junction_geometry::Vehicle's
     // hitch + trailer rear with a trailer, its cab's rear without, as EgoSweep's rear_m
     // (junction_yield.hpp's body_rear_m); NaN unknown (the yield then takes gap_rear_m).
     double body_rear_m=NAN;

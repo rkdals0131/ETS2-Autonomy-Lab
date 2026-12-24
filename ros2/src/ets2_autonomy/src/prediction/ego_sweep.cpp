@@ -30,30 +30,32 @@ SceneSpace scene_space(const nlohmann::json& scene) {
     return out;
 }
 
-EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,double hitch_now,double own_width,
+EgoSweep ego_sweep(const LanePath& lane,const junction_geometry::Vehicle& vehicle,double hitch_now,
                           const SceneSpace* scene,double from_s,double to_s,double step_m,const SweepOptions& options) {
-    namespace jd=junction_path::detail;
+    namespace jd=junction_geometry::detail;
+    const double own_width=lane.width;
     EgoSweep out;
-    out.path_id=std::uint64_t(path.path_id);out.revision=path.revision;
+    out.path_id=std::uint64_t(lane.path_id);out.revision=lane.revision;
     out.step_m=step_m>0?step_m:.5;out.tractor_margin_m=options.tractor_margin_m;
     out.front_m=std::isfinite(options.front_m)?options.front_m:vehicle.front;
     out.rear_m=options.trailer?vehicle.hitch+vehicle.trailer_rear:vehicle.cab_rear;
     out.own_half_m=own_width/2;
-    if(path.points.size()<2 || !(own_width>0) || !std::isfinite(from_s) || !std::isfinite(to_s) || to_s<=from_s) return out;
-    const auto provider=[&](double s) {return options.provider_s?options.provider_s(s):path.start_s+s;};
-    const LanePath& own=options.own?*options.own:path;
-    const auto own_s=[&](double s) {return options.own_s?options.own_s(s):provider(s)-own.start_s;};
+    if(lane.points.size()<2 || !(own_width>0) || !std::isfinite(from_s) || !std::isfinite(to_s) || to_s<=from_s) return out;
+    const auto provider=[&](double s) {return lane.start_s+s;};
     const auto& set=options.path;
-    // The followed path from from_s: points every 0.25 m, headings as junction_path::plan measures them.
+    // The followed path from from_s: points every 0.25 m of lane.
     std::vector<Xy> xy;std::vector<double> arc;
     const double h=.25,pre=set.fit_half_m+set.curvature_window_m;
     const double roll_s=std::isfinite(options.roll_from_s)?std::min(from_s,options.roll_from_s):from_s;
     // LanePath::at continues past the end; before the start straight back along the first segment.
-    const auto& p0=path.points[0];const auto& p1=path.points[1];
+    const auto& p0=lane.points[0];const auto& p1=lane.points[1];
     const double l01=std::max(1e-9,p1.s-p0.s),ux=(p1.x-p0.x)/l01,uy=(p1.y-p0.y)/l01;
     for(double s=roll_s-pre;s<=to_s+pre+1e-9;s+=h) {
         if(s<0) xy.push_back({p0.x+ux*s,p0.y+uy*s});
-        else {const auto p=path.at(s);xy.push_back({p.x,p.y});}
+        else if(options.offset) {
+            const auto q=lane.local(s);const double o=options.offset(s);
+            xy.push_back({q.x-std::sin(q.heading)*o,q.y+std::cos(q.heading)*o});
+        } else {const auto p=lane.at(s);xy.push_back({p.x,p.y});}
         arc.push_back(s);
     }
     std::vector<double> heading,curvature;
@@ -67,10 +69,10 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
     if(p.p.size()<2) return out;
     // The own lane's centre from its start (the lane behind the truck as the provider keeps it) to 30 m past the range.
     std::vector<Xy> own_xy;
-    for(const auto& q:own.points) if(own_xy.empty() || own_xy.back()!=Xy{q.x,q.y}) own_xy.push_back({q.x,q.y});
+    for(const auto& q:lane.points) if(own_xy.empty() || own_xy.back()!=Xy{q.x,q.y}) own_xy.push_back({q.x,q.y});
     if(own_xy.size()<2) return out;
     const jd::Polyline own_line(own_xy);
-    const double own_from=std::min(0.0,std::min(own_s(from_s),own_s(to_s))-30),own_to=std::max(own_s(from_s),own_s(to_s))+30;
+    const double own_from=std::min(0.0,from_s-30),own_to=to_s+30;
     const auto track=jd::sample(own_line,own_from,own_to,set);
     for(std::size_t k=0;k<track.p.size();k+=2) out.own.push_back({track.p[k][0],track.p[k][1],track.heading[k]});
     out.own_step_m=2*track.h;
@@ -145,7 +147,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
     const auto classify=[&](const Xy& q,std::size_t k) {
         if(!known) return Space::Unknown;
         const Xy c=track.p[k];const double hc=track.heading[k];
-        double centre=INFINITY,lane=INFINITY;bool beyond_centre=false,beyond_lane=false,same=false,junction=false,same_curve=false;
+        double centre=INFINITY,divider=INFINITY;bool beyond_centre=false,beyond_lane=false,same=false,junction=false,same_curve=false;
         grid.around(q[0],q[1],reach,[&](const detail::Seg& g) {
             double side_q=0;const double d=detail::seg_distance(g,q[0],q[1],&side_q);
             if(g.kind==detail::SideLane) {same|=d<=g.half;return;}
@@ -157,7 +159,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
             double side_c=0;detail::seg_distance(g,c[0],c[1],&side_c);
             const bool beyond=side_q*side_c<0;
             if(g.kind==detail::CentreLine && d<centre) {centre=d;beyond_centre=beyond;}
-            if(g.kind==detail::LaneLine && d<lane) {lane=d;beyond_lane=beyond;}
+            if(g.kind==detail::LaneLine && d<divider) {divider=d;beyond_lane=beyond;}
         });
         if(beyond_centre) return Space::Oncoming;
         if(same || beyond_lane) return Space::SameWay;
@@ -186,7 +188,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
         double counted=-INFINITY;Space counted_space=Space::Own;int counted_side=0;
         double worst=-INFINITY;int worst_side=0;
         const auto add=[&](const Xy& q,double behind,std::size_t& hint) {
-            const auto seed=track.index(own_s(st.s)-behind);
+            const auto seed=track.index(st.s-behind);
             const auto hit=jd::project(track,q,{hint==SIZE_MAX?seed:hint,seed});hint=hit.k;
             const double e=std::abs(hit.offset)-half;
             const int side=hit.offset>=0?1:-1;
@@ -201,7 +203,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
         if(std::isfinite(counted)) {st.space=counted_space;st.side=std::int8_t(counted_side);}
         else if(worst>options.tolerance_m) {st.space=Space::OffRoad;st.side=std::int8_t(worst_side);}
         else {st.space=Space::Own;st.side=0;}
-        out.own_hint.push_back(std::uint32_t(jd::project(track,{x,y},track.index(own_s(st.s))).k/2));
+        out.own_hint.push_back(std::uint32_t(jd::project(track,{x,y},track.index(st.s)).k/2));
         out.stations.push_back(st);
         if(std::isfinite(counted)) out.max_out_m=std::max(out.max_out_m,float(counted));
     },options.trailer?hitch_now:0.0);
@@ -217,6 +219,31 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
         out.wait_line_s=provider(out.wait_s+out.front_m+options.stop_margin_m);
     }
     return out;
+}
+
+std::optional<Touch> first_touch(const EgoSweep& sweep,const std::vector<control::StandingVehicle>& vehicles,double margin_m) {
+    const auto apart=[](const std::array<Xy,4>& a,const std::array<Xy,4>& b) {
+        for(const auto* box:{&a,&b}) for(const int i:{0,1}) {
+            const Xy n{(*box)[size_t(i+1)][0]-(*box)[size_t(i)][0],(*box)[size_t(i+1)][1]-(*box)[size_t(i)][1]};
+            const auto range=[&](const std::array<Xy,4>& q) {
+                double lo=INFINITY,hi=-INFINITY;
+                for(const auto& p:q) {const double d=p[0]*n[0]+p[1]*n[1];lo=std::min(lo,d);hi=std::max(hi,d);}
+                return std::pair(lo,hi);
+            };
+            const auto [a0,a1]=range(a);const auto [b0,b1]=range(b);
+            if(a1<b0 || b1<a0) return true;
+        }
+        return false;
+    };
+    std::vector<std::array<Xy,4>> boxes;
+    for(const auto& v:vehicles) {
+        const double c=std::cos(v.yaw),s=std::sin(v.yaw),l=v.length/2+margin_m,w=v.width/2+margin_m;
+        const auto corner=[&](double x,double y) {return Xy{v.x+c*x-s*y,v.y+s*x+c*y};};
+        boxes.push_back({corner(l,w),corner(l,-w),corner(-l,-w),corner(-l,w)});
+    }
+    for(const auto& st:sweep.stations) if(others(st.space)) for(size_t i=0;i<boxes.size();++i)
+        if(!apart(st.tractor,boxes[i]) || (std::isfinite(st.trailer[0][0]) && !apart(st.trailer,boxes[i]))) return Touch{vehicles[i].id,st.s};
+    return std::nullopt;
 }
 
 } // namespace prediction

@@ -27,7 +27,7 @@ namespace control {
 struct DriveMap {
     virtual ~DriveMap()=default;
     virtual std::unique_ptr<LanePath> load(int side)=0;
-    virtual void extend(junction_turn::Turns&,LanePath&,int) {}
+    virtual void extend(LanePath&,int) {}
     virtual void limits(int,long long,std::vector<SpeedLimitEvent>& events,double& start) {events.clear();start=NAN;}
     virtual std::vector<junction_turn::Span> spans(int,long long) {return {};}
     virtual junction_turn::Scene scene() {return {};}

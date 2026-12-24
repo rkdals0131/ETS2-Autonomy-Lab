@@ -1,5 +1,5 @@
 #pragma once
-#include "junction_path.hpp"
+#include "junction_geometry.hpp"
 #include "path_following.hpp"
 #include <algorithm>
 #include <cmath>
@@ -24,13 +24,13 @@ inline double junction_lateral_acceleration(double radius_m,const JunctionCapSet
 
 inline double junction_cap(double radius_m,const JunctionCapSettings& s={}) {
     if(!(radius_m<s.below_radius_m)) return INFINITY;
-    return junction_path::junction_speed_cap(radius_m,junction_lateral_acceleration(radius_m,s),s.floor_mps);
+    return junction_geometry::junction_speed_cap(radius_m,junction_lateral_acceleration(radius_m,s),s.floor_mps);
 }
 
 inline double junction_radius(const LanePath& lane,double from,double to) {
     if(lane.points.size()<2 || !std::isfinite(from) || !std::isfinite(to) || to<from) return INFINITY;
     constexpr double margin=8;
-    std::vector<junction_path::Xy> xy;double first=NAN;
+    std::vector<junction_geometry::Xy> xy;double first=NAN;
     for(const auto& p:lane.points) {
         if(p.s<from-margin) continue;
         if(p.s>to+margin) break;
@@ -38,5 +38,5 @@ inline double junction_radius(const LanePath& lane,double from,double to) {
         xy.push_back({p.x,p.y});
     }
     if(xy.size()<2) return INFINITY;
-    try {return junction_path::min_radius(xy,from-first,to-first);} catch(const std::exception&) {return INFINITY;}
+    try {return junction_geometry::min_radius(xy,from-first,to-first);} catch(const std::exception&) {return INFINITY;}
 }

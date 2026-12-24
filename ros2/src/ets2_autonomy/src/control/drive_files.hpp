@@ -9,7 +9,7 @@ class DriveFiles final : public DriveMap {
 public:
     explicit DriveFiles(const std::string& path):files_(path),scene_(junction_turn::scene_file(path)) {}
     std::unique_ptr<LanePath> load(int side) override {return files_.load(side);}
-    void extend(junction_turn::Turns& turns,LanePath& lane,int side) override {turns.extend(lane,files_.file(side));}
+    void extend(LanePath& lane,int side) override {files_.extend(lane,side);}
     void limits(int side,long long id,std::vector<SpeedLimitEvent>& events,double& start) override {
         events=limits_.events(files_.file(side),id);
         start=limits_.start_limit(id);

@@ -16,11 +16,13 @@ struct RigPath::Problem {
     const RigPathSettings& set;
     const RigModel& rig;
     int n;                                    // states
+    std::size_t count;                        // steps along the path
+    double curvature_max,side_m;              // 1/m; between points along the bodies' sides
     double s0=0,ds=1;int back=0;              // road[back] is at s0
     std::vector<Road> road;
     std::vector<Wanted> wanted;
     std::vector<double> dt,input_weight;      // per node
-    double end_speed=0,over=0;
+    double end_speed=0;std::vector<double> over;
     std::vector<TrailerLink> links;
     std::vector<State> x;std::vector<double> u;
     std::vector<Square> gain;std::vector<double> step;
@@ -29,25 +31,32 @@ struct RigPath::Problem {
         const auto& lane=*in.lane;
         for(int i=3;i<n;++i) links.push_back(rig.trailer_link(std::size_t(i-3)));
         const double v0=std::max(3.,in.speed);
-        const double length=std::clamp(v0*set.horizon_s,set.horizon_min_m,set.horizon_max_m);
+        const bool given=std::isfinite(in.length_m);
+        const double length=given?in.length_m:std::clamp(v0*set.horizon_s,set.horizon_min_m,set.horizon_max_m);
+        count=std::size_t(given?std::max(double(set.nodes),std::ceil(length)):set.nodes);
+        curvature_max=std::min(set.curvature_max,1/(rig.wheelbase_m/std::tan(set.wheel_limit_rad)+set.radius_room_m));
         const double rear=(in.trailer?rig.trailer_rear_behind_base_m():rig.rear_m)+2,front=rig.front_m+2;
-        ds=length/set.nodes;s0=in.s;
+        ds=length/double(count);s0=in.s;
         back=int(std::ceil(rear/ds));
-        const int total=back+set.nodes+int(std::ceil(front/ds))+1;
-        road.resize(std::size_t(total));wanted.resize(std::size_t(set.nodes)+1);
+        const int nodes=int(count),total=back+nodes+int(std::ceil(front/ds))+1;
+        road.resize(std::size_t(total));wanted.resize(count+1);
         for(int i=0;i<total;++i) {
             const double s=s0+(i-back)*ds;
             const auto q=lane.local(s);
             const auto w=in.wanted?in.wanted(s):Wanted{{},set.pull_m,lane.width/2,-lane.width/2};
             const double before=i?road[std::size_t(i-1)].heading:q.heading;
-            road[std::size_t(i)]={q.x,q.y,before+wrap(q.heading-before),0,w.left,w.right};
-            if(s<0) {road[std::size_t(i)].left=1e6;road[std::size_t(i)].right=-1e6;}
-            if(i>=back && i-back<=set.nodes) wanted[std::size_t(i-back)]=w;
+            road[std::size_t(i)]={q.x,q.y,before+wrap(q.heading-before),0,{std::min(w.left,w.tractor_left),w.left,std::min(w.lane_left,1e6)},
+                                      {std::max(w.right,w.tractor_right),w.right,std::max(w.lane_right,-1e6)}};
+            if(s<0) {road[std::size_t(i)].left={1e6,1e6,1e6};road[std::size_t(i)].right={-1e6,-1e6,-1e6};}
+            if(i>=back && i-back<=nodes) wanted[std::size_t(i-back)]=w;
         }
         for(int i=0;i<total;++i) {
             const auto a=std::size_t(std::max(0,i-1)),b=std::size_t(std::min(total-1,i+1));
             road[std::size_t(i)].curvature=(road[b].heading-road[a].heading)/(double(b-a)*ds);
         }
+        double tightest=0;
+        for(const auto& r:road) tightest=std::max(tightest,std::abs(r.curvature));
+        side_m=tightest>1./30?2:5;
         std::vector<double> speed(wanted.size());
         for(std::size_t k=0;k<speed.size();++k) {
             const double c=std::abs(lane_at(k).curvature),curve=c>1e-6?std::sqrt(set.lateral_mps2/c):1e3;
@@ -83,7 +92,8 @@ struct RigPath::Problem {
         const State half=q+ds/2*rate(q,a,input);
         return q+ds*rate(half,(a+b)/2,input);
     }
-    // visit(distance over the edge, gradient, 1/over) for the corners and sides of every body at node k.
+    // visit(distance over the edge, gradient, 1/over, the own lane's edge) for the corners and sides of every body at
+    // node k.
     template<class Visitor> void bodies(std::size_t k,const State& q,Visitor&& visit) const {
         const auto& r=lane_at(k);
         const double nx=-std::sin(r.heading),ny=std::cos(r.heading);
@@ -91,29 +101,32 @@ struct RigPath::Problem {
         std::array<std::array<double,2>,kMaxRigTrailers+1> pivot;
         pivot[0]={cx,cy};
         const auto points=[&](int link,double ahead,double half,double weight) {
-            const double c=std::cos(yaw),s=std::sin(yaw);
+            const double c=std::cos(yaw),s=std::sin(yaw);const std::size_t body=link>0;
             for(const double side:{half,-half}) {
                 const double bx=cx+ahead*c-side*s,by=cy+ahead*s+side*c;
-                double at=double(back)+double(k)+((bx-r.x)*ny-(by-r.y)*nx)/ds,d=0,mx=nx,my=ny,left=0,right=0;
+                double at=double(back)+double(k)+((bx-r.x)*ny-(by-r.y)*nx)/ds,d=0,mx=nx,my=ny,left=0,right=0,lane_left=0,lane_right=0;
                 for(int i=0;i<3;++i) {
                     const double f=std::clamp(at,0.,double(road.size()-1)-1e-9);
                     const auto j=std::size_t(f);const double t=f-double(j);
                     const auto& a=road[j];const auto& b=road[j+1];
                     const double h=a.heading+t*(b.heading-a.heading),px=bx-a.x-t*(b.x-a.x),py=by-a.y-t*(b.y-a.y);
                     mx=-std::sin(h);my=std::cos(h);
-                    d=px*mx+py*my;left=a.left+t*(b.left-a.left);right=a.right+t*(b.right-a.right);
+                    d=px*mx+py*my;left=a.left[body]+t*(b.left[body]-a.left[body]);right=a.right[body]+t*(b.right[body]-a.right[body]);
+                    lane_left=a.left[2]+t*(b.left[2]-a.left[2]);lane_right=a.right[2]+t*(b.right[2]-a.right[2]);
                     const double along=px*my-py*mx,curvature=a.curvature+t*(b.curvature-a.curvature);
                     at=f+along/std::max(.2,1-curvature*d)/ds;
                     if(std::abs(along)<.01) break;
                 }
                 const double sign=side>0?1:-1;
-                visit(side>0?d-left:right-d,[&] {
+                const auto gradient=[&] {
                     State g=State::Zero(n);
                     const auto turn=[&](int i) {return mx*(pivot[std::size_t(i)][1]-by)+my*(bx-pivot[std::size_t(i)][0]);};
                     g[0]=sign*(mx*nx+my*ny);g[1]=sign*turn(0);
                     for(int i=1;i<=link;++i) g[2+i]=-sign*turn(i);
                     return g;
-                },weight);
+                };
+                visit(side>0?d-left:right-d,gradient,weight,false);
+                visit(side>0?d-lane_left:lane_right-d,gradient,1/set.beside_m,true);
             }
         };
         const double o=rig.rear_point_behind_base_m;
@@ -123,7 +136,8 @@ struct RigPath::Problem {
             cx-=l.hitch_offset_m*std::cos(yaw);cy-=l.hitch_offset_m*std::sin(yaw);
             pivot[std::size_t(i)]={cx,cy};
             yaw-=q[2+i];
-            for(const double ahead:{l.front_m,-l.wheelbase_m/2,-l.wheelbase_m,-l.rear_m}) points(i,ahead,l.half_width_m,1/set.trailer_over_m);
+            const int parts=std::max(1,int(std::ceil((l.front_m+l.rear_m)/side_m)));
+            for(int j=0;j<=parts;++j) points(i,l.front_m-(l.front_m+l.rear_m)*j/parts,l.half_width_m,1/set.trailer_over_m);
             cx-=l.wheelbase_m*std::cos(yaw);cy-=l.wheelbase_m*std::sin(yaw);
         }
     }
@@ -137,15 +151,15 @@ struct RigPath::Problem {
         return {weight,off};
     }
     double total(const std::vector<State>& xs,const std::vector<double>& us) {
-        double sum=0;over=-1e9;
+        double sum=0;over.assign(xs.size(),-1e9);
         for(std::size_t k=0;k<xs.size();++k) {
             const auto& q=xs[k];
             if(!q.allFinite() || std::abs(q[1])>1.2) return std::numeric_limits<double>::infinity();
-            const double off=(q[0]-wanted[k].line.offset)/wanted[k].pull_m,tight=std::max(0.,std::abs(q[2])-set.curvature_max)/set.curvature_over;
+            const double off=(q[0]-wanted[k].line.offset)/wanted[k].pull_m,tight=std::max(0.,std::abs(q[2])-curvature_max)/set.curvature_over;
             sum+=dt[k]*(off*off+tight*tight);
             if(k<us.size()) sum+=input_weight[k]*us[k]*us[k];
-            bodies(k,q,[&](double value,auto&&,double weight) {
-                over=std::max(over,value);
+            bodies(k,q,[&](double value,auto&&,double weight,bool own_lane) {
+                if(!own_lane) over[k]=std::max(over[k],value);
                 const double h=std::max(0.,value+set.margin_m)*weight;sum+=dt[k]*h*h;
             });
         }
@@ -154,18 +168,17 @@ struct RigPath::Problem {
     }
     // One Riccati pass about x, u: gain and step.
     bool backward() {
-        const auto count=u.size();
         gain.resize(count);step.resize(count);
         State v=State::Zero(n);Square P=Square::Zero(n,n);
         const auto stage=[&](std::size_t k) {
             const auto& q=x[k];
             const double pull=dt[k]/(wanted[k].pull_m*wanted[k].pull_m);
             v[0]+=pull*(q[0]-wanted[k].line.offset);P(0,0)+=pull;
-            if(const double c=std::abs(q[2])-set.curvature_max;c>0) {
+            if(const double c=std::abs(q[2])-curvature_max;c>0) {
                 const double w=dt[k]/(set.curvature_over*set.curvature_over);
                 v[2]+=w*std::copysign(c,q[2]);P(2,2)+=w;
             }
-            bodies(k,q,[&](double value,auto&& gradient,double weight) {
+            bodies(k,q,[&](double value,auto&& gradient,double weight,bool) {
                 const double h=value+set.margin_m;
                 if(h<=0) return;
                 const State g=gradient();
@@ -207,7 +220,6 @@ struct RigPath::Problem {
     }
     // Drives from x0 along the last path where it covers the road, else along the wanted line.
     void guess(const State& x0,const Path* last) {
-        const auto count=std::size_t(set.nodes);
         x.resize(count+1);u.resize(count);x[0]=x0;
         constexpr double l=8;
         for(std::size_t k=0;k<count;++k) {
@@ -275,7 +287,7 @@ bool RigPath::update(const Input& in) {
     p.guess(x0,on_path && same_lane && path_.x.front().size()==n?&path_:nullptr);
     if(!p.solve()) return false;
     Path out;
-    out.s0=p.s0;out.ds=p.ds;out.over=p.over;out.start_s=lane.start_s;out.path_id=lane.path_id;
+    out.s0=p.s0;out.ds=p.ds;out.over=std::move(p.over);out.start_s=lane.start_s;out.path_id=lane.path_id;
     for(std::size_t k=0;k<p.x.size();++k) {
         const auto& r=p.lane_at(k);const auto& q=p.x[k];
         out.world.push_back({r.x-std::sin(r.heading)*q[0],r.y+std::cos(r.heading)*q[0],r.heading+q[1],q[2]});
@@ -285,12 +297,28 @@ bool RigPath::update(const Input& in) {
     return true;
 }
 
-std::optional<RigPath::Reference> RigPath::at(double s,const LanePath& lane,double window_m) const {
-    if(path_.x.empty() || lane.path_id!=path_.path_id || lane.start_s!=path_.start_s || s<path_.s0-1 || s>end_s()) return std::nullopt;
+std::optional<RigPath::State> RigPath::state_at(double s,long long path_id,double start_s) const {
+    if(path_.x.empty() || path_id!=path_.path_id || start_s!=path_.start_s || s<path_.s0-1 || s>end_s()) return std::nullopt;
     const double f=std::clamp((s-path_.s0)/path_.ds,0.,double(path_.x.size()-1));
     const auto i=std::min(std::size_t(f),path_.x.size()-2);
-    const State q=path_.x[i]+(f-double(i))*(path_.x[i+1]-path_.x[i]);
-    return Reference{q[0],q[1],q[2]-lane.curvature(s,window_m)};
+    return State(path_.x[i]+(f-double(i))*(path_.x[i+1]-path_.x[i]));
+}
+
+std::optional<RigPath::Reference> RigPath::at(double s,const LanePath& lane,double window_m) const {
+    const auto q=state_at(s,lane.path_id,lane.start_s);
+    if(!q) return std::nullopt;
+    return Reference{(*q)[0],(*q)[1],(*q)[2]-lane.curvature(s,window_m)};
+}
+
+double RigPath::over_m(double from,double to) const {
+    double most=-INFINITY;
+    for(std::size_t k=0;k<path_.over.size();++k) if(const double s=path_.s0+double(k)*path_.ds;s>=from && s<=to) most=std::max(most,path_.over[k]);
+    return most;
+}
+
+std::optional<double> RigPath::offset_at(double s,long long path_id,double start_s) const {
+    const auto q=state_at(s,path_id,start_s);
+    return q?std::optional((*q)[0]):std::nullopt;
 }
 
 } // namespace control

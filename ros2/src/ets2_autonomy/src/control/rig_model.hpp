@@ -1,6 +1,6 @@
 #pragma once
 // Kinematic model and bodies of the tractor-semitrailer, shared by the yard planner (planning/yard_planner.hpp),
-// the yard path follower (control/yard_follow.hpp), the junction paths (junction_path::Vehicle), the
+// the yard path follower (control/yard_follow.hpp), the junction turns (junction_geometry::Vehicle), the
 // occupancy and the HUD (perception::rig_boxes). No ROS.
 //
 // Measured on the reference rig (game 1.62.3.3: Scania S

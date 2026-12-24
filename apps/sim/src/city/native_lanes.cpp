@@ -169,8 +169,8 @@ public:
         if(!f.data.is_null()) return std::make_unique<LanePath>(LanePath::of_data(f.data));
         return {};
     }
-    void extend(junction_turn::Turns& turns,LanePath& lane,int side) override {
-        turns.extend_data(lane,file(side).data);
+    void extend(LanePath& lane,int side) override {
+        lane.extend_data(file(side).data);
     }
     void limits(int side,long long id,std::vector<SpeedLimitEvent>& events,double& start) override {
         const auto& f=file(side);

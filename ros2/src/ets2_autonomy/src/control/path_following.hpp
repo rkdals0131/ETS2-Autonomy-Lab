@@ -81,6 +81,8 @@ struct LanePath {
         for(const auto& r:roads) {if(r.s>s) break;out=r;}
         return out;
     }
+    double provider_s(double s) const {return start_s+s;}
+    double lane_s(double provider) const {return provider-start_s;}
     // What the file says about the lane besides its points, all in provider path s.
     void take_facts(const LanePath& o) {
         revision=o.revision;end_reason=o.end_reason;lane_rank=o.lane_rank;lane_count=o.lane_count;lane_counts=o.lane_counts;

@@ -57,6 +57,8 @@
 //   the truck going its way (queued behind it, following it): no cells. So is one standing out now in the own
 //   lane's band behind the body's rear end, heading within follower_heading_deg of the own lane (queued behind
 //   the truck with a gap: its straight line need not touch the body before it cuts across the truck's swept path).
+//   A standing vehicle whose launch meets the truck's body now first, whatever its heading, gives none either: it
+//   cannot come to the space before the truck has moved out of its way.
 //   A moving vehicle braking harder than Prediction::braking_mps2 (it has its stop hypothesis) gives no cell its
 //   present braking stops it before (the cell begins with the hypothesis' centre past that stop): where it stops is
 //   its stop hypothesis' (a vehicle braking to its own line beside or behind the truck).
@@ -295,9 +297,8 @@ inline EgoNow ego_now(const EgoSweep& w,double s_now) {
 
 // The cells (the header's rule). right: every cell's. contact_margin_m: a staying vehicle's contact test
 // (StConflict::contact_s). now (optional): the truck's body now; a moving hypothesis (a launch, a path) whose box
-// itself meets it before any cell, heading within follower_cos (its cosine) of the part it meets, is of a vehicle
-// behind the truck going its way (queued behind it, following it): it cannot come to the space before the
-// truck, and gives no cells (43-1b).
+// itself meets it before any cell gives no cells when its vehicle stands, or heads within follower_cos (its cosine)
+// of the part it meets: it cannot come to the space before the truck.
 std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right right,double contact_margin_m=.3,
                                             const EgoNow* now=nullptr,double follower_cos=.5);
 
