@@ -111,7 +111,7 @@
 //     follow_decel_max_mps2 between impatience_from_s and impatience_to_s of the truck standing at the yield
 //     (YieldDecision::waiting_since; a go the truck does not move off in, below stopped_mps, does not end it: a yield
 //     taken again goes on from it; moving off or another junction does). An equal flow (first come) keeps the overlap rule.
-//   The AI's exit intent (P1-17, YieldSettings::intent; the planner's yield_use_intent, default shadow):
+//   The AI's exit intent (YieldSettings::intent; the planner's yield_use_intent, default on):
 //     for each vehicle group timed, junction_intent.hpp's verdict from the game's plan for its front
 //     vehicle (passes the conflict / leaves the prefab before it / unknown). shadow: judged and put in the
 //     trace, the decision as without it (the planner node decides the other way too, behavior.hpp's
@@ -272,7 +272,7 @@ struct YieldSettings {
     bool junction_speed_cap=false;
     JunctionCapSettings junction_cap;
     // The AI's exit intent (the header's rule, junction_intent.hpp): off (not looked at; the default here,
-    // the planner node's yield_use_intent defaults to shadow), shadow (judged and traced, the decision as
+    // the planner node's yield_use_intent defaults to on), shadow (judged and traced, the decision as
     // off) or on (a vehicle that leaves before the conflict is no one to give way to, unless its front is
     // within radius_m + intent_keep_m of the conflict point). intent_match: how the vehicle's part in the
     // prefab is found; intent_position_tol_m: the position way's tolerance.
@@ -547,11 +547,13 @@ inline double polyline_length(const std::vector<std::array<double,2>>& line) {
     for(size_t i=0;i+1<line.size();++i) total+=std::hypot(line[i+1][0]-line[i][0],line[i+1][1]-line[i][1]);
     return total;
 }
-FlowLine flow_line(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f);
+FlowLine flow_line(const LanePath* followed,const YieldSettings& s,const Conflict& c,const ConflictFlow& f);
 // (x, y) against a flow line: the length left along it to the conflict point (negative past it), the
 // distance from it, its heading there and whether that is on the bridge.
 struct OnFlow {double left=NAN,d=INFINITY,heading=0;bool bridge=false;};
 OnFlow on_flow(const FlowLine& f,double x,double y);
+// The same for a vehicle heading yaw; none when it is not on the flow (lateral_m, heading_deg, more on the bridge).
+std::optional<OnFlow> flow_match(const FlowLine& f,const YieldSettings& s,double x,double y,double yaw);
 
 // The truck's stopping distance at speed v: reaction_s at v (control/stop_point.hpp's stop_reaction_m: none
 // below stop_line_precise_mps), then decel_mps2.
@@ -754,10 +756,10 @@ std::optional<SlowChoice> c9_slow(const std::vector<prediction::StConflict>& cel
 // truck" is judged from its standing alone.
 void other_facts(const World& w,const YieldDecision& d,uint64_t other,const prediction::InteractionSettings& is,prediction::InteractionInputs& in);
 
-// The decision (junction_yield below) with the intents judged going to memory; yielded: a vehicle the
+// The decision (junction_yield below) with the intents judged going to memory; yielded: the vehicles the
 // creep confirmed yielding at junction yielded_prefab (C9's interaction; its cells are left out).
 YieldDecision decide(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace,IntentMemory* memory,
-                            uint64_t yielded=0,uint64_t yielded_prefab=0,StillMemory* still=nullptr);
+                            const std::vector<uint64_t>& yielded={},uint64_t yielded_prefab=0,StillMemory* still=nullptr);
 } // namespace yield_detail
 
 // The decision (the header's rules), with this decision's intents in intent_memo for the next one; with

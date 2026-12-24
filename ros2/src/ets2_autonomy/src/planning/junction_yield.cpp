@@ -61,7 +61,7 @@ std::vector<Box> boxes(const World& w) {
     return out;
 }
 
-FlowLine flow_line(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f) {
+FlowLine flow_line(const LanePath* followed,const YieldSettings& s,const Conflict& c,const ConflictFlow& f) {
     FlowLine out;
     out.points=f.approach;out.extend_m=s.extend_m;
     if(out.points.size()<2) return out;
@@ -75,8 +75,8 @@ FlowLine flow_line(const World& w,const YieldSettings& s,const Conflict& c,const
     double at=polyline_length(out.points);
     if(std::isfinite(f.in_prefab_m)) out.entry_at=at-f.in_prefab_m;
     // The conflict point on the path.
-    if(!w.lane || w.lane->points.size()<2) {out.conflict_at=at;return out;}
-    const auto& lane=*w.lane;
+    if(!followed || followed->points.size()<2) {out.conflict_at=at;return out;}
+    const auto& lane=*followed;
     const double ls=c.s-lane.start_s;
     if(ls<0 || ls>lane.points.back().s) {out.conflict_at=at;return out;}
     const auto P=lane.at(ls);
@@ -116,6 +116,13 @@ OnFlow on_flow(const FlowLine& f,double x,double y) {
         along+=length;
     }
     return out;
+}
+
+std::optional<OnFlow> flow_match(const FlowLine& f,const YieldSettings& s,double x,double y,double yaw) {
+    const auto p=on_flow(f,x,y);
+    const double lateral=s.lateral_m+(p.bridge?f.bridge_lateral_m:0),heading=s.heading_deg+(p.bridge?f.bridge_heading_deg:0);
+    if(!(p.d<=lateral) || std::cos(yaw-p.heading)<=std::cos(heading*std::numbers::pi/180)) return std::nullopt;
+    return p;
 }
 
 bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,double v,double* needed,double launch_mps2) {
@@ -162,16 +169,16 @@ bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const
                           const MergeMotion* merge,IntentMemory* memory,C9Cells* cells,bool defend,StillMemory* still) {
     const double r=c.radius_m,zone_start=c.s-r/2;
     const bool light_known=f.signal && f.signal_known && w.semaphores_age_s<=s.stale_s;
-    const auto line=flow_line(w,s,c,f);
+    const auto line=flow_line(w.lane?&*w.lane:nullptr,s,c,f);
     const bool intent=s.intent!=YieldSettings::Intent::Off && w.intents_known;
     const auto curves=intent?intent_curves(c,f):std::vector<int>{};
     std::unordered_map<uint64_t,Group> groups;
     for(const auto& b:traffic) {
         const auto& o=*b.o;
         if(other_level(o,w.z,w.grade,c.s-w.path_s)) continue;
-        const auto p=on_flow(line,o.x,o.y);
-        const double lateral=s.lateral_m+(p.bridge?line.bridge_lateral_m:0),heading=s.heading_deg+(p.bridge?line.bridge_heading_deg:0);
-        if(!(p.d<=lateral) || std::cos(o.yaw-p.heading)<=std::cos(heading*std::numbers::pi/180)) continue;
+        const auto on=flow_match(line,s,o.x,o.y,o.yaw);
+        if(!on) continue;
+        const auto& p=*on;
         // The truck's own flow: in its lane before the zone, nearer the lane than the approach line.
         if(b.lane_along && w.lane && b.lane_d<=w.lane->width/2 && b.lane_d<p.d && b.lane_s<zone_start) continue;
         // In its lane past the conflict point, going its way: ahead of the truck (its lead, the ACC's), unless the flow
@@ -350,9 +357,12 @@ YieldDecision junction_yield(const World& w,const YieldSettings& settings,const 
     if(factor<1) {heavy=settings;heavy->decel_mps2*=factor;heavy->c9_speed=prediction::with_brake_factor(settings.c9_speed,factor);}
     const YieldSettings& s=heavy?*heavy:settings;
     const bool interact=s.c9 && s.c9_creep;
-    uint64_t yielded=0,yielded_prefab=0;
-    if(interact && previous.interaction.phase==Interaction::Going && previous.interaction.yielded) {yielded=previous.interaction.yielded;yielded_prefab=previous.interaction_prefab;}
-    const auto run=[&](uint64_t y,uint64_t prefab) {
+    auto met=previous.interaction;
+    met.forget_moved([&](uint64_t id) {
+        for(const auto& o:w.objects) if(o.id==id) return met.moves(o.speed,o.accel,s.c9_speed.interaction);
+        return true;
+    });
+    const auto run=[&](const std::vector<uint64_t>& y,uint64_t prefab) {
         yield_detail::IntentMemory memory;memory.previous=&previous.intent_memo;
         yield_detail::StillMemory still;still.previous=&previous.still_since;
         auto d=yield_detail::decide(w,s,previous,trace,s.intent!=YieldSettings::Intent::Off?&memory:nullptr,y,prefab,&still);
@@ -366,11 +376,11 @@ YieldDecision junction_yield(const World& w,const YieldSettings& settings,const 
         d.still_since=std::move(still.now);
         return d;
     };
-    auto d=run(yielded,yielded_prefab);
+    auto d=run(interact?met.yielded:std::vector<uint64_t>{},previous.interaction_prefab);
     if(!interact || !d.junction) return d;
     // The interaction (interaction.hpp) on the junction decided; another junction starts over.
     const auto& is=s.c9_speed.interaction;
-    Interaction ia=previous.interaction_prefab==d.prefab_uid?previous.interaction:Interaction{};
+    Interaction ia=previous.interaction_prefab==d.prefab_uid?met:Interaction{};
     const double fm=w.gap_front_m,v=std::max(0.0,w.speed);
     const double wait_ref=d.junction_stop_s-fm-s.stop_margin_m;   // the reference point at the yield line
     const auto line_of=[&](double ref) {return ref+fm+s.stop_margin_m;};
@@ -388,7 +398,7 @@ YieldDecision junction_yield(const World& w,const YieldSettings& settings,const 
     if(other) yield_detail::other_facts(w,d,other,is,ii);
     const auto before=ia.phase;const int deadlocks_before=ia.deadlocks;
     ia.update(last,prediction::Prediction{},ii,is);
-    if(ia.phase==Interaction::Going && before!=Interaction::Going && ia.yielded) {
+    if(ia.phase==Interaction::Going && before!=Interaction::Going) {
         // Confirmed now: decided again with that vehicle yielding (from the next decision on as well).
         auto again=run(ia.yielded,d.prefab_uid);
         if(again.junction && again.prefab_uid==d.prefab_uid) d=std::move(again);
@@ -430,7 +440,7 @@ YieldDecision junction_yield(const World& w,const YieldSettings& settings,const 
 }
 
 YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace,IntentMemory* memory,
-                                          uint64_t yielded,uint64_t yielded_prefab,StillMemory* still) {
+                                          const std::vector<uint64_t>& yielded,uint64_t yielded_prefab,StillMemory* still) {
     YieldDecision out;
     if(!w.lane || w.lane->points.size()<2 || w.conflicts.empty()) return out;
     const auto& lane=*w.lane;
@@ -513,7 +523,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         std::optional<C9Cells> cells9;
         if(s.c9) {
             cells9.emplace();cells9->front_m=w.gap_front_m;cells9->rear_m=rear_m;cells9->standing_before=&previous.standing;
-            if(yielded && yielded_prefab==j->prefab_uid) cells9->yielding.push_back(yielded);
+            if(yielded_prefab==j->prefab_uid) cells9->yielding=yielded;
         }
         // watched: a conflict of this junction in range; yielding: a flow not below the truck's
         // priority (the reason for a go is then "clear", else "our priority"); wants: one overlaps
@@ -679,7 +689,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         }
         // A held yield for unknown traffic is released at once: nothing was seen to clear. C9: nor one the creep
         // ended (the vehicle given way to yields: confirmed already).
-        if(held && !previous.traffic_unknown && !(yielded && yielded_prefab==j->prefab_uid)) {
+        if(held && !previous.traffic_unknown && !(!yielded.empty() && yielded_prefab==j->prefab_uid)) {
             d.clear_since=std::isfinite(previous.clear_since)?previous.clear_since:w.t;
             if(w.t-d.clear_since<(v<s.stopped_mps?s.release_s:s.release_moving_s)) {
                 d.stop=true;d.plan=prediction::Plan::Wait;d.reason="clearing";d.waiting_since=waiting_since;place_line(d,true);

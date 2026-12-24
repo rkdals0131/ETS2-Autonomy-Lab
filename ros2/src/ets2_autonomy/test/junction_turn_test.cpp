@@ -455,6 +455,24 @@ TEST(TurnConflicts,WaitsForAnOncomingCarThenTurns) {
     EXPECT_TRUE(c.d.said("for vehicle 4711"))<<c.trace;
 }
 
+// The scene above with the oncoming flow in the map's conflict: 34 m before the junction at 8 m/s the car needs
+// 8^2/(2*34) = 0.9 m/s^2 to stop. Below the truck's priority it is not waited for; equal or above it is.
+/// @brief 지도에서 우선순위가 낮은 흐름의 차량에는 양보하지 않음
+TEST(TurnConflicts,AFlowBelowTheTrucksPriorityGivesWay) {
+    for(const int theirs:{0,1,2}) {
+        ConflictDrive c(right_turn());
+        planning::Conflict k;k.s=1156;k.prefab_uid=*planning::prefab_uid_from_hex(uid);k.kind="cross";k.radius_m=8;k.own_priority=1;
+        planning::ConflictFlow f;f.priority=theirs;f.approach={{300,3},{155,3}};
+        k.others={f};
+        c.d.spans[0].conflicts=std::make_shared<const std::vector<planning::Conflict>>(std::vector<planning::Conflict>{k});
+        c.s=1100;c.step();
+        c.s=c.leave()-2-6;c.v=2;
+        c.d.actors={vehicle(4711,200,3,pi,8)};
+        c.step();
+        EXPECT_EQ(c.f.plan=="go",theirs<1)<<"priority "<<theirs<<": "<<c.f.plan<<c.trace;
+    }
+}
+
 /// @brief 감속해 맞은편 차량을 먼저 보내고 회전
 TEST(TurnConflicts,SlowsSoAnOncomingCarPassesFirst) {
     ConflictDrive c(right_turn());

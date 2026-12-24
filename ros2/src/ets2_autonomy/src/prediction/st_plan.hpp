@@ -21,8 +21,7 @@
 // without an end), unless it is in that range by first_by: a moving vehicle (faster than
 // interaction.moving_mps, not accelerating more than interaction.moving_accel_mps2) whose cell has an end
 // and that could still stop before it at first_yield_decel_mps2 then (first_by = t_in - margin -
-// speed / (2 first_yield_decel_mps2) - launch_delay_s, the truck's lag behind its profile) lets the truck go first. A cell whose vehicle has priority (Theirs; turns:
-// always, the truck leaves its lane) may only be passed before by leaving it before t_in - margin, which
+// speed / (2 first_yield_decel_mps2) - launch_delay_s, the truck's lag behind its profile) lets the truck go first. A cell whose vehicle has priority (Theirs) may only be passed before by leaving it before t_in - margin, which
 // is the same test. A cell the truck has priority in (Ours) counts only when its vehicle could not stop
 // for it at 2.5 m/s^2 or less (speed / (2 t_in), the defence of docs/43, who goes first).
 // Candidates, the first without a conflict wins:
@@ -139,7 +138,7 @@ struct SpeedInputs {
     std::vector<std::array<float,2>> caps;   // (s, v): from s on at most v (until the next); empty: max(speed, 30 km/h)
     // Beyond docs/43:
     std::string what;            // "turn 8a475262": the log line's start
-    Right right=Right::Theirs;   // every cell's (turns: Theirs)
+    std::vector<std::uint64_t> below;   // the fronts of the vehicles that give way to the truck (cells Ours); the others Theirs
     double stop_margin_m=2;      // StopPoint meaning: the front bumper stops this far before a line
     bool must_stop=false;        // a stop the truck keeps on its side (red light, stop sign before its stop, barrier): no creep
     std::uint64_t blocked_by=0;  // stage 1: no path around this standing vehicle; 0 none
@@ -295,11 +294,11 @@ inline EgoNow ego_now(const EgoSweep& w,double s_now) {
     return out;
 }
 
-// The cells (the header's rule). right: every cell's. contact_margin_m: a staying vehicle's contact test
+// The cells (the header's rule). below: the fronts whose cells are Ours, the others Theirs. contact_margin_m: a staying vehicle's contact test
 // (StConflict::contact_s). now (optional): the truck's body now; a moving hypothesis (a launch, a path) whose box
 // itself meets it before any cell gives no cells when its vehicle stands, or heads within follower_cos (its cosine)
 // of the part it meets: it cannot come to the space before the truck.
-std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right right,double contact_margin_m=.3,
+std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below={},double contact_margin_m=.3,
                                             const EgoNow* now=nullptr,double follower_cos=.5);
 
 namespace detail {

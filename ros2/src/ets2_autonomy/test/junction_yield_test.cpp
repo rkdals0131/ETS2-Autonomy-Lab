@@ -760,7 +760,7 @@ TEST(JunctionYield,BridgesAnApproachThatEndsBeforeTheConflictPoint) {
     const auto old=planning::on_approach(w.conflicts[0].others[0].approach,w.objects[0].x,w.objects[0].y,20);
     EXPECT_LT(old.d,2.5);EXPECT_LT(std::cos(w.objects[0].yaw-old.heading),std::cos(30*pi/180));
     // The bridge to (115, 0): chord 8.5 m, the arc's bow 1.76 m and its half turn 45 degrees allowed.
-    const auto f=planning::yield_detail::flow_line(w,{},w.conflicts[0],w.conflicts[0].others[0]);
+    const auto f=planning::yield_detail::flow_line(&*w.lane,{},w.conflicts[0],w.conflicts[0].others[0]);
     EXPECT_NEAR(f.bridge_lateral_m,6*std::sqrt(2.0)/2*std::tan(pi/8),1e-9);EXPECT_NEAR(f.bridge_heading_deg,45,1e-9);
     const auto p=planning::yield_detail::on_flow(f,w.objects[0].x,w.objects[0].y);
     EXPECT_TRUE(p.bridge);EXPECT_NEAR(p.d,1.76,.01);EXPECT_NEAR(p.left,6*std::sqrt(2.0)/2,.05);

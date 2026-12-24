@@ -5,12 +5,11 @@ namespace prediction {
 void Interaction::update(const SpeedDecision& last,const Prediction&,const InteractionInputs& in,const InteractionSettings& s) {
     const bool waiting=last.plan==Plan::Wait || last.plan==Plan::Blocked;
     const std::uint64_t deciding=last.deciding>=0 && std::size_t(last.deciding)<last.conflicts.size()?last.conflicts[std::size_t(last.deciding)].front:0;
-    const bool moving=in.other_seen && ((std::isfinite(in.other_speed) && in.other_speed>s.moving_mps)
-                                        || (std::isfinite(in.other_accel) && in.other_accel>s.moving_accel_mps2));
+    const bool moving=in.other_seen && moves(in.other_speed,in.other_accel,s);
     const bool standing=in.other_seen && !moving;
     const auto enter=[&](Phase p,const std::string& w){phase=p;since=in.t;why=w;};
     const auto stop_here=[&](const char* what) {
-        ++creeps;yielded=0;
+        ++creeps;std::erase(yielded,other);
         char text[160];
         if(creeps>=s.max_creeps) {
             ++deadlocks;
@@ -34,7 +33,7 @@ void Interaction::update(const SpeedDecision& last,const Prediction&,const Inter
         const bool near_released=std::isfinite(wait_s) && std::abs(in.s_now-wait_s)<=s.at_line_m;
         if(waiting && deciding) {
             const bool same_wait=near_released && std::isfinite(last.wait_s) && std::abs(last.wait_s-wait_s)<=s.at_line_m;
-            other=deciding;yielded=0;wait_s=last.wait_s;other_standing_since=NAN;clear_since=NAN;deadlock_noted=false;
+            other=deciding;wait_s=last.wait_s;other_standing_since=NAN;clear_since=NAN;deadlock_noted=false;
             if(!same_wait) ego_waiting_since=NAN;
             enter(Waiting,"waiting for vehicle "+std::to_string(other));
         } else if(!near_released) {
@@ -88,7 +87,7 @@ void Interaction::update(const SpeedDecision& last,const Prediction&,const Inter
     case Confirming:
         if(moving) {stop_here("during the creep");break;}
         if(in.t-since>=s.creep_confirm_s) {
-            yielded=other;
+            if(std::find(yielded.begin(),yielded.end(),other)==yielded.end()) yielded.push_back(other);
             char text[160];std::snprintf(text,sizeof text,"vehicle %llu stayed standing %.1f s after the creep: it yields, going",(unsigned long long)other,in.t-since);
             enter(Going,text);
         }
@@ -97,7 +96,7 @@ void Interaction::update(const SpeedDecision& last,const Prediction&,const Inter
         if((last.inside && last.plan==Plan::Go) || last.key=="passed") break;   // in the space: on (the ACC acts on what comes)
         if(moving) {stop_here("before the truck was in the space");break;}
         if(waiting && deciding && deciding!=other) {
-            other=deciding;yielded=0;ego_waiting_since=NAN;other_standing_since=NAN;wait_s=last.wait_s;deadlock_noted=false;
+            other=deciding;ego_waiting_since=NAN;other_standing_since=NAN;wait_s=last.wait_s;deadlock_noted=false;
             enter(Waiting,"waiting for vehicle "+std::to_string(other));
         }
         break;
@@ -153,11 +152,11 @@ SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const SpeedInputs
     const auto before=ia.phase;const int deadlocks_before=ia.deadlocks;
     const double held_wait=ia.wait_s;
     ia.update(d,p,ii,is);
-    if(ia.phase==Interaction::Going && before!=Interaction::Going && ia.yielded) {
+    if(ia.phase==Interaction::Going && before!=Interaction::Going) {
         // Confirmed now: decide again as from the next decision on (PredictContext::yielding: the yielding
         // vehicle's hypotheses yield; kept in place, so the cells' hypothesis numbers stay those of p).
         Prediction q=p;
-        for(auto& h:q.hypotheses) {const Actor* a=p.actor(h.actor);if(a && (a->front==ia.yielded || a->id==ia.yielded)) h.yields=true;}
+        for(auto& h:q.hypotheses) {const Actor* a=p.actor(h.actor);if(a && (a->front==ia.other || a->id==ia.other)) h.yields=true;}
         d=decide(w,q,in,set);
     }
     const std::string head=in.what.empty()?std::string():in.what+": ";

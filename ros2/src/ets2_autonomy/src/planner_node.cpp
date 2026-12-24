@@ -21,9 +21,9 @@
 // the stop takes part in the stop point as reason 5. A give way sign (give_way_sign) makes an equal
 // flow one to give way to in the junction yield (junction_yield.hpp).
 // The AI's exit intent in the junction yield (P1-17, planning/junction_intent.hpp: the TrafficState's
-// path and slot arrays of core 0.69.0): yield_use_intent shadow (default) judges each vehicle timed and
-// records it with the decision the intent would have given; on lets a vehicle that leaves the prefab
-// before the conflict go unheeded (not near the zone); off does neither.
+// path and slot arrays of core 0.69.0): yield_use_intent on (default) lets a vehicle that leaves the prefab
+// before the conflict go unheeded (not near the zone); shadow judges each vehicle timed and records it with
+// the decision the intent would have given; off does neither.
 // The lower speed limit ahead (the lane file's speed_limit events, contract C4) is shown in the
 // status ("limit 60 in 180 m", planning/world.hpp's limit_ahead); drive_speed acts on it itself
 // (its limit_preview, control/speed_limit_preview.hpp).
@@ -246,15 +246,15 @@ int main(int argc,char** argv) {
         speed.speed_limit_tolerance=node->declare_parameter("speed_limit_tolerance",speed.speed_limit_tolerance);
         speed.speed_limit_margin_mps=node->declare_parameter("speed_limit_margin_mps",speed.speed_limit_margin_mps);
         // yield_use_intent (P1-17, junction_yield.hpp's intent rule, junction_intent.hpp): the AI's exit intent
-        // from the traffic GT (ets2_msgs 0.8.0). off: not looked at; shadow (default): each timed vehicle's
-        // intent and the decision with it go to the debug record and the log, the decision is as off; on: a
+        // from the traffic GT (ets2_msgs 0.8.0). off: not looked at; shadow: each timed vehicle's
+        // intent and the decision with it go to the debug record and the log, the decision is as off; on (default): a
         // vehicle judged to leave the prefab before the conflict is no one to give way to, unless its front
         // is within the zone's radius + yield_intent_keep_m of the conflict point. yield_intent_match: how its
         // part in the prefab is found (auto, uid, position).
         {
             // On the command line (yield_use_intent:=off) YAML reads off and on as booleans: false is off, true on.
             rcl_interfaces::msg::ParameterDescriptor any_type;any_type.dynamic_typing=true;
-            const auto value=node->declare_parameter("yield_use_intent",rclcpp::ParameterValue(std::string("shadow")),any_type);
+            const auto value=node->declare_parameter("yield_use_intent",rclcpp::ParameterValue(std::string("on")),any_type);
             std::optional<planning::YieldSettings::Intent> use;
             if(value.get_type()==rclcpp::ParameterType::PARAMETER_BOOL) use=value.get<bool>()?planning::YieldSettings::Intent::On:planning::YieldSettings::Intent::Off;
             else if(value.get_type()==rclcpp::ParameterType::PARAMETER_STRING) use=planning::intent_use_from(value.get<std::string>());

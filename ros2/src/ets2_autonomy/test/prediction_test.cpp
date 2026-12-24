@@ -366,7 +366,7 @@ TEST(SpeedDecision,AFollowerBehindTheTruckDoesNotMakeItWait) {
     const double rear=now.trailer.cx-now.trailer.hl;
     const auto p=pr::predict(pr::actors_from({car(77,rear-4-2.25,1.2,0,5)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
     bool cells=false;
-    for(const auto& k:pr::st_conflicts(w,p,pr::Right::Theirs)) cells|=k.front==77;
+    for(const auto& k:pr::st_conflicts(w,p)) cells|=k.front==77;
     EXPECT_TRUE(cells);
     const auto d=pr::decide(w,p,in,set);
     for(const auto& k:d.conflicts) EXPECT_NE(k.front,77u)<<d.text;
@@ -591,6 +591,33 @@ TEST(Interaction,CreepsAreCountedPerTurn) {
     EXPECT_EQ(ia.phase,pr::Interaction::None);
 }
 
+// At prefab 4c1f1c8af770001 (2026-12-25 01:16) a vehicle that had been standing for the truck was asked again each
+// time another one passed.
+/// @brief 양보를 확인한 차량은 움직일 때까지 기억
+TEST(Interaction,AnotherVehicleDoesNotEndWhatOneConfirmed) {
+    pr::InteractionSettings s;
+    pr::Interaction ia;
+    pr::SpeedDecision d;d.plan=pr::Plan::Wait;d.wait_s=10;
+    pr::StConflict k;k.front=1;d.conflicts={k};d.deciding=0;
+    pr::InteractionInputs in;in.s_now=10;in.ego_speed=0;in.creep_to_s=13;in.other_seen=true;in.other_speed=0;in.other_accel=0;in.other_space_m=5;
+    double t=0;
+    const auto step=[&] {in.t=t;in.other_stopped_s=t;ia.update(d,pr::Prediction{},in,s);t+=.1;};
+    while(t<30 && ia.phase!=pr::Interaction::Going) {
+        step();
+        if(ia.phase==pr::Interaction::Creeping) in.s_now=std::min(13.0,in.s_now+.1);
+    }
+    ASSERT_EQ(ia.phase,pr::Interaction::Going)<<ia.why;
+    EXPECT_EQ(ia.yielded,std::vector<std::uint64_t>{1});
+    ia.reset();
+    d.conflicts[0].front=2;step();
+    EXPECT_EQ(ia.other,2u);
+    EXPECT_EQ(ia.yielded,std::vector<std::uint64_t>{1});
+    ia.forget_moved([&](std::uint64_t id) {return id==2;});
+    EXPECT_EQ(ia.yielded.size(),1u);
+    ia.forget_moved([&](std::uint64_t id) {return id==1;});
+    EXPECT_TRUE(ia.yielded.empty());
+}
+
 // The truck standing at one turn's wait, the vehicle waited for changing through a short release each time (as at
 // prefab 4fc8b245338d0001, 2026-12-10 03:09:34-03:11:17: "gone, leaving in 0.5 s (waited 0.0 s)", then a wait for
 // the next car, the truck standing 103 s): its waiting time goes on, so the creep rule can act after creep_after_s.
@@ -684,7 +711,7 @@ TEST(SpeedDecision,AMovingVehicleAtTheHorizonsEndDoesNotStay) {
     EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
     const auto standing=pr::predict(pr::actors_from({car(5,65,2.6,0,0)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
     bool stays=false;
-    for(const auto& k:pr::st_conflicts(w,standing,pr::Right::Theirs)) stays|=k.front==5 && std::isinf(k.t_out);
+    for(const auto& k:pr::st_conflicts(w,standing)) stays|=k.front==5 && std::isinf(k.t_out);
     EXPECT_TRUE(stays);
 }
 

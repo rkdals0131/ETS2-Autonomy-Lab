@@ -20,10 +20,11 @@
 //   Confirming  at the creep's end, standing: the other still standing after creep_confirm_s (1.5 s): it
 //               yields (Going), else as above.
 //   Going       the other yields: the caller's next prediction gives it one Standing hypothesis with
-//               yields (PredictContext::yielding = yielding()), which the decision skips (plan_speed decides
+//               yields (PredictContext::yielding = yielded), which the decision skips (plan_speed decides
 //               again at once with its hypotheses yielding, so no wait is given that step). The other moving
 //               before the truck is in the space: the truck stops (Waiting, one creep counted); in the
-//               space it goes on (the ACC and its emergency act).
+//               space it goes on (the ACC and its emergency act). Another vehicle to wait for meanwhile
+//               does not end what this one confirmed: only its own moving does.
 //   Deadlock    max_creeps creeps broken off: the truck waits on (the driver can start it with the
 //               accelerator, the HOLD rule). Both standing deadlock_s (6 s) at a Wait (not a Blocked: that
 //               vehicle stands in the space) with the other near the space and nothing ahead of it is
@@ -67,7 +68,7 @@ struct Interaction {
     double clear_since=NAN;      // the decision released the wait at
     int deadlocks=0;             // times the deadlock rule held (both standing deadlock_s, or max_creeps)
     bool deadlock_noted=false;   // the both-standing rule counted for this other
-    std::uint64_t yielded=0;     // the other confirmed yielding (Going)
+    std::vector<std::uint64_t> yielded;   // the vehicles confirmed yielding, each until it moves
     std::string said;            // the last event logged (plan_speed's)
 
     static const char* phase_name(Phase p) {
@@ -76,12 +77,16 @@ struct Interaction {
         case Going: return "going";default: return "deadlock";
         }
     }
-    // The fronts the prediction gives a yielding hypothesis (PredictContext::yielding).
-    std::vector<std::uint64_t> yielding() const {return yielded?std::vector<std::uint64_t>{yielded}:std::vector<std::uint64_t>{};}
+    static bool moves(double speed,double accel,const InteractionSettings& s) {
+        return (std::isfinite(speed) && speed>s.moving_mps) || (std::isfinite(accel) && accel>s.moving_accel_mps2);
+    }
+    // Before the prediction: moved(id) tells whether that vehicle moves or is gone.
+    // While going, the one confirmed last is update()'s: its moving stops the truck.
+    template<class F> void forget_moved(F&& moved) {std::erase_if(yielded,[&](std::uint64_t id) {return !(phase==Going && id==other) && moved(id);});}
     double waited(double t) const {return std::isfinite(ego_waiting_since)?t-ego_waiting_since:0.0;}
     double other_standing(double t) const {return std::isfinite(other_standing_since)?t-other_standing_since:0.0;}
-    // A new wait starts here; the creeps are the turn's and stay.
-    void reset() {const int c=creeps;*this=Interaction{};creeps=c;}
+    // A new wait starts here; the creeps and the vehicles that yield are the turn's and stay.
+    void reset() {const int c=creeps;auto y=std::move(yielded);*this=Interaction{};creeps=c;yielded=std::move(y);}
     // A wait released: as reset, and the truck's standing at that wait stays, so that a wait again at the same
     // place while it still stands there goes on counting (update, None).
     void release() {const double w=wait_s,since_w=ego_waiting_since;reset();wait_s=w;ego_waiting_since=since_w;}
@@ -96,7 +101,7 @@ void other_facts(const EgoSweep& w,const Prediction& p,std::uint64_t other,const
 
 // The decision with the interaction (stage 4 with C9-4): decide(), then the Interaction's phase on top:
 // Creeping and Confirming give Creep to creep_to_s at creep_mps, a released wait holds release_s.
-// p: built with PredictContext::yielding = ia.yielding().
+// p: built with PredictContext::yielding = ia.yielded.
 SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,Interaction& ia,const SpeedSettings& set);
 
 } // namespace prediction

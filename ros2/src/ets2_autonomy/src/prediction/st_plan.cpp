@@ -25,7 +25,7 @@ Envelope envelope(const SpeedInputs& in,double s1,double decel,double stop_s,dou
 
 namespace prediction {
 
-std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right right,double contact_margin_m,
+std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below,double contact_margin_m,
                                             const EgoNow* now,double follower_cos) {
     std::vector<StConflict> out;
     const double alongside_cos=std::cos(SceneSpace::aligned_deg*std::numbers::pi/180);
@@ -109,8 +109,8 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
             }
             if(hit) {
                 if(!open) {
-                    c=StConflict{};c.actor=h.actor;c.hypothesis=int(hi);c.source=h.source;c.right=right;c.space=space;
-                    c.front=a->front?a->front:a->id;c.yields=h.yields;c.s_lo=lo;c.s_hi=hi_s;c.t_in=box.t;open=true;
+                    c=StConflict{};c.actor=h.actor;c.hypothesis=int(hi);c.source=h.source;c.space=space;
+                    c.front=a->front?a->front:a->id;c.right=std::find(below.begin(),below.end(),c.front)!=below.end()?Right::Ours:Right::Theirs;c.yields=h.yields;c.s_lo=lo;c.s_hi=hi_s;c.t_in=box.t;open=true;
                 } else {c.s_lo=std::min(c.s_lo,lo);c.s_hi=std::max(c.s_hi,hi_s);}
                 last_t=box.t;
             } else close();
@@ -147,7 +147,7 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
 SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,const SpeedSettings& set) {
     SpeedDecision d;
     const auto now=ego_now(w,in.s_now);
-    d.conflicts=st_conflicts(w,p,in.right,set.contact_margin_m,&now,std::cos(set.follower_heading_deg*std::numbers::pi/180));
+    d.conflicts=st_conflicts(w,p,in.below,set.contact_margin_m,&now,std::cos(set.follower_heading_deg*std::numbers::pi/180));
     const std::string head=in.what.empty()?std::string():in.what+": ";
     char text[320];
     const double v0=std::max(0.0,std::isfinite(in.speed)?in.speed:0.0);

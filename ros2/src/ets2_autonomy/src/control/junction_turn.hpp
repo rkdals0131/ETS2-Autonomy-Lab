@@ -8,13 +8,15 @@
 //  - Speed: control/junction_speed.hpp's rule on the path's radius, every span up to cap_horizon_m ahead, each
 //    sqrt(v^2 + 2 decel d) at d metres before it.
 //  - Going (turn_conflicts): the bodies' sweep of the path, the traffic's predictions and the s-t decision
-//    (prediction/*.hpp); the other vehicle always has priority. The nearest wait line, the lowest cap.
+//    (prediction/*.hpp). A vehicle on a flow the map puts below the path at the conflict point gives way to
+//    the truck, any other has priority. The nearest wait line, the lowest cap.
 #include "defaults.hpp"
 #include "junction_speed.hpp"
 #include "lane_gap.hpp"
 #include "path_following.hpp"
 #include "rig_path.hpp"
 #include "turn_space.hpp"
+#include "planning/world.hpp"
 #include "prediction/st_plan.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -26,6 +28,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -39,8 +42,8 @@ using junction_geometry::Xy;
 // ---------------------------------------------------------------- the lane file's junction events
 
 // A junction event (contract C3): the followed path's span through a prefab, provider arc length,
-// and the prefab's uid (hex, for the log).
-struct Span {double s=0,s_end=0;std::string prefab;bool toll=false;};
+// the prefab's uid (hex, for the log) and the points where other flows meet the path there.
+struct Span {double s=0,s_end=0;std::string prefab;bool toll=false;std::shared_ptr<const std::vector<planning::Conflict>> conflicts;};
 
 inline bool in_toll_plaza(const std::vector<Span>& spans,double front,double rear) {
     return std::any_of(spans.begin(),spans.end(),[&](const Span& span) {
@@ -266,6 +269,7 @@ private:
     std::vector<control::StandingVehicle> standing_beside(const LanePath& lane,const Span& span,const Inputs& in) const;
     void plan(const LanePath& lane,Turn& t,const Inputs& in,Frame& out);
     void plan_turns(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,Frame& out);
+    std::vector<uint64_t> below_us(const LanePath& lane,const Span& span,const Inputs& in) const;
     double last_follower_s(const LanePath& lane,const Inputs& in) const;
     void turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,bool look,Frame& out);
     void sweep_turn(const LanePath& lane,Conflict& c,double la,double end,const Inputs& in,Frame& out);
