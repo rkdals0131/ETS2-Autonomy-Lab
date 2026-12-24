@@ -70,6 +70,17 @@ TEST(StaleHold,AGameHitchHoldsAndLostTrafficEnds) {
     EXPECT_EQ(input_state({1.1,.03,.03,.03},false),InputState::Lost);
 }
 
+/// @brief 게임이 멈춘 동안은 주변차를 놓친 시간으로 세지 않음
+TEST(StaleHold,AFrozenGameLosesNoTraffic) {
+    // 2026-12-24 23:27:54.73: no message for .62 s, the game's own clock one frame (.017 s) further.
+    const double unseen=unseen_s(.62,.017);
+    EXPECT_NEAR(unseen,.017,1e-9);
+    EXPECT_EQ(input_state({.62,.62,unseen_s(.62,0),unseen_s(.62,0)},true),InputState::Late);
+    EXPECT_EQ(input_state({.003,.003,unseen,unseen},true),InputState::Current);
+    EXPECT_EQ(input_state({.01,.01,.01,unseen_s(.62,.61)},true),InputState::Lost);   // the game went on without it
+    EXPECT_EQ(input_state({.01,.01,.01,unseen_s(.62,NAN)},true),InputState::Lost);
+}
+
 /// @brief 생성된 횡제어기의 내장 조향 설정과 충돌하는 옵션 거부
 TEST(DrivingParameters,GeneratedLateralMpcNeedsItsBuiltInSteering) {
     DrivingParameters p;

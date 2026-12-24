@@ -113,6 +113,8 @@ End DriveSession::session(double set_speed) {
         // axes, the cruise control button, the driver's steering, a late or paused game.
         if(!frame.drive->armed || frame.drive->owner!=owner || frame.drive->epoch!=epoch) {
             if(frame.drive->reason=="paused") {std::cout<<"Released by a game pause"<<std::endl;epoch=0;return ending(End::Paused,"game_paused","relay");}
+            // The loader holds a command for 200 ms: a node held up longer ends as a pause, so the standby engages again.
+            if(frame.drive->reason=="expired") {std::cout<<"Driving released: no command reached the game in time"<<std::endl;epoch=0;return ending(End::Paused,"command_expired","relay");}
             if(frame.drive->reason!="manual") {end_reason="relay_release";throw std::runtime_error("Driving released: "+frame.drive->reason);}
             std::cout<<"The driver took over; control released"<<std::endl;epoch=0;return ending(End::Released,"driver_takeover");
         }
@@ -145,13 +147,18 @@ End DriveSession::session(double set_speed) {
         // hold command computed each frame from the last one (stale_hold.hpp: the steering
         // input that holds the wheel angle, the last brakes, no throttle after 0.2 s; a new
         // sequence and stamp, as it is computed now) and nothing else is computed on old
-        // state; longer is a lost game. A paused game ends the session as a pause.
+        // state; longer, and a paused game, ends the session as a pause.
         if(frame.vehicle->paused) {std::cout<<"The game paused"<<std::endl;return ending(End::Paused,"game_paused");}
         const auto age=[now](auto since) {return std::chrono::duration<double>(now-since).count();};
-        const InputAges ages{age(frame.drive_time),age(frame.vehicle_time),age(frame.pose_time),age(frame.traffic_time)};
+        const auto game_s=[](const builtin_interfaces::msg::Time& stamp) {return stamp.sec+stamp.nanosec*1e-9;};
+        const auto behind=[&](const builtin_interfaces::msg::Time& stamp) {return game_s(frame.vehicle->header.stamp)-game_s(stamp);};
+        const InputAges ages{age(frame.drive_time),age(frame.vehicle_time),unseen_s(age(frame.pose_time),behind(frame.pose_stamp)),
+                             unseen_s(age(frame.traffic_time),behind(frame.traffic_stamp))};
         const auto inputs=input_state(ages,ground_truth);
-        if(!std::isfinite(frame.vehicle->speed_mps) || (inputs==InputState::Lost && std::max(ages.drive,ages.vehicle)>vehicle_lost_s))
-            throw std::runtime_error("Current game state is unavailable for over 1 s");
+        if(!std::isfinite(frame.vehicle->speed_mps)) throw std::runtime_error("The vehicle state has no speed");
+        if(inputs==InputState::Lost && std::max(ages.drive,ages.vehicle)>vehicle_lost_s) {
+            std::cout<<"No game state for over 1 s"<<std::endl;return ending(End::Paused,"game_state_lost");
+        }
         if(inputs==InputState::Lost) throw std::runtime_error("Current GT pose/traffic observation is unavailable for over 0.5 s");
         if(inputs==InputState::Late) {
             if(!stale_since) {stale_since=now;std::cout<<"Game state late; holding the wheel angle and the brakes"<<std::endl;}

@@ -302,7 +302,7 @@ int GtDrive::run() {
                 if(i<msg->kind.size()) a.parked=msg->kind[i]=="parked_vehicle" || msg->kind[i]=="parked_trailer";
                 fresh.push_back(a);
             }
-            live.actors=std::move(fresh);live.traffic_received=true;live.traffic_time=Clock::now();
+            live.actors=std::move(fresh);live.traffic_received=true;live.traffic_time=Clock::now();live.traffic_stamp=msg->header.stamp;
             // The intent predictor's plans (only with it chosen: none otherwise).
             if(turn_predictor.load()==2) {
                 if(auto intents=planning::intents_from_message(*msg)) ai_planned=std::make_shared<const prediction::PlannedPaths>(prediction::planned_paths(*intents));

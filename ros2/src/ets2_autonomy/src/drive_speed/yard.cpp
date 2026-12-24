@@ -351,6 +351,7 @@ End YardMode::yard_drive(bool start) {
         // ---- The relay's release, the driver's brake, a paused or late game (as the autopilot's session).
         if(!frame.drive->armed || frame.drive->owner!=owner || frame.drive->epoch!=epoch) {
             if(frame.drive->reason=="paused") {std::cout<<"Yard mode: released by a game pause"<<std::endl;epoch=0;return ending(End::Paused,"game_paused","relay");}
+            if(frame.drive->reason=="expired") {std::cout<<"Yard mode: no command reached the game in time"<<std::endl;epoch=0;return ending(End::Paused,"command_expired","relay");}
             if(frame.drive->reason!="manual") {end_reason="relay_release";throw std::runtime_error("Driving released: "+frame.drive->reason);}
             std::cout<<"Yard mode: the driver took over; control released"<<std::endl;epoch=0;return ending(End::Released,"driver_takeover");
         }

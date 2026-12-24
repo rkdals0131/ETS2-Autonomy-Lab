@@ -44,6 +44,7 @@ struct FrameInputs {
     // the lane change gap's rear) and the traffic (a dropped message keeps the last actors).
     double trailer_yaw=0;Clock::time_point trailer_time{};
     std::vector<TrafficObject> actors;bool traffic_received=false;Clock::time_point traffic_time{};
+    builtin_interfaces::msg::Time traffic_stamp;
     // The truck's geometry (/ets2/sensors/config, the relay's latched configuration: wheel
     // positions, steering axle) and the wheels' ground contact (SDK, /ets2/wheels/state), for
     // the rear point and wheelbase (kinematic_axles.hpp: a lowered lift axle moves them), and the

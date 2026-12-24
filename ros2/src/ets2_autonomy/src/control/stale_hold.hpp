@@ -19,8 +19,11 @@
 inline constexpr double stale_throttle_hold_s=.2;
 
 // The ages (s) of the inputs of one control frame. The truck's own state may be late for up to 1 s; the
-// ground truth of the pose and the other vehicles, which move on unseen, for up to 0.5 s.
+// ground truth of the pose and the other vehicles, which move on unseen, for up to 0.5 s (unseen_s).
 struct InputAges {double drive=0,vehicle=0,pose=0,traffic=0;};
+// How long the world moved on after an observation (s): age is on the wall clock, behind is the game time from it
+// to the newest vehicle state. A game that stands still for a frame sends neither, and nothing moves in it.
+inline double unseen_s(double age,double behind) {return std::isfinite(behind)?std::min(age,std::max(0.,behind)):age;}
 enum class InputState {Current,Late,Lost};
 inline constexpr double input_late_s=.2,vehicle_lost_s=1,ground_truth_lost_s=.5;
 inline InputState input_state(const InputAges& age,bool ground_truth) {
