@@ -124,6 +124,29 @@ TEST(LeadSelection,VehicleKeepingTheNextLaneThroughABend) {
     EXPECT_TRUE(cut_in::entering(lane,lane.project(now.x,now.y),now,changing,.4));
 }
 
+/// 진입로에서 비스듬히 와서 새로 생기는 옆 차로에 서는 차는 들어오는 차가 아니다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-cut-in)
+TEST(LeadSelection,VehicleFromASlipRoadIntoTheLaneAddedForIt) {
+    // 2026-12-24 23:03:26: s, m beside the lane, heading against it (deg), every .33 s at 14.7 m/s. The motorway has
+    // two lanes up to 2390 and three from there; the truck keeps the second.
+    constexpr double deg=std::numbers::pi/180;
+    const std::vector<std::array<double,3>> track{{2340,-12.8,9},{2344.8,-11.8,13},{2349.6,-10.2,17},{2354.3,-8.9,17},
+        {2359,-7.6,15},{2363.7,-6.4,13},{2368.5,-5.5,11},{2373.3,-4.8,9},{2378.1,-4.3,5},{2383,-4.3,0}};
+    const auto entered=[&](int count_after) {
+        auto lane=straight(0,4.5);
+        lane.start_s=2300;lane.lane_rank=1;lane.lane_count=2;lane.lane_counts={{2390.09,1,count_after}};
+        cut_in::History history;int out=0;
+        for(size_t i=0;i<track.size();++i) {
+            const TrafficObject a{68208,track[i][0]-2300+lane.points.front().x,track[i][1],track[i][2]*deg,14.7,6.1,2.5};
+            history.update(.33*double(i),{a});
+            out+=cut_in::entering(lane,lane.project(a.x,a.y),a,history,.33*double(i));
+        }
+        return out;
+    };
+    EXPECT_EQ(entered(3),0);
+    EXPECT_GT(entered(2),0);   // without a lane of its own it comes into the truck's
+}
+
 /// 차로를 바꾸는 트럭은 아직 옆에 있어도 들어갈 차로의 앞차를 따른다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-cut-in)
 TEST(LeadSelection,LeadInTheLaneBeingEntered) {

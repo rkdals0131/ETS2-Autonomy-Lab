@@ -46,9 +46,14 @@ inline bool entering(const LanePath& lane,const LanePath::Projection& now,const 
     const auto angle=[&](const TrafficObject& o,const LanePath::Projection& p) {return std::remainder(o.yaw-lane.heading(p.s),2*std::numbers::pi);};
     const double toward=angle(a,now);
     if(std::cos(toward)<=.7) return false;
-    // Not yet at the neighbouring lane's centre it enters that one first.
-    const auto lanes=lane.lanes_at(now.s+lane.start_s);
-    if(std::abs(now.offset)>lane.width && (now.offset>0?lanes.rank>0:lanes.rank>=0 && lanes.rank<lanes.count-1)) return false;
+    // Not yet at the neighbouring lane's centre it enters that one first, also where that lane only begins: a
+    // slip road's vehicle comes in at an angle and then runs along the lane added for it. The lane counts change
+    // at the end of the junction where a lane joins, so they are read twice the way ahead.
+    const auto between=[&](double s) {
+        const auto lanes=lane.lanes_at(s+lane.start_s);
+        return now.offset>0?lanes.rank>0:lanes.rank>=0 && lanes.rank<lanes.count-1;
+    };
+    if(std::abs(now.offset)>lane.width && (between(now.s) || between(now.s+2*ahead_s*std::max(0.,a.speed)))) return false;
     const auto then=lane.project(before->x,before->y,std::max(0.,now.s-60),now.s+20);
     double rate=std::remainder(toward-angle(*before,then),2*std::numbers::pi)/age;
     if(toward*rate>0) {
