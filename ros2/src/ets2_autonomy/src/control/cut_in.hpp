@@ -1,6 +1,7 @@
 #pragma once
 // A vehicle about to enter the followed lane, from its motion alone: it keeps its speed and its rate of turn
-// against the lane until it runs along the lane, for ahead_s. No ROS here.
+// against the lane until it runs along the lane, for ahead_s. Turning away from the lane's direction, it
+// follows the road for as much of the turn as the lane makes there itself. No ROS here.
 #include "lane_gap.hpp"
 #include "path_following.hpp"
 #include <algorithm>
@@ -49,7 +50,11 @@ inline bool entering(const LanePath& lane,const LanePath::Projection& now,const 
     const auto lanes=lane.lanes_at(now.s+lane.start_s);
     if(std::abs(now.offset)>lane.width && (now.offset>0?lanes.rank>0:lanes.rank>=0 && lanes.rank<lanes.count-1)) return false;
     const auto then=lane.project(before->x,before->y,std::max(0.,now.s-60),now.s+20);
-    const double rate=std::remainder(toward-angle(*before,then),2*std::numbers::pi)/age;
+    double rate=std::remainder(toward-angle(*before,then),2*std::numbers::pi)/age;
+    if(toward*rate>0) {
+        const double bend=std::remainder(lane.heading(now.s)-lane.heading(then.s),2*std::numbers::pi)/age;
+        rate=std::copysign(std::max(0.,std::abs(rate)-std::abs(bend)),rate);
+    }
     return std::abs(now.offset+lateral_move(a.speed,toward,rate))<lane.width/2;
 }
 } // namespace cut_in

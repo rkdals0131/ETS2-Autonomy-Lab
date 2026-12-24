@@ -97,6 +97,33 @@ TEST(LeadSelection,VehicleTurningIntoTheLane) {
     EXPECT_EQ(lead(-3.4,11,0).id,3u);       // 4.35 m further left from that lane's near half
 }
 
+/// 길이 꺾이는 곳에서 옆 차로를 그대로 따라 도는 차는 들어오는 차가 아니다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-cut-in)
+TEST(LeadSelection,VehicleKeepingTheNextLaneThroughABend) {
+    // The map's lane at an S bend in Erfurt and a vehicle on the next one, 4.2 to 4.7 m beside all along, every .2 s.
+    const LanePath bend({{1077.81,-315.33},{1075.27,-316.8},{1072.72,-318.26},{1070.17,-319.71},{1067.62,-321.15},{1065.05,-322.58},
+        {1062.48,-324.0},{1059.91,-325.41},{1058.63,-326.2},{1057.43,-327.11},{1056.28,-328.12},{1055.16,-329.19},{1054.06,-330.3},
+        {1052.96,-331.4},{1051.84,-332.47},{1050.69,-333.48},{1049.48,-334.4},{1048.21,-335.18},{1046.89,-335.9},{1044.26,-337.33},
+        {1041.62,-338.77},{1038.99,-340.2},{1037.67,-340.92}},4.5);
+    const std::vector<std::array<double,4>> track{
+        {1060.83,-319.76,-2.639,8.65},{1059.36,-320.62,-2.629,8.37},{1057.98,-321.52,-2.591,8.18},
+        {1056.64,-322.47,-2.535,8.12},{1055.31,-323.46,-2.465,8.29},{1053.97,-324.51,-2.405,8.45},
+        {1052.66,-325.66,-2.375,8.52},{1051.35,-326.85,-2.373,8.67},{1050.01,-328.03,-2.401,8.69},
+        {1048.65,-329.13,-2.459,8.54},{1047.24,-330.18,-2.532,8.86},{1045.74,-331.22,-2.596,9.21},
+        {1044.15,-332.23,-2.634,9.54},{1042.46,-333.19,-2.644,9.86},{1040.7,-334.15,-2.643,10.17}};
+    cut_in::History history;
+    for(size_t i=0;i<track.size();++i) {
+        const TrafficObject a{108,track[i][0],track[i][1],track[i][2],track[i][3],6.52,2.1};
+        history.update(.2*double(i),{a});
+        EXPECT_FALSE(cut_in::entering(bend,bend.project(a.x,a.y),a,history,.2*double(i)))<<i;
+    }
+    // One that did change lanes on a straight road, 12.6 m/s: 4.41 m beside at .025 rad, .4 s later 4.27 m at .042 rad.
+    const auto lane=straight(0,4.5);
+    const TrafficObject before{314,0,-4.41,.025,12.55,5,2},now{314,5.03,-4.27,.042,12.61,5,2};
+    cut_in::History changing;changing.update(0,{before});changing.update(.4,{now});
+    EXPECT_TRUE(cut_in::entering(lane,lane.project(now.x,now.y),now,changing,.4));
+}
+
 /// 차로를 바꾸는 트럭은 아직 옆에 있어도 들어갈 차로의 앞차를 따른다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-cut-in)
 TEST(LeadSelection,LeadInTheLaneBeingEntered) {
