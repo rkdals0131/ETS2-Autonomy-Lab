@@ -1,4 +1,5 @@
-// The placed triangles of the static map items near a path, for the simulator's virtual LiDAR and its contacts.
+// The placed triangles of the static map items near a path: the simulator's virtual LiDAR and its contacts
+// (research/map_objects/extract --mesh, which compiles this file) and the obstacles of a yard (YardSolid.cs).
 //
 // File: "ETS2OBJ1", int32 JSON length, the JSON header, then float32 triangles (9 a triangle: x, y, z of each corner,
 // relative to the header's origin). ROS world: x = SCS X, y = -SCS Z, z = SCS Y, metres. Header: origin, margin_m and
@@ -20,9 +21,123 @@ using TruckLib.HashFs;
 using TruckLib.Models;
 using TruckLib.Models.Ppd;
 using TruckLib.ScsMap;
+using TruckLib.Sii;
 using MapModel = TruckLib.ScsMap.Model;
 using Model = TruckLib.Models.Model;
 using Sign = TruckLib.ScsMap.Sign;
+
+// The definitions, materials and models of the installed game, read on first use. Not thread safe.
+sealed class GameModels(AssetLoader files, int keep = int.MaxValue)
+{
+    public AssetLoader Files => files;
+    readonly Dictionary<string, string[]> materials = new();
+    readonly Dictionary<string, Model?> models = new();
+    readonly Dictionary<string, PrefabDescriptor> descriptors = new();
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<Piece, Vector3[]> boxes = new();
+    public PrefabDescriptor Descriptor(string path) => descriptors.TryGetValue(path, out var d) ? d : descriptors[path] = PrefabDescriptor.Open(path, files);
+    // The corners of a piece's box in the model.
+    public Vector3[] Corners(Piece piece) => boxes.GetValue(piece, static p =>
+    {
+        Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);
+        foreach (var v in p.Vertices) {lo = Vector3.Min(lo, v.Position);hi = Vector3.Max(hi, v.Position);}
+        return Enumerable.Range(0, 8).Select(k => new Vector3((k & 1) == 0 ? lo.X : hi.X, (k & 2) == 0 ? lo.Y : hi.Y, (k & 4) == 0 ? lo.Z : hi.Z)).ToArray();
+    });
+    Dictionary<string, Dictionary<string, string>>? units;
+    // Definition units: unit name -> attribute text (lists joined by ';').
+    public Dictionary<string, Dictionary<string, string>> Units
+    {
+        get
+        {
+            if (units is not null) return units;
+            units = new();
+            foreach (var file in files.GetFiles("/def/world/").Where(f => Regex.IsMatch(Path.GetFileName(f), @"^(prefab|model|sign|curve_model|building_scheme|building_model|vegetation_model|railing|hinge|road_\w+)\b") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
+            {
+                try
+                {
+                    foreach (var unit in SiiFile.Open(file, files).Units)
+                        units[unit.Name] = unit.Attributes.ToDictionary(a => a.Key, a => Text((object)a.Value).Trim('"'));
+                }
+                catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
+            }
+            return units;
+        }
+    }
+    static string Text(object? v) => v is string s ? s : v is System.Collections.IEnumerable e ? string.Join(";", e.Cast<object>().Select(o => Text(o))) : v?.ToString() ?? "";
+    public string Def(string unit, string key) => Units.TryGetValue(unit, out var d) && d.TryGetValue(key, out var v) ? v : "";
+    public static string Linked(string text) => Regex.Match(text, @"Value = ([\w.]+)") is {Success: true} m ? m.Groups[1].Value : text;
+    // SCS .mat files are SII-like text naming textures by "source" (effect format) or "texture" (legacy format), absolute
+    // or relative to the .mat folder; the shader is the "effect" or legacy "material" unit name.
+    public string[] Textures(string mat)
+    {
+        if (materials.TryGetValue(mat, out var cached)) return cached;
+        string[] found;
+        try
+        {
+            var text = files.ReadAllText(mat);
+            var dir = mat[..(mat.LastIndexOf('/') + 1)];
+            found = Regex.Matches(text, "\"([^\"]+\\.(?:tobj|dds))\"").Select(m => m.Groups[1].Value).Select(t => t.StartsWith('/') ? t : dir + t).Distinct().ToArray();
+            var effect = Regex.Match(text, "(?:effect|material)\\s*:\\s*\"([^\"]+)\"");
+            if (effect.Success) found = [.. found, "effect:" + effect.Groups[1].Value];
+        }
+        catch (Exception ex) {found = [$"<unreadable: {ex.Message}>"];}
+        return materials[mat] = found;
+    }
+    public Model? Load(string path)
+    {
+        if (path.Length == 0) return null;
+        if (models.TryGetValue(path, out var cached)) return cached;
+        if (models.Count >= keep) models.Clear();
+        Model? model = null;
+        try {model = Model.Open(path, files);}
+        catch (Exception ex) {Console.Error.WriteLine($"model {path}: {ex.Message}");}
+        return models[path] = model;
+    }
+    // Parts a variant draws: with one "visible" attribute per part it says which; any other layout draws every part.
+    public static bool[] VisibleParts(Model model, string variantName)
+    {
+        var visible = Enumerable.Repeat(true, model.Parts.Count).ToArray();
+        var variant = model.Variants.FirstOrDefault(v => v.Name.ToString() == variantName) ?? model.Variants.FirstOrDefault();
+        if (variant is null || model.Parts.Count == 0 || variant.Attributes.Count == 0 || variant.Attributes.Count % model.Parts.Count != 0) return visible;
+        int per = variant.Attributes.Count / model.Parts.Count;
+        int slot = Enumerable.Range(0, per).FirstOrDefault(k => variant.Attributes[k].Tag.ToString() == "visible", -1);
+        if (slot >= 0) for (int i = 0; i < model.Parts.Count; ++i) visible[i] = variant.Attributes[i * per + slot].Value != 0;
+        return visible;
+    }
+}
+
+// The items StaticMesh places, by the cells their nodes lie in; a compound's items are not among the map's own.
+sealed class StaticItems
+{
+    const float Cell = 256, FarM = 300;
+    readonly Dictionary<(int, int), List<MapItem>> cells = new();
+    readonly List<MapItem> longItems = [];
+    static (int, int) Key(Vector3 v) => ((int)MathF.Floor(v.X / Cell), (int)MathF.Floor(v.Z / Cell));
+    public static IEnumerable<MapItem> Of(Map map) => map.MapItems.Values.Concat(map.MapItems.Values.OfType<Compound>().SelectMany(c => c.MapItems.Values));
+    public StaticItems(Map map)
+    {
+        foreach (var item in Of(map))
+        {
+            IEnumerable<INode?> nodes = item switch
+            {
+                Prefab p => p.Nodes, MapModel m => [m.Node], Hinge h => [h.Node], Sign s => [s.Node],
+                Curve or Buildings or Road => [((PolylineItem)item).Node, ((PolylineItem)item).ForwardNode], _ => [],
+            };
+            if (item is PolylineItem {Length: > FarM} && nodes.Any()) {longItems.Add(item);continue;}
+            foreach (var k in nodes.OfType<INode>().Select(n => Key(n.Position)).Distinct())
+            {
+                if (!cells.TryGetValue(k, out var list)) cells[k] = list = [];
+                list.Add(item);
+            }
+        }
+    }
+    public IEnumerable<MapItem> Near(Vector3 lo, Vector3 hi)
+    {
+        var (x0, z0) = Key(lo - new Vector3(FarM));var (x1, z1) = Key(hi + new Vector3(FarM));
+        var found = new HashSet<MapItem>(longItems);
+        for (int x = x0; x <= x1; ++x) for (int z = z0; z <= z1; ++z) if (cells.TryGetValue((x, z), out var list)) found.UnionWith(list);
+        return found;
+    }
+}
 
 static class StaticMesh
 {
@@ -33,11 +148,19 @@ static class StaticMesh
     const float AboveM = 6, BelowM = 6;
     static readonly Regex NotDrawn = new(@"decal|shadowonly|\.none\.|invis|lightmap", RegexOptions.CultureInvariant);
     static readonly Regex AlphaTested = new(@"\.a\.rfx|\.a8|leaves|grass|\.tree", RegexOptions.CultureInvariant);
-    enum Layer {Opaque, Porous, Proxy}
+    public enum Layer {Opaque, Porous, Proxy}
+    // One item's triangles of a layer: first and count in triangles.
+    public sealed record Placed(string Source, ulong Uid, string Name, Layer Layer, bool Solid, bool Dynamic, int First, int Count);
+    // Triangles: x, y, z of each corner in the ROS world less the origin's (Origin: SCS coordinates).
+    public sealed record Mesh(Vector3 Origin, List<float> Triangles, List<Placed> Objects, SortedDictionary<string, int> Counts);
 
-    public static void Write(string file, Map map, List<Vector3> path, float margin, AssetLoader fs, Func<string, Model?> load,
-                             Func<string, string, string> def, Func<string, string> linked, Func<string, string[]> textures, Func<Model, string, bool[]> visibleParts)
+    public static Mesh Collect(IEnumerable<MapItem> items, IReadOnlyList<Vector3> path, float margin, GameModels game)
     {
+        Func<string, Model?> load = game.Load;
+        Func<string, string, string> def = game.Def;
+        Func<string, string> linked = GameModels.Linked;
+        Func<string, string[]> textures = game.Textures;
+        Func<Model, string, bool[]> visibleParts = GameModels.VisibleParts;
         const float Cell = 8;
         // The least and greatest path height around each cell within the margin.
         var cells = new Dictionary<(int, int), (float Lo, float Hi)>();
@@ -58,16 +181,29 @@ static class StaticMesh
             return cells.TryGetValue(((int)MathF.Floor(m.X / Cell), (int)MathF.Floor(m.Z / Cell)), out var h)
                 && MathF.Min(a.Y, MathF.Min(b.Y, c.Y)) < h.Hi + AboveM && MathF.Max(a.Y, MathF.Max(b.Y, c.Y)) > h.Lo - BelowM;
         }
+        int minX = cells.Keys.Min(k => k.Item1), maxX = cells.Keys.Max(k => k.Item1), minZ = cells.Keys.Min(k => k.Item2), maxZ = cells.Keys.Max(k => k.Item2);
+        bool AnyCell(int x0, int x1, int z0, int z1)
+        {
+            for (int x = Math.Max(x0, minX); x <= Math.Min(x1, maxX); ++x) for (int z = Math.Max(z0, minZ); z <= Math.Min(z1, maxZ); ++z) if (cells.ContainsKey((x, z))) return true;
+            return false;
+        }
         bool NearPath(Vector3 v, float extra)
         {
             int n = (int)MathF.Ceiling(extra / Cell), cx = (int)MathF.Floor(v.X / Cell), cz = (int)MathF.Floor(v.Z / Cell);
-            for (int dx = -n; dx <= n; ++dx) for (int dz = -n; dz <= n; ++dz) if (cells.ContainsKey((cx + dx, cz + dz))) return true;
-            return false;
+            return AnyCell(cx - n, cx + n, cz - n, cz + n);
+        }
+        // Whether a placed piece comes within so many cells of the path: from its box, whose placing is rigid but for a scale.
+        bool Reaches(Piece piece, Func<Vector3, Vector3> toWorld, int more)
+        {
+            if (piece.Vertices.Count == 0) return false;
+            Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);
+            foreach (var c in game.Corners(piece)) {var w = toWorld(c);lo = Vector3.Min(lo, w);hi = Vector3.Max(hi, w);}
+            return AnyCell((int)MathF.Floor(lo.X / Cell) - more, (int)MathF.Floor(hi.X / Cell) + more, (int)MathF.Floor(lo.Z / Cell) - more, (int)MathF.Floor(hi.Z / Cell) + more);
         }
 
         var origin = new Vector3(MathF.Round(path[0].X), MathF.Round(path[0].Y), MathF.Round(path[0].Z));
         var tris = new List<float>();
-        var objects = new List<object>();
+        var objects = new List<Placed>();
         var counts = new SortedDictionary<string, int>();
         const float SurfaceCell = 16;
         var surface = new Dictionary<(int, int), List<(Vector3 A, Vector3 B, Vector3 C)>>();
@@ -109,7 +245,7 @@ static class StaticMesh
             int count = tris.Count / 9 - first;
             if (count == 0) return;
             Count(source + "." + layer.ToString().ToLowerInvariant());
-            objects.Add(new {source, uid = uid.ToString("x16"), name, layer = layer.ToString().ToLowerInvariant(), solid, dynamic, first, count});
+            objects.Add(new(source, uid, name, layer, solid, dynamic, first, count));
         }
         // The drawn faces of an item, solid unless its collision proxies are.
         void Item(string source, ulong uid, string name, bool collides, bool dynamic, bool proxies, Action<Layer> emit)
@@ -136,7 +272,7 @@ static class StaticMesh
             for (int k = 0; k < model.Parts.Count; ++k)
             {
                 if (!visible[k] || Proxy(model.Parts[k].Name.ToString())) continue;
-                foreach (var piece in model.Parts[k].Pieces.Where(p => In(layer, model, li, p)))
+                foreach (var piece in model.Parts[k].Pieces.Where(p => In(layer, model, li, p) && Reaches(p, toWorld, paved ? 2 : 0)))
                 {
                     var world = piece.Vertices.Select(v => toWorld(v.Position)).ToArray();
                     foreach (var t in piece.Triangles)
@@ -262,8 +398,6 @@ static class StaticMesh
         static string Heaviest(string variation) => variation.Split('|').Skip(1).Select(t => t.Split(':')).Where(t => t[0].Trim().Length > 0)
             .OrderByDescending(t => t.Length > 1 && float.TryParse(t[1], out var w) ? w : 0).Select(t => t[0].Trim()).FirstOrDefault() ?? "";
 
-        // A compound's items are not among the map's own.
-        var items = map.MapItems.Values.Concat(map.MapItems.Values.OfType<Compound>().SelectMany(c => c.MapItems.Values));
         foreach (var item in items.OrderBy(i => i.Uid))
         {
             try
@@ -273,7 +407,7 @@ static class StaticMesh
                     case Prefab p when p.Nodes.Any(n => NearPath(n.Position, 300)):
                     {
                         string unit = "prefab." + p.Model;
-                        var d = PrefabDescriptor.Open(def(unit, "prefab_desc"), fs);
+                        var d = game.Descriptor(def(unit, "prefab_desc"));
                         var model = load(def(unit, "model_desc"));
                         if (model is null || d.Nodes.Count != p.Nodes.Count) {Count("prefab_unplaced");break;}
                         var o = d.Nodes[p.Origin];
@@ -405,10 +539,17 @@ static class StaticMesh
             }
         });
 
+        return new(origin, tris, objects, counts);
+    }
+
+    public static void Write(string file, Map map, List<Vector3> path, float margin, GameModels game)
+    {
+        var (origin, tris, objects, counts) = Collect(StaticItems.Of(map), path, margin, game);
         var header = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {
             format = "ets2-static-mesh", version = 1, frame_id = "world", origin = new[] {origin.X, -origin.Z, origin.Y},
-            margin_m = margin, triangles = tris.Count / 9, counts, objects,
+            margin_m = margin, triangles = tris.Count / 9, counts,
+            objects = objects.Select(o => new {source = o.Source, uid = o.Uid.ToString("x16"), name = o.Name, layer = o.Layer.ToString().ToLowerInvariant(), solid = o.Solid, dynamic = o.Dynamic, first = o.First, count = o.Count}),
         }));
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
         using var stream = new BufferedStream(File.Create(file));

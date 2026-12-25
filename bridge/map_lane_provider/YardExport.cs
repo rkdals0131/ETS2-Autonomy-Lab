@@ -48,7 +48,7 @@ static partial class YardExport
     // Prefabs whose curves may pass within the traffic reach: those with a node this near (cells of the item index).
     const float PrefabReachM = 500;
 
-    public const int IndexVersion = 1;
+    public const int IndexVersion = 2;
     static readonly int SurfaceJobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
     public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--export-yard") || options.ContainsKey("--export-yard-catalog") || options.ContainsKey("--export-yard-library")
         || options.ContainsKey("--export-surface");
@@ -470,6 +470,7 @@ static partial class YardExport
             outlines = y.Outlines.Select(Line).ToList(),
             obstacles = x.Kept.Select(o => Line(o.Points)).ToList(),
             obstacle_colors = x.Kept.Select(o => o.Color).ToList(),
+            solids = Array.Empty<double[]>(), solids_movable = Array.Empty<double[]>(),
             dropped_obstacles = x.Dropped.Select(o => new {points = Line(o.Points), color = o.Color, why = o.Why}).ToList(),
             yard_roads = y.Roads.Select(Line).ToList(),
             entrances = x.Entrances.Select((e, i) => new
@@ -525,7 +526,7 @@ static partial class YardExport
     // lanes, the entrances with yaw_in from the lanes, the obstacles kept and dropped (by those entrances), and the input
     // of its surface kinds (null: no usable prefab model). Text has no surface fields; Finish adds them.
     sealed record Exported(string Text, List<Gate> Gates, (List<XY[]> Roads, List<XY[]> Curves) Nearby, List<EntranceLanes> Lanes, List<Entrance> Entrances,
-        List<Obstacle> Kept, List<Dropped> Dropped, YardSurface.Input? Surface = null);
+        List<Obstacle> Kept, List<Dropped> Dropped, YardSurface.Input? Surface = null, YardSolid.Input? Solid = null);
     static Exported Export(World world, Samples samples, Yard y, List<Gate> allGates, double nearbyRadius, string gameVersion, YardSurface.Source? surface)
     {
         var gates = GatesOf(y, allGates);
@@ -534,13 +535,37 @@ static partial class YardExport
         var entrances = TurnByLanes(y.Entrances, lanes);
         var (kept, dropped) = Classify(y, entrances);
         var x = new Exported("", gates, nearby, lanes, entrances, kept, dropped, surface?.Gather(y.Prefab));
+        if (surface is not null) x = x with {Solid = SolidInput(world, surface, y, lanes, x.Surface)};
         return x with {Text = JsonSerializer.Serialize(Json(y, x, nearby, nearbyRadius, gameVersion))};
+    }
+    const double LaneSideM = 4;
+    // The window: the outlines and spots with YardSolid's margin, the entrance lanes, and what the surface kinds cover.
+    static YardSolid.Input? SolidInput(World world, YardSurface.Source source, Yard y, List<EntranceLanes> lanes, YardSurface.Input? surface)
+    {
+        var seeds = y.Spots.Select(s => new YardSolid.Point(s.At.X, s.At.Y, s.Z)).Concat(NodeSeeds(y.Prefab)).Concat(lanes.SelectMany(l => l.Ground)).ToList();
+        var at = y.Outlines.SelectMany(o => o).Concat(y.Spots.Select(s => s.At)).ToList();
+        if (at.Count == 0) return null;
+        double x0 = at.Min(p => p.X) - YardSolid.MarginM, y0 = at.Min(p => p.Y) - YardSolid.MarginM, x1 = at.Max(p => p.X) + YardSolid.MarginM, y1 = at.Max(p => p.Y) + YardSolid.MarginM;
+        foreach (var p in lanes.SelectMany(l => l.In.Concat(l.Out)).SelectMany(l => l.Pts)) {x0 = Math.Min(x0, p.X - LaneSideM);y0 = Math.Min(y0, p.Y - LaneSideM);x1 = Math.Max(x1, p.X + LaneSideM);y1 = Math.Max(y1, p.Y + LaneSideM);}
+        if (surface is not null) {x0 = Math.Min(x0, surface.X0);y0 = Math.Min(y0, surface.Y0);x1 = Math.Max(x1, surface.X1);y1 = Math.Max(y1, surface.Y1);}
+        return YardSolid.Gather(source.Items, source.Game, Math.Floor(x0), Math.Floor(y0), Math.Ceiling(x1), Math.Ceiling(y1), seeds);
+    }
+    // The nodes where a road or another prefab joins: at the height of its road.
+    static IEnumerable<YardSolid.Point> NodeSeeds(Prefab p) => p.Nodes.Where(n => Other(n, p.Uid) is Road or Prefab).Select(n => new YardSolid.Point(n.Position.X, -n.Position.Z, n.Position.Y));
+    // The surface kinds of a prefab alone (a toll plaza), its floor from its own nodes.
+    static YardSurface.Result? SurfaceOf(YardSurface.Source source, Prefab prefab, YardSurface.Input? input)
+    {
+        if (input is null) return null;
+        var solid = YardSolid.Gather(source.Items, source.Game, input.X0, input.Y0, input.X1, input.Y1, NodeSeeds(prefab).ToList());
+        return YardSurface.Compute(input, solid is null ? null : YardSolid.Compute(solid).Floor);
     }
     // The yard file's text with its surface fields and whether it has them.
     static (string Text, bool HasSurfaces) Finish(Exported x)
     {
-        var text = YardSurface.With(x.Text, x.Surface is null ? null : YardSurface.Compute(x.Surface));
-        return (text, !ReferenceEquals(text, x.Text));
+        var solid = x.Solid is null ? null : YardSolid.Compute(x.Solid);
+        var own = solid is null ? x.Text : x.Text.Replace("\"solids\":[],\"solids_movable\":[]", $"\"solids\":{JsonSerializer.Serialize(solid.Solids)},\"solids_movable\":{JsonSerializer.Serialize(solid.Movable)}");
+        var text = YardSurface.With(own, x.Surface is null ? null : YardSurface.Compute(x.Surface, solid?.Floor));
+        return (text, !ReferenceEquals(text, own));
     }
 
     public static int Run(Dictionary<string, string> options, string game)
@@ -635,7 +660,7 @@ static partial class YardExport
                 if (!world.Map.MapItems.TryGetValue(uid, out var item) || item is not Prefab prefab) {Console.Error.WriteLine($"prefab {uid:x16}: not in the map");continue;}
                 var input = surface.Gather(prefab, margin);
                 double gatherMs = t.Elapsed.TotalMilliseconds;
-                var result = input is null ? null : YardSurface.Compute(input);
+                var result = SurfaceOf(surface, prefab, input);
                 var text = YardSurface.With(JsonSerializer.Serialize(new {format = "ets2-surface", prefab_uid = Hex(uid), descriptor = world.DescriptorPath(prefab)}), result);
                 var file = Path.Combine(outDir!, $"prefab_{uid:x16}.surface.json");
                 RollingLane.Replace(file, text);
@@ -883,7 +908,7 @@ static partial class YardExport
             var company = world.Map.MapItems.Values.OfType<Company>().FirstOrDefault(c => c.Prefab?.Uid == uid);
             var input = company is null ? null : surface.Gather((Prefab)company.Prefab);
             if (company is null || input is null) {check($"surface game data: {name} yard", false, "company or its model not found");continue;}
-            var sampler = new YardSurface.Sampler(YardSurface.Compute(input).Surfaces);
+            var sampler = new YardSurface.Sampler(SurfaceOf(surface, (Prefab)company.Prefab, input)!.Surfaces);
             var kinds = new SortedDictionary<string, int>(StringComparer.Ordinal);
             foreach (var s in company.SpawnPoints)
             {
@@ -900,7 +925,7 @@ static partial class YardExport
         }
         if (world.Map.MapItems.GetValueOrDefault(0x04df141890370001UL) is Prefab plaza && PrefabView.Of(world, plaza, curves: false) is {} view && surface.Gather(plaza) is {} plazaInput)
         {
-            var sampler = new YardSurface.Sampler(YardSurface.Compute(plazaInput).Surfaces);
+            var sampler = new YardSurface.Sampler(SurfaceOf(surface, plaza, plazaInput)!.Surfaces);
             int paved = 0, total = 0;
             for (int c = 0; c < view.D.NavCurves.Count; ++c)
             {

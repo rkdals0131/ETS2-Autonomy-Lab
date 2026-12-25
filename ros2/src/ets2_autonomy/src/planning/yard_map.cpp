@@ -77,13 +77,13 @@ YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s) {
     }
     std::vector<std::uint8_t> free(std::size_t(g.nx)*std::size_t(g.ny),0);
     for(const auto& poly:free_polys) g.fill_cells(free,poly,1);
-    for(const auto& poly:map.obstacles) g.fill_cells(free,poly,0);
     for(const auto& line:map.yard_roads) for(std::size_t k=0;k+1<line.size();++k) g.fill_segment(free,line[k],line[k+1],s.road_half_width_m,1);
     for(const auto* l:lanes) {
         const double half=std::max(0.5,l->width_m/2+s.lane_band_extra_m);
         if(l->pts.size()==1) g.fill_segment(free,l->pts[0],l->pts[0],half,1);
         for(std::size_t k=0;k+1<l->pts.size();++k) g.fill_segment(free,l->pts[k],l->pts[k+1],half,1);
     }
+    for(const auto& poly:map.obstacles) g.fill_cells(free,poly,0);
     g.blocked.resize(free.size());
     for(std::size_t k=0;k<free.size();++k) g.blocked[k]=free[k]?0:1;
     return g;
@@ -112,6 +112,14 @@ YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpo
     YardWorld w;w.grid=base;
     const auto cleared=cleared_box(target,s);
     if(s.clear_target) w.grid.fill(yard_box_polygon(cleared),0);
+    for(const auto& k:extras.keep_free) {
+        std::vector<std::uint8_t> under(base.blocked.size(),0);
+        w.grid.fill_cells(under,yard_box_polygon(k),1);
+        bool overlap=false;
+        for(std::size_t c=0;c<under.size() && !overlap;++c) overlap=under[c] && base.blocked[c];
+        const double m=s.standing_clear_m;
+        if(overlap) w.grid.fill(yard_box_polygon({k.x,k.y,k.yaw,k.ahead+m,k.behind+m,k.half+m}),0);
+    }
     if(s.job_trailers_on_load_spots) {
         for(const auto& o:map.spots) {
             if(o.depot!=YardDepot::Load) continue;

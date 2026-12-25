@@ -260,7 +260,7 @@ def check_library(rep, folder):
         return {}
     index = json.load(open(index_file, encoding="utf-8"))
     version = os.path.basename(os.path.normpath(folder))
-    rep.check("library: index header", index.get("format") == "ets2-yard-index" and index.get("version") == 1 and index.get("game_version") == version
+    rep.check("library: index header", index.get("format") == "ets2-yard-index" and index.get("version") == 2 and index.get("game_version") == version
               and isinstance(index.get("created"), str) and isinstance(index.get("provider"), str),
               f'{index.get("format")} {index.get("version")} game {index.get("game_version")} (folder {version}), provider {index.get("provider")}')
     entries = index.get("yards", [])

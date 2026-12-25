@@ -684,6 +684,10 @@ struct SessionDriver {
         return out;
     }
     void run(double seconds) {const double end=t+seconds;while(t<end-1e-9) tick();}
+    void drive_to_end() {
+        const auto& end=last_traj.value().points.back();
+        in.x_m=end.x_m;in.y_m=end.y_m;in.yaw_rad=end.yaw_rad;
+    }
     void report(ManeuverState st,const std::string& reason={},bool replan=false) {
         in.maneuver={};in.maneuver.plan_id=last_traj?last_traj->plan_id:0;in.maneuver.state=st;in.maneuver.reason=reason;in.maneuver.replan=replan;
     }
@@ -849,6 +853,7 @@ void session_tests(const fs::path& fixtures) {
         if(x.last_plan) x.s.on_plan(fake_result(*x.last_plan,true));
         x.tick();x.report(ManeuverState::Follow);x.tick();
         check(x.out.state==YardSessionState::Executing,"session cancel: executing");
+        x.drive_to_end();
         x.in.cancel=true;x.tick();
         check(x.out.state==YardSessionState::Cancelled && x.out.trajectory && x.out.trajectory->points.empty(),"session cancel: cancelled, the empty trajectory sent");
         // Start again: plans the same spot.
@@ -861,6 +866,10 @@ void session_tests(const fs::path& fixtures) {
         check(x.out.state==YardSessionState::Failed && x.out.reason.find("time limit")!=std::string::npos,"session plan failure: failed with the reason ("+x.out.reason+")");
         check(x.out.status["plan"]["ok"]==false && x.out.status["plan"]["why"]=="time limit","session plan failure: status plan");
         x.in.start=true;x.tick();
+        check(x.out.refused && !x.out.plan && x.out.reason.find("time limit")!=std::string::npos,"session: same start and traffic retain the failed plan's reason");
+        x.in.x_m=x.last_plan->start.x_m+1;
+        x.in.start=true;x.tick();
+        check(x.out.plan.has_value(),"session: moving to a new start requests a fresh plan");
         x.s.on_plan(fake_result(*x.last_plan,true));x.tick();
         x.report(ManeuverState::ReplanWait,"the follower: lateral",true);x.tick();
         check(x.out.state==YardSessionState::Replanning && x.out.plan && x.out.plan->replan && x.out.plan->candidates.size()==1,"session replan: a replan request");
@@ -878,7 +887,7 @@ void session_tests(const fs::path& fixtures) {
         bool dropped=false;
         for(int k=0;k<=st.park_retries;++k) {
             if(x.last_plan) x.s.on_plan(fake_result(*x.last_plan,true));
-            x.tick();x.report(ManeuverState::Done);x.tick();dropped=dropped || x.out.uncouple;
+            x.tick();x.drive_to_end();x.report(ManeuverState::Done);x.tick();dropped=dropped || x.out.uncouple;
         }
         check(!dropped && x.plans==1+st.park_retries && x.out.state==YardSessionState::Failed,"session park outside park_accept: park_retries more plans, failed, no drop ("+x.out.reason+")");
     }
@@ -1135,6 +1144,7 @@ void runtime_value_tests(const fs::path& fixtures,const fs::path& work) {
     // The marker read: white (the computed check would drop) -> no drop, park again; green -> drop.
     {
         SessionDriver x(d.lib,st,park_input(d));parked(x);
+        x.drive_to_end();
         x.in.job.marker_read=true;x.in.job.parking_marker=planning::kMarkerWhite;
         x.report(ManeuverState::Done);x.tick();
         check(x.out.state==YardSessionState::Executing && !x.out.uncouple,"runtime marker white: waits marker_settle_s, no drop");

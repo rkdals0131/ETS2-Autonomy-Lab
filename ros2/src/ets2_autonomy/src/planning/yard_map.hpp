@@ -1,8 +1,8 @@
 #pragma once
 // World x,y, yaw counter-clockwise from +x. The parking spot references the rear
-// of the trailer, facing the nose. UI polygons omit fences, posts and props.
-// Entrance lanes and yard roads reconnect the yard to the public road. They are
-// cleared after the obstacles because the UI can cover an entrance or a dock.
+// of the trailer, facing the nose. The outlines are the UI map's; the obstacles are what a truck hits
+// (walls, fences, posts, props), so they stay in the way on entrance lanes and yard roads too.
+// Entrance lanes and yard roads reconnect the yard to the public road.
 // Trailer coupling allows the tractor under the nose up to the landing gear.
 // The screen for choosing a spot opens over the company marker, not a gate.
 #include <algorithm>
@@ -190,6 +190,7 @@ struct YardWorldSettings {
     double rim_rear_m=.5,rim_side_m=.275;  // LiDAR cells this near the spot's rear end and sides are its dock and kerbs
     bool job_trailers_on_load_spots=true;  // A5
     double landing_gear_behind_kingpin_m=2.0;
+    double standing_clear_m=.25;           // around a keep-free box that overlaps the yard's obstacles
     double same_spot_m=.05,same_spot_rad=.5*std::numbers::pi/180;  // docs/42 pairing of spots
     bool clear_target=true;                // clear the target spot's box (false: a goal that is not a spot)
 };
@@ -197,7 +198,9 @@ struct YardWorldSettings {
 // More of the world than the yard file has (the header's S38 rule).
 struct YardWorldExtras {
     std::vector<YardBox> blocked;          // filled as blocked cells (boxes already include any margin)
-    std::vector<YardBox> keep_free;        // A5 job trailers and blocked boxes overlapping one of these are left out
+    // Where the rig and the trailer to couple stand: free, whatever the yard file has there. A5 job trailers and
+    // blocked boxes overlapping one of these are left out.
+    std::vector<YardBox> keep_free;
     std::vector<YardXy> cells;             // LiDAR obstacle cell centres (blocking_cells)
     double cell_m=.25;
 };

@@ -17,8 +17,7 @@ static class YardSurface
     public const double CellM = .25;
     public const float MarginM = 25;
     const double RaisedM = .4, OverheadM = 3.5, CurbM = .08, CurbWindowM = 3, MinRingM2 = 1;
-    const int FillIterations = 400;
-    public const string Rules = "texture names; ground = lowest ground face + 0.4 m; structure 0.4-3.5 m; overhead > 3.5 m; curb: paved 0.08-0.4 m above the lowest face within 3 m";
+    public const string Rules = "texture names; ground = the floor a truck drives at (from spots, nodes and entrance lanes) + 0.4 m; structure 0.4-3.5 m; overhead > 3.5 m; curb: paved 0.08-0.4 m above the lowest face within 3 m";
     public const string Blend = "alpha-second";
 
     public const int Transparent = -1;
@@ -97,14 +96,15 @@ static class YardSurface
     {
         readonly World world;
         readonly List<IHashFsReader> readers = new();
-        readonly AssetLoader fs;
-        readonly Dictionary<string, string[]> textures = new();
         readonly Dictionary<string, int> terrainKinds = new();
-        readonly Dictionary<string, Model?> models = new();
         Map? indexed;
         Dictionary<(int, int), List<TruckLib.ScsMap.Terrain>> terrains = new();
         const float Cell = 64;
         const int ModelCache = 400;
+        public GameModels Game {get;}
+        StaticItems? items;Map? itemsOf;
+        // The static items of the map loaded now.
+        public StaticItems Items {get {if (items is null || !ReferenceEquals(itemsOf, world.Map)) {items = new(world.Map);itemsOf = world.Map;}return items;}}
 
         public Source(World world, string game)
         {
@@ -115,16 +115,17 @@ static class YardSurface
                 try {return (IHashFsReader?)HashFsReader.Open(file);}
                 catch (Exception ex) {Console.Error.WriteLine($"{Path.GetFileName(file)}: {ex.Message}");return null;}
             })).ToArray();
-            string[] baseNames = ["def.scs", "base_map.scs", "base_share.scs", "base.scs"];
+            string[] baseNames = ["def.scs", "base_map.scs", "base_share.scs", "base.scs", "base_vehicle.scs"];
             var baseOpens = baseNames.Select(name => Task.Run(() => (IHashFsReader)HashFsReader.Open(Path.Combine(game, name)))).ToArray();
             foreach (var open in opens)
             {
                 if (open.GetAwaiter().GetResult() is not {} reader) continue;
-                if (new[] {"/map/europe", "/def/world", "/prefab2", "/prefab", "/material", "/model2", "/model"}.Any(reader.DirectoryExists)) readers.Add(reader);
+                if (new[] {"/map/europe", "/def/world", "/prefab2", "/prefab", "/material", "/model2", "/model", "/asset"}.Any(reader.DirectoryExists)) readers.Add(reader);
                 else reader.Dispose();
             }
             foreach (var open in baseOpens) readers.Add(open.GetAwaiter().GetResult());
-            fs = new AssetLoader(readers.ToArray());
+            var fs = new AssetLoader(readers.ToArray());
+            Game = new(fs, ModelCache);
             // Terrain quad materials are tokens naming terrain_mat.<token> units (the .mat path and the editor name).
             foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("terrain_material") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
             foreach (var unit in SiiFile.Open(file, fs).Units)
@@ -136,35 +137,8 @@ static class YardSurface
         }
         public void Dispose() {foreach (var r in readers) r.Dispose();}
 
-        // .mat files are SII-like text naming textures by "source" (effect format) or "texture" (legacy format), absolute
-        // or relative to the .mat folder; the shader is the "effect" or legacy "material" unit name.
-        public string[] Textures(string mat)
-        {
-            if (textures.TryGetValue(mat, out var cached)) return cached;
-            string[] found;
-            try
-            {
-                var text = fs.ReadAllText(mat);
-                var dir = mat[..(mat.LastIndexOf('/') + 1)];
-                found = Regex.Matches(text, "\"([^\"]+\\.(?:tobj|dds))\"").Select(m => m.Groups[1].Value)
-                    .Select(t => t.StartsWith('/') ? t : dir + t).Distinct().ToArray();
-                var effect = Regex.Match(text, "(?:effect|material)\\s*:\\s*\"([^\"]+)\"");
-                if (effect.Success) found = [.. found, "effect:" + effect.Groups[1].Value];
-            }
-            catch (Exception ex) {found = [$"<unreadable: {ex.Message}>"];}
-            return textures[mat] = found;
-        }
+        string[] Textures(string mat) => Game.Textures(mat);
         public int TerrainKind(string token) => terrainKinds.GetValueOrDefault(token, Other);
-
-        Model? LoadModel(string path)
-        {
-            if (models.TryGetValue(path, out var cached)) return cached;
-            if (models.Count >= ModelCache) models.Clear();
-            Model? model = null;
-            try {model = Model.Open(path, fs);}
-            catch (Exception ex) {Console.Error.WriteLine($"model {path}: {ex.Message}");}
-            return models[path] = model;
-        }
 
         sealed record Placed(Prefab Item, PrefabView View, Model Model, string ModelPath, int Look, bool[] Visible)
         {
@@ -179,18 +153,9 @@ static class YardSurface
         {
             try
             {
-                if (PrefabView.Of(world, p, curves: false) is not {} view || world.ModelPath(p) is not {} path || LoadModel(path) is not {} model) return null;
+                if (PrefabView.Of(world, p, curves: false) is not {} view || world.ModelPath(p) is not {} path || Game.Load(path) is not {} model) return null;
                 int look = Math.Max(0, model.Looks.FindIndex(l => l.Name.ToString() == p.Look.ToString()));
-                // A variant holds a list of attributes per part; with one "visible" attribute per part it says which parts
-                // the variant draws. Any other layout draws every part.
-                var visible = Enumerable.Repeat(true, model.Parts.Count).ToArray();
-                var variant = model.Variants.FirstOrDefault(v => v.Name.ToString() == p.Variant.ToString()) ?? model.Variants.FirstOrDefault();
-                if (variant is not null && model.Parts.Count > 0 && variant.Attributes.Count > 0 && variant.Attributes.Count % model.Parts.Count == 0)
-                {
-                    int per = variant.Attributes.Count / model.Parts.Count;
-                    int slot = Enumerable.Range(0, per).FirstOrDefault(k => variant.Attributes[k].Tag.ToString() == "visible", -1);
-                    if (slot >= 0) for (int i = 0; i < model.Parts.Count; ++i) visible[i] = variant.Attributes[i * per + slot].Value != 0;
-                }
+                var visible = GameModels.VisibleParts(model, p.Variant.ToString());
                 return new(p, view, model, path, look, visible);
             }
             catch (Exception ex) {Console.Error.WriteLine($"prefab {p.Uid:x16} {p.Model}: {ex.Message}");return null;}
@@ -486,26 +451,14 @@ static class YardSurface
         }
     }
 
-    public static Result Compute(Input input, double cell = CellM)
+    // drive: the height a truck drives at (YardSolid); without it the lowest piece's own (one level of ground).
+    public static Result Compute(Input input, YardSolid.Floor? drive, double cell = CellM)
     {
         var g = new Grid(input.X0, input.Y0, input.X1, input.Y1, cell);
         int nx = g.Nx, ny = g.Ny, size = nx * ny;
-        var ground = new double[size];Array.Fill(ground, double.NaN);
-        foreach (var p in input.Pieces)
-        {
-            if (!(IsGround(p.Kind) || p.Pair is {} pr && (IsGround(pr.First) || IsGround(pr.Second)))) continue;
-            for (int t = 0; t < p.Tris.Length; t += 9)
-                g.Triangle(p.Tris.AsSpan(t, 9), (k, z, _, _, _) => {if (double.IsNaN(ground[k]) || z < ground[k]) ground[k] = z;});
-        }
-        var floor = FillNearest(ground, nx, ny);
-        var known = floor.Where(v => !double.IsNaN(v)).ToArray();
-        if (known.Length == 0) Array.Fill(floor, 0);
-        else
-        {
-            Array.Sort(known);
-            double median = known.Length % 2 == 1 ? known[known.Length / 2] : (known[known.Length / 2 - 1] + known[known.Length / 2]) / 2;
-            for (int k = 0; k < size; ++k) if (double.IsNaN(floor[k])) floor[k] = median;
-        }
+        var floor = new double[size];
+        double level0 = drive is null ? input.Pieces.SelectMany(p => p.Tris.Where((_, k) => k % 3 == 2)).DefaultIfEmpty(0).Min() : 0;
+        for (int k = 0; k < size; ++k) floor[k] = drive?.At(g.X0 + (k % nx + .5) * cell, g.Y0 + (k / nx + .5) * cell) ?? level0;
 
         var top = new double[size];Array.Fill(top, double.NegativeInfinity);
         var label = new byte[size];var raised = new bool[size];var solid = new bool[size];
@@ -561,38 +514,6 @@ static class YardSurface
         return new(input.Model, Polygons(label, nx, ny, g, Kinds.Length), Polygons(overhead, nx, ny, g, 2), label, nx, ny, g.X0, g.Y0);
     }
 
-    // NaN cells take the mean of their known 4-neighbours (the grid wraps at its edges), repeated: the ground height
-    // under buildings.
-    static double[] FillNearest(double[] a, int nx, int ny)
-    {
-        a = (double[])a.Clone();
-        var frontier = new List<int>();var mark = new int[a.Length];int stamp = 1;
-        int Up(int k) => k >= nx ? k - nx : k + (ny - 1) * nx;
-        int Down(int k) => k < (ny - 1) * nx ? k + nx : k - (ny - 1) * nx;
-        int Left(int k) => k % nx > 0 ? k - 1 : k + nx - 1;
-        int Right(int k) => k % nx < nx - 1 ? k + 1 : k - nx + 1;
-        for (int k = 0; k < a.Length; ++k)
-            if (double.IsNaN(a[k]) && (!double.IsNaN(a[Up(k)]) || !double.IsNaN(a[Down(k)]) || !double.IsNaN(a[Left(k)]) || !double.IsNaN(a[Right(k)]))) frontier.Add(k);
-        var values = new List<double>();
-        for (int iteration = 0; iteration < FillIterations && frontier.Count > 0; ++iteration)
-        {
-            values.Clear();
-            foreach (var k in frontier)
-            {
-                double sum = 0;int count = 0;
-                foreach (var nb in new[] {Up(k), Down(k), Left(k), Right(k)}) if (!double.IsNaN(a[nb])) {sum += a[nb];++count;}
-                values.Add(sum / count);
-            }
-            for (int m = 0; m < frontier.Count; ++m) a[frontier[m]] = values[m];
-            ++stamp;
-            var next = new List<int>();
-            foreach (var k in frontier)
-                foreach (var nb in new[] {Up(k), Down(k), Left(k), Right(k)})
-                    if (double.IsNaN(a[nb]) && mark[nb] != stamp) {mark[nb] = stamp;next.Add(nb);}
-            frontier = next;
-        }
-        return a;
-    }
     // Minimum over the square of radius cells around each cell (cells beyond the grid count as infinite).
     static double[] MinFilter(double[] a, int nx, int ny, int radius)
     {
@@ -858,7 +779,7 @@ static class YardSurface
             new(Other, null, Square(2, 14, 4, 18, 5), []), new(Grass, null, Square(16, 0, 20, 4, .01), []),
             new(Grass, (Grass, Dirt), [.. Square(8, 0, 9, 2, .01), .. Square(9, 0, 10, 2, .01)], [0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255]),
         };
-        var r = Compute(new("synthetic", 0, 0, 20, 20, pieces, []));
+        var r = Compute(new("synthetic", 0, 0, 20, 20, pieces, []), null);
         double Area(string kind) => r.Surfaces.Where(p => Written(p.Kind) == kind).Sum(p => p.Area);
         string At(double x, double y) => KindAt(r.Surfaces, x, y);
         check("surface: curb island, structure box, grass corner, blend halves, asphalt under the roof",
@@ -879,7 +800,7 @@ static class YardSurface
         // two columns, grass then dirt (materials by kind; quads main, blend, opacity).
         var side = new Side(4, 1, 2, [Grass, Dirt], [0, 0, 0, 1, 1, 0]);
         var fills = new List<Fill> {OffsetBand([0, 10, 20], [10, 10, 10], 2, 2)!, new Quads([0, 10, 20], [10, 10, 10], side, 2, +1)};
-        var q = Compute(new("synthetic", 0, 0, 20, 20, [], fills));
+        var q = Compute(new("synthetic", 0, 0, 20, 20, [], fills), null);
         string Q(double x, double y) => KindAt(q.Surfaces, x, y);
         check("surface fills: road band asphalt, left quads grass then dirt, nothing on the right",
             Q(5, 9) == "asphalt" && Q(5, 11.5) == "asphalt" && Q(5, 14) == "grass" && Q(15, 14) == "dirt" && Q(15, 16.5) == "none" && Q(5, 6) == "none",

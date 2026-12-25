@@ -1,6 +1,6 @@
 {
  "format": "ets2-yard-index",
- "version": 1,
+ "version": 2,
  "game_version": "1.62.3.3",
  "created": "2026-12-04T03:34:10.583Z",
  "provider": "map_lane_provider 1.0.0 built 2026-12-04T03:18:06Z",

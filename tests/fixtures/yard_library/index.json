@@ -1,6 +1,6 @@
 {
  "format": "ets2-yard-index",
- "version": 1,
+ "version": 2,
  "game_version": "1.62.3.3",
  "created": "2026-12-04T00:00:00Z",
  "provider": "tests/fixtures (S38, synthetic)",

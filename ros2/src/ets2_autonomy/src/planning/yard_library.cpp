@@ -19,7 +19,12 @@ YardMap yard_map_from_json(const nlohmann::json& j) {
         m.spots.push_back(std::move(p));
     }
     for(const auto& p:j.value("outlines",json::array())) m.outlines.push_back(line(p));
-    for(const auto& p:j.value("obstacles",json::array())) m.obstacles.push_back(line(p));
+    if(!j.contains("solids")) throw std::runtime_error("yard file without solids: export the yard library again");
+    for(const char* key:{"solids","solids_movable"})
+        for(const auto& b:j.value(key,json::array())) {
+            const double x0=b.at(0).get<double>(),y0=b.at(1).get<double>(),x1=b.at(2).get<double>(),y1=b.at(3).get<double>();
+            m.obstacles.push_back({{x0,y0},{x1,y0},{x1,y1},{x0,y1}});
+        }
     for(const auto& p:j.value("yard_roads",json::array())) m.yard_roads.push_back(line(p));
     for(const auto& e:j.value("entrances",json::array())) {
         YardEntrance en;
@@ -70,7 +75,7 @@ bool YardLibrary::load(const std::filesystem::path& dir) {
             std::ifstream in(index,std::ios::binary);
             const auto j=json::parse(in);
             if(j.value("format","")!="ets2-yard-index") warnings_.push_back("index.json: format is not ets2-yard-index; read anyway");
-            if(j.value("version",0)!=1) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 1); read anyway");
+            if(j.value("version",0)!=2) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 2); read anyway");
             game_version_=j.value("game_version","");
             for(const auto& y:j.at("yards")) yards_.push_back(entry_from_json(y));
             indexed=true;

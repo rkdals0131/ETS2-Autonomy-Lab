@@ -170,12 +170,10 @@ TEST(YardDrive,HudYardPath) {
 }
 
 #ifdef ETS2_YARD_LIBRARY
-// The real library (C8, map_lane_provider --export-yard-library): the folder of game 1.62.3.3 read, every
-// yard found at its company point and every spot's yard by its spot; a few yard files read.
 /// @brief 실제 야드 자료에서 주차면과 지도 형상 읽기
 TEST(YardDrive,RealLibrary) {
     const fs::path root=ETS2_YARD_LIBRARY;
-    const auto choice=planning::choose_yard_library(root,"1.62.3.3");
+    const auto choice=planning::choose_yard_library(root,"");
     if(choice.dir.empty()) GTEST_SKIP()<<"no yard library under "<<root.string()<<": "<<choice.warning;
     planning::YardLibrary lib;
     const auto t0=std::chrono::steady_clock::now();

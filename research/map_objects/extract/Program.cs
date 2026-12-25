@@ -3,7 +3,7 @@
 //   map_objects_extract --game <dir> --path <path.json> --out <raw.json> [--margin-m 25]
 //   map_objects_extract --game <dir> --path <path.json> --mesh <x.objects.bin> [--margin-m 60]
 //
-// --mesh writes the placed triangles instead (StaticMesh.cs): what a LiDAR on the path sees and a truck hits.
+// --mesh writes the placed triangles instead (bridge/map_lane_provider/StaticMesh.cs): what a LiDAR on the path sees and a truck hits.
 //
 // path.json: {"points": [[x, y, z], ...]} in the ROS world (x = SCS X, y = -SCS Z, z = SCS Y). Every item with a
 // part within the margin of a point is written to raw.json, coordinates in the same frame, metres:
@@ -61,50 +61,11 @@ foreach (var name in new[] {"def.scs", "base_map.scs", "base_share.scs", "base.s
 var fs = new AssetLoader(archives.ToArray());
 var mapFs = new AssetLoader(maps.ToArray());
 
-// Definition units: unit name -> attribute text (lists joined by ';').
-var defs = new Dictionary<string, Dictionary<string, string>>();
-static string Text(object? v) => v is string s ? s : v is System.Collections.IEnumerable e ? string.Join(";", e.Cast<object>().Select(o => Text(o))) : v?.ToString() ?? "";
-foreach (var file in fs.GetFiles("/def/world/").Where(f => Regex.IsMatch(Path.GetFileName(f), @"^(prefab|model|sign|curve_model|building_scheme|building_model|vegetation_model|railing|hinge|road_\w+)\b") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
-{
-    try
-    {
-        foreach (var unit in SiiFile.Open(file, fs).Units)
-            defs[unit.Name] = unit.Attributes.ToDictionary(a => a.Key, a => Text((object)a.Value).Trim('"'));
-    }
-    catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
-}
-string Def(string unit, string key) => defs.TryGetValue(unit, out var d) && d.TryGetValue(key, out var v) ? v : "";
+var gameModels = new GameModels(fs);
+var defs = gameModels.Units;
 var bySuffix = defs.Keys.GroupBy(k => k[(k.IndexOf('.') + 1)..]).ToDictionary(g => g.Key, g => g.First());
 Dictionary<string, string>? DefOf(string token) => token.Length > 0 && bySuffix.TryGetValue(token, out var unit) ? defs[unit].Append(new("unit", unit)).ToDictionary() : null;
-string Linked(string text) => Regex.Match(text, @"Value = ([\w.]+)") is {Success: true} m ? m.Groups[1].Value : text;
 Console.Error.WriteLine($"archives {archives.Count}, {defs.Count} definition units, {watch.ElapsedMilliseconds} ms");
-
-// SCS .mat files are SII-like text naming their textures and shader ("effect", or "material" in the legacy format).
-var matCache = new Dictionary<string, string[]>();
-string[] Textures(string mat)
-{
-    if (matCache.TryGetValue(mat, out var cached)) return cached;
-    string[] found = [];
-    try
-    {
-        var text = fs.ReadAllText(mat);
-        var dir = mat[..(mat.LastIndexOf('/') + 1)];
-        found = Regex.Matches(text, "\"([^\"]+\\.(?:tobj|dds))\"").Select(m => m.Groups[1].Value).Select(t => t.StartsWith('/') ? t : dir + t).Distinct().ToArray();
-        var effect = Regex.Match(text, "(?:effect|material)\\s*:\\s*\"([^\"]+)\"");
-        if (effect.Success) found = [.. found, "effect:" + effect.Groups[1].Value];
-    }
-    catch (Exception ex) {found = [$"<unreadable: {ex.Message}>"];}
-    return matCache[mat] = found;
-}
-var modelCache = new Dictionary<string, Model?>();
-Model? Load(string pmd)
-{
-    if (pmd.Length == 0) return null;
-    if (modelCache.TryGetValue(pmd, out var m)) return m;
-    try {m = Model.Open(pmd, fs);}
-    catch (Exception ex) {Console.Error.WriteLine($"{pmd}: {ex.Message}");m = null;}
-    return modelCache[pmd] = m;
-}
 
 static float[] Ros(Vector3 v) => [MathF.Round(v.X, 3), MathF.Round(-v.Z, 3), MathF.Round(v.Y, 3)];
 static string Hex(ulong uid) => uid.ToString("x16");
@@ -135,22 +96,11 @@ foreach (var p in path)
 var map = Map.Open("/map/europe.mbd", mapFs, sectors.ToList());
 Console.Error.WriteLine($"{path.Count} path points, {sectors.Count} sectors, {map.MapItems.Count} items, {watch.ElapsedMilliseconds} ms");
 
-// Parts a variant draws: with one "visible" attribute per part it says which; any other layout draws every part.
-static bool[] VisibleParts(Model model, string variantName)
-{
-    var visible = Enumerable.Repeat(true, model.Parts.Count).ToArray();
-    var variant = model.Variants.FirstOrDefault(v => v.Name.ToString() == variantName) ?? model.Variants.FirstOrDefault();
-    if (variant is null || model.Parts.Count == 0 || variant.Attributes.Count == 0 || variant.Attributes.Count % model.Parts.Count != 0) return visible;
-    int per = variant.Attributes.Count / model.Parts.Count;
-    int slot = Enumerable.Range(0, per).FirstOrDefault(k => variant.Attributes[k].Tag.ToString() == "visible", -1);
-    if (slot >= 0) for (int i = 0; i < model.Parts.Count; ++i) visible[i] = variant.Attributes[i * per + slot].Value != 0;
-    return visible;
-}
 List<object> Pieces(Model model, string look, string variant, Func<Vector3, Vector3> toWorld, bool clip)
 {
     int li = Math.Max(0, model.Looks.FindIndex(l => l.Name.ToString() == look));
     var materials = model.Looks.Count > 0 ? model.Looks[li].Materials : [];
-    var visible = VisibleParts(model, variant);
+    var visible = GameModels.VisibleParts(model, variant);
     var pieces = new List<object>();
     for (int pi = 0; pi < model.Parts.Count; ++pi)
     {
@@ -168,7 +118,7 @@ List<object> Pieces(Model model, string look, string variant, Func<Vector3, Vect
                 foreach (var v in new[] {a, b, c}) tris.AddRange(Ros(v));
             }
             if (tris.Count == 0) continue;
-            pieces.Add(new {part = part.Name.ToString(), visible = visible[pi], material = mat, textures = Textures(mat), tris});
+            pieces.Add(new {part = part.Name.ToString(), visible = visible[pi], material = mat, textures = gameModels.Textures(mat), tris});
         }
     }
     return pieces;
@@ -176,7 +126,7 @@ List<object> Pieces(Model model, string look, string variant, Func<Vector3, Vect
 
 if (meshFile is not null)
 {
-    StaticMesh.Write(meshFile, map, path, margin, fs, Load, Def, Linked, Textures, VisibleParts);
+    StaticMesh.Write(meshFile, map, path, margin, gameModels);
     Console.Error.WriteLine($"{meshFile} ({watch.ElapsedMilliseconds} ms)");
     return 0;
 }
@@ -196,8 +146,8 @@ foreach (var item in map.MapItems.Values.OrderBy(i => i.Uid))
             case Prefab p when p.Nodes.Any(n => Near(n.Position, 300)):
             {
                 string unit = "prefab." + p.Model;
-                var d = PrefabDescriptor.Open(Def(unit, "prefab_desc"), fs);
-                var model = Load(Def(unit, "model_desc"));
+                var d = PrefabDescriptor.Open(gameModels.Def(unit, "prefab_desc"), fs);
+                var model = gameModels.Load(gameModels.Def(unit, "model_desc"));
                 if (model is null || d.Nodes.Count != p.Nodes.Count) {Count("prefab_unplaced");break;}
                 // Descriptor space is model space; its origin node maps onto the item's first node.
                 var origin = d.Nodes[p.Origin];
@@ -206,34 +156,34 @@ foreach (var item in map.MapItems.Values.OrderBy(i => i.Uid))
                 var pieces = Pieces(model, p.Look.ToString(), p.Variant.ToString(), ToWorld, clip: true);
                 if (pieces.Count == 0) break;
                 Count("prefab");
-                prefabs.Add(new {uid = Hex(p.Uid), unit = p.Model.ToString(), model = Def(unit, "model_desc"), variant = p.Variant.ToString(), look = p.Look.ToString(), pieces});
+                prefabs.Add(new {uid = Hex(p.Uid), unit = p.Model.ToString(), model = gameModels.Def(unit, "model_desc"), variant = p.Variant.ToString(), look = p.Look.ToString(), pieces});
                 break;
             }
             case MapModel m when m.Node is not null && Near(m.Node.Position, 30):
             {
                 string unit = "model." + m.Name;
-                string pmd = Def(unit, "model_desc");
-                if (pmd.Length == 0) {Count(Def(unit, "vegetation_model").Length > 0 ? "model_vegetation" : "model_no_desc");break;}
-                var model = Load(pmd);
+                string pmd = gameModels.Def(unit, "model_desc");
+                if (pmd.Length == 0) {Count(gameModels.Def(unit, "vegetation_model").Length > 0 ? "model_vegetation" : "model_no_desc");break;}
+                var model = gameModels.Load(pmd);
                 if (model is null) {Count("model_unreadable");break;}
                 var (pos, rot, scale) = (m.Node.Position, m.Node.Rotation, m.Scale);
                 var pieces = Pieces(model, m.Look.ToString(), m.Variant.ToString(), v => Vector3.Transform(v * scale, rot) + pos, clip: false);
                 Count("model");
-                models.Add(new {uid = Hex(m.Uid), source = "model_item", name = Def(unit, "name"), unit = m.Name.ToString(), model = pmd,
-                                collision = m.Collision, pmc = Def(unit, "model_coll"), base_z = pos.Y, pieces});
+                models.Add(new {uid = Hex(m.Uid), source = "model_item", name = gameModels.Def(unit, "name"), unit = m.Name.ToString(), model = pmd,
+                                collision = m.Collision, pmc = gameModels.Def(unit, "model_coll"), base_z = pos.Y, pieces});
                 break;
             }
             case Sign s when s.Node is not null && Near(s.Node.Position, 10):
             {
                 string unit = "sign." + s.Model;
-                string pmd = Def(unit, "model_desc");
-                var model = Load(pmd);
+                string pmd = gameModels.Def(unit, "model_desc");
+                var model = gameModels.Load(pmd);
                 if (model is null) {Count("sign_no_model");break;}
                 var (pos, rot) = (s.Node.Position, s.Node.Rotation);
                 var pieces = Pieces(model, s.Look.ToString(), s.Variant.ToString(), v => Vector3.Transform(v, rot) + pos, clip: false);
                 Count("sign");
-                models.Add(new {uid = Hex(s.Uid), source = "sign_item", name = Def(unit, "sign_name"), unit = s.Model.ToString(), model = pmd,
-                                collision = s.Collision, pmc = Def(unit, "model_coll"), dynamic = Def(unit, "dynamic") == "True", base_z = pos.Y, pieces});
+                models.Add(new {uid = Hex(s.Uid), source = "sign_item", name = gameModels.Def(unit, "sign_name"), unit = s.Model.ToString(), model = pmd,
+                                collision = s.Collision, pmc = gameModels.Def(unit, "model_coll"), dynamic = gameModels.Def(unit, "dynamic") == "True", base_z = pos.Y, pieces});
                 break;
             }
             case Curve c when c.Node is not null && c.ForwardNode is not null && (Near(c.Node.Position, c.Length) || Near(c.ForwardNode.Position, c.Length)):
@@ -243,8 +193,8 @@ foreach (var item in map.MapItems.Values.OrderBy(i => i.Uid))
                 var pts = Spline(t => c.InterpolateCurve(t).Position, c.Length);
                 if (!pts.Any(v => Near(v))) break;
                 Count("curve");
-                lines.Add(new {uid = Hex(c.Uid), source = "curve_item", name = Def(unit, "name"), unit = sub?.Model.ToString() ?? "", model = Def(unit, "model_desc"),
-                               collision = c.Collision, box = Box(Load(Def(unit, "model_desc"))), points = pts.Select(Ros).ToList()});
+                lines.Add(new {uid = Hex(c.Uid), source = "curve_item", name = gameModels.Def(unit, "name"), unit = sub?.Model.ToString() ?? "", model = gameModels.Def(unit, "model_desc"),
+                               collision = c.Collision, box = Box(gameModels.Load(gameModels.Def(unit, "model_desc"))), points = pts.Select(Ros).ToList()});
                 break;
             }
             case Buildings b when b.Node is not null && b.ForwardNode is not null && (Near(b.Node.Position, b.Length) || Near(b.ForwardNode.Position, b.Length)):
@@ -252,11 +202,11 @@ foreach (var item in map.MapItems.Values.OrderBy(i => i.Uid))
                 string unit = "bld_scheme." + b.Name;
                 var pts = Spline(t => b.InterpolateCurve(t).Position, b.Length);
                 if (!pts.Any(v => Near(v))) break;
-                var first = Linked(Def(unit, "models").Split(';')[0]);
-                string pmd = Def(first, "model_desc");
+                var first = GameModels.Linked(gameModels.Def(unit, "models").Split(';')[0]);
+                string pmd = gameModels.Def(first, "model_desc");
                 Count("buildings");
-                lines.Add(new {uid = Hex(b.Uid), source = "building_item", name = Def(unit, "name"), unit = b.Name.ToString(), model = pmd,
-                               collision = b.Collision, box = Box(Load(pmd)), points = pts.Select(Ros).ToList()});
+                lines.Add(new {uid = Hex(b.Uid), source = "building_item", name = gameModels.Def(unit, "name"), unit = b.Name.ToString(), model = pmd,
+                               collision = b.Collision, box = Box(gameModels.Load(pmd)), points = pts.Select(Ros).ToList()});
                 break;
             }
             case Road r when r.Node is not null && r.ForwardNode is not null && (Near(r.Node.Position, r.Length) || Near(r.ForwardNode.Position, r.Length)):
@@ -267,18 +217,18 @@ foreach (var item in map.MapItems.Values.OrderBy(i => i.Uid))
                 string look = "road." + r.RoadType;
                 object Side(RoadSide s, string side) => new
                 {
-                    template = Def(look, "template_" + side), template_box = Box(Load(Def(look, "template_" + side))),
+                    template = gameModels.Def(look, "template_" + side), template_box = Box(gameModels.Load(gameModels.Def(look, "template_" + side))),
                     left_edge_def = DefOf(s.LeftEdge.ToString()), right_edge_def = DefOf(s.RightEdge.ToString()),
                     variant = s.Variant.ToString(), look = s.Look.ToString(), left_edge = s.LeftEdge.ToString(), right_edge = s.RightEdge.ToString(),
                     sidewalk_size = s.Sidewalk.Size.ToString(), sidewalk_material = s.Sidewalk.Material.ToString(), shoulder_blocked = s.ShoulderBlocked,
                     railings = s.Railings.Models.Where(x => x.Model.ToString().Length > 0).Select(x => new
                     {
-                        model = x.Model.ToString(), offset = x.Offset, pmd = Def("railing." + x.Model, "model_desc"), box = Box(Load(Def("railing." + x.Model, "model_desc"))),
+                        model = x.Model.ToString(), offset = x.Offset, pmd = gameModels.Def("railing." + x.Model, "model_desc"), box = Box(gameModels.Load(gameModels.Def("railing." + x.Model, "model_desc"))),
                     }).ToList(),
                     models = (s.Models ?? []).Where(x => x is not null && x.Name.ToString().Length > 0).Select(x => new
                     {
-                        name = x.Name.ToString(), title = Def("model." + x.Name, "name"), distance = x.Distance, offset = x.Offset,
-                        pmd = Def("model." + x.Name, "model_desc"), box = Box(Load(Def("model." + x.Name, "model_desc"))),
+                        name = x.Name.ToString(), title = gameModels.Def("model." + x.Name, "name"), distance = x.Distance, offset = x.Offset,
+                        pmd = gameModels.Def("model." + x.Name, "model_desc"), box = Box(gameModels.Load(gameModels.Def("model." + x.Name, "model_desc"))),
                     }).ToList(),
                 };
                 roads.Add(new

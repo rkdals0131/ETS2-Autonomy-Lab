@@ -10,6 +10,7 @@
     <TruckLibDll Condition="'$(TruckLibDll)' == ''">$(MSBuildThisFileDirectory)../../sources/sk-zk_TruckLib-c42dbe4f2d6b/TruckLib/bin/Release/net10.0/TruckLib.dll</TruckLibDll>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../bridge/map_lane_provider/StaticMesh.cs" />
     <Reference Include="TruckLib">
       <HintPath>$(TruckLibDll)</HintPath>
     </Reference>

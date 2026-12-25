@@ -58,6 +58,10 @@ add_executable(yard_parking_test yard_parking_test.cpp)
 target_link_libraries(yard_parking_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/yard_synthetic.json")
 set_property(TEST yard_parking APPEND PROPERTY LABELS "합성 주차장에서 경로 생성과 후진 주차" "통합 시험" REQ-ETS-PARK REQ-ETS-PRECISION REQ-ETS-HITCH REQ-ETS-OBSTACLE REQ-ETS-REPLAN)
+# research/yard_parking의 실제 야드 비교(손으로 실행).
+add_executable(park_cases EXCLUDE_FROM_ALL "${CMAKE_CURRENT_SOURCE_DIR}/../research/yard_parking/park_cases.cpp")
+target_link_libraries(park_cases PRIVATE portable_autonomy_core)
+target_include_directories(park_cases PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # Yard library, maneuver executor and yard session (S38, docs/42 C8): unit tests and closed loops on
 # fixtures/yard_library (couple -> exit, park easy/medium/hard -> drop -> delivered, skips, the driver, a
 # failing plan, not delivered) over the shared plant tests/rig_plant.hpp. A folder of real C6 files runs

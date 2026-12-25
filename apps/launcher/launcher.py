@@ -514,9 +514,17 @@ def game_file_version(game):
         return ""
 
 
+YARD_INDEX_VERSION = 2   # map_lane_provider YardExport.IndexVersion
+
+
 def yard_library_ready(root, game_version):
-    """Whether the yard library of this game version is there (its index.json, written last)."""
-    return bool(game_version) and (Path(root) / game_version / "index.json").is_file()
+    """Whether the yard library of this game version is there (its index.json, written last) in the format the
+    planner reads."""
+    try:
+        index = json.loads((Path(root) / game_version / "index.json").read_text(encoding="utf-8"))
+        return bool(game_version) and index.get("version") == YARD_INDEX_VERSION
+    except (OSError, ValueError):
+        return False
 
 
 def yard_export_command(dotnet, provider, game, root):

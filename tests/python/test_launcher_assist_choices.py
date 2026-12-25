@@ -717,7 +717,9 @@ class YardModeTest(unittest.TestCase):
             self.assertFalse(launcher.yard_library_ready(root, "1.62.3.3"))
             (root / "1.62.3.3").mkdir()
             self.assertFalse(launcher.yard_library_ready(root, "1.62.3.3"))
-            (root / "1.62.3.3" / "index.json").write_text("{}", encoding="utf-8")
+            (root / "1.62.3.3" / "index.json").write_text('{"version": 1}', encoding="utf-8")
+            self.assertFalse(launcher.yard_library_ready(root, "1.62.3.3"))
+            (root / "1.62.3.3" / "index.json").write_text('{"version": 2}', encoding="utf-8")
             self.assertTrue(launcher.yard_library_ready(root, "1.62.3.3"))
             self.assertFalse(launcher.yard_library_ready(root, ""))
             self.assertEqual(launcher.game_file_version(root), "")   # no exe there

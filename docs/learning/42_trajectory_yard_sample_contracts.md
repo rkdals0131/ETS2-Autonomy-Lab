@@ -24,7 +24,8 @@ provider `--export-yard`가 회사 야드 하나를 JSON 하나로 냅니다(`fo
 |---|---|
 | `frame_id`, `created`, `game_version`, `company`, `city`, `company_item_uid`, `prefab_uid`, `descriptor`, `model`, `company_point`, `height_m` | 식별과 위치 |
 | `spots[]` | `index`, `uid`, `depot` load/unload, `difficulty` easy/medium/hard/rigid/null(Load), `trailer_length_m`(플래그 값 + 14 m, 무제한 null), `trailer_type`, `x, y, z`(자리 node = 게임 `target_placement*`, 트레일러 뒤끝 쪽 판정점), `yaw`(트레일러 뒤끝 → 코), provider 칸 `ppd_type` |
-| `outlines`, `obstacles`, `obstacle_colors`, `dropped_obstacles` | MapPoints 다각형. `Light` 색(아래 3비트)이 야드 바닥, 나머지가 장애물. 계획은 윤곽 밖과 장애물 안을 막힌 곳으로 봄. 울타리·기둥은 없음([41](../game/41_gt_inventory.md) D9). 장애물 색, 뺀 다각형(`points`, `color`, `why`: `spot`, `entrance`, `custom_spot`, `spot_box`(자리 상자 40 % 이상), `marker`) |
+| `outlines`, `obstacles`, `obstacle_colors`, `dropped_obstacles` | MapPoints 다각형. `Light` 색(아래 3비트)이 야드 바닥, 나머지가 장애물. 계획은 `outlines`만 쓰고 그 밖을 막힌 곳으로 봄. `obstacles`는 게임 UI 지도의 다각형이라 실제 물체와 다르며 계획에 쓰지 않음. 장애물 색, 뺀 다각형(`points`, `color`, `why`: `spot`, `entrance`, `custom_spot`, `spot_box`(자리 상자 40 % 이상), `marker`) |
+| `solids`, `solids_movable` | 트럭이 부딪히는 고정 물체와 부딪히면 밀리는 물체의 칸을 합친 상자 `[x0, y0, x1, y1]`(0.25 m 격자). 바닥 위 0.4–4.0 m의 충돌 면이며 바닥은 자리·접속 node·입구 차로 높이에서 0.25 m 안으로 이어지는 수평 면. 게임이 움직이는 문과 차단기는 뺌. 계획은 둘 다 장애물로 보고, 트럭이 지금 서 있는 자리만 비움. 이 칸이 없는 옛 파일은 읽지 않음 |
 | `entrances[]` | `x, y`(윤곽 위 점), `point`(후보), `yaw_in`(안으로), `yaw_in_by` outline/lanes, `how` node_joins_road/node_joins_prefab/prefab_exit, `node_uid`, `joins_uid`, `outline`, `outline_gap_m`(3 m 안에 없으면 10 m까지 넓힘), C8의 `lanes_in`·`lanes_out` |
 | `gates[]`, `triggers[]` | 윤곽 30 m 안의 `Gate`(`uid`, `x`, `y`, `yaw`, `type`, `model`), TriggerPoints(`action`, `x`, `y`, `range_m`, `manual`, `id`, `sphere`, `neighbors`). 계획에 안 씀 |
 | `marker` | 선택 화면 표시점 `{x, y, z, source}`: `comp_off`(prefab 모델 locator) 또는 `company_point`(대체, △). trigger와 무관 |

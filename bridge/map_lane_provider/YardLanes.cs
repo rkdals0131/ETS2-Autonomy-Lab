@@ -35,7 +35,8 @@ static partial class YardExport
     // point order), how it touches (node, way, dead_end, passes), its touching point's distance to the entrance (x, y),
     // the length of the way without lanes (way only) and whether every lane of it is on a drawn item.
     public record EntranceLane(string Lane, double Width, List<XY> Pts, List<string> Ids, string Touch, double Gap, double? Way, bool Drawn);
-    public record EntranceLanes(List<EntranceLane> In, List<EntranceLane> Out, int BranchesCut);
+    // Ground: points of the lanes at the entrance, with their height.
+    public record EntranceLanes(List<EntranceLane> In, List<EntranceLane> Out, int BranchesCut, List<YardSolid.Point> Ground);
 
     // ---- rules on plain data (the self test runs them on synthetic lanes) ----
 
@@ -337,7 +338,9 @@ static partial class YardExport
                     if (near.S < c.Length - .01) Add(lanesOut, l, near.S, true, "passes", null);
                 }
             if (Debug) Console.Error.WriteLine($"  entrance {i}: {lanesIn.Count} in, {lanesOut.Count} out ({string.Join(", ", lanesIn.Concat(lanesOut).Select(l => l.Touch).Distinct())})");
-            result.Add(new(lanesIn, lanesOut, cut));
+            var ids = lanesIn.Concat(lanesOut).SelectMany(l => l.Ids).ToHashSet();
+            var ground = graph.Lanes.Where(l => ids.Contains(l.Id)).SelectMany(l => l.Points).Where(p => XY.Distance(XY.Of(p), e.At) <= LaneSpanM).Select(p => new YardSolid.Point(p.X, -p.Z, p.Y)).ToList();
+            result.Add(new(lanesIn, lanesOut, cut, ground));
         }
         return result;
     }
