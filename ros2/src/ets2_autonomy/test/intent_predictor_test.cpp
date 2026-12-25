@@ -89,6 +89,27 @@ TEST(IntentPredictor,ThePlanNarrowsTheBranchesElseLineThenVelocity) {
     ASSERT_EQ(p.hypotheses.size(),1u);EXPECT_EQ(p.hypotheses[0].source,pr::Source::Intent);
 }
 
+/// @brief 트럭 도로가 x=0부터 (0, 100)을 중심으로 왼쪽으로 돈다. 왼쪽 4 m 차는 반지름 96 m, 마주 오는 왼쪽 8 m 차는
+/// 92 m의 원을 따라 그 간격을 지킨다. 40도로 비껴가는 차는 직진한다.
+TEST(IntentPredictor,TrafficAlongTheTrucksRoadKeepsItsDistanceToTheSide) {
+    std::vector<pr::Xy> road{{-50,0}};
+    for(int i=0;i<=180;++i) {const double a=i*std::numbers::pi/180;road.push_back({100*std::sin(a),100-100*std::cos(a)});}
+    pr::PredictContext ctx;ctx.road=&road;
+    pr::PredictSettings s;
+    const auto at=[&](double x,double y,double yaw,double speed,double t) {
+        pr::Actor car;car.id=5;car.front=5;car.x=x;car.y=y;car.yaw=yaw;car.speed=speed;car.length=4.5;car.width=2;
+        return pr::predict({car},ctx,s).hypotheses.at(0).boxes.at(std::size_t(t/s.dt_s));
+    };
+    const double quarter=96*std::numbers::pi/2;
+    const auto beside=at(-10,4,0,(10+quarter)/10,10);
+    EXPECT_NEAR(beside.x,96,.1);EXPECT_NEAR(beside.y,100,.3);
+    const auto oncoming=at(92,100,-std::numbers::pi/2,92*std::numbers::pi/2/10,10);
+    EXPECT_NEAR(oncoming.x,0,.3);EXPECT_NEAR(oncoming.y,8,.1);
+    const double yaw=40*std::numbers::pi/180;
+    const auto leaving=at(-10,4,yaw,10,10);
+    EXPECT_NEAR(leaving.x,-10+100*std::cos(yaw),1e-3);EXPECT_NEAR(leaving.y,4+100*std::sin(yaw),1e-3);
+}
+
 // Prefab 0xa: curve 1 (0, 0) to (10, 0); curve 2 a quarter circle about (10, 10) in 10 chords to (20, 10); curve 3
 // on to (20, 20); curve 4 from curve 1's end straight on to (30, 0). Prefab 0xb: curve 0 (20, 60) to (20, 80).
 /// @brief 이름 없는 연결 곡선에서도 누적 길이에 따라 차량 경로 추적

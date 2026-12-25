@@ -4,6 +4,8 @@
 // parked or farther than waiting_m (15 m) from the zone (PredictContext::zone, the space decided about),
 // a launch now at launch_mps2 (1.5 m/s^2, up to launch_max_mps) along the predictor's paths. A parked
 // vehicle (the GT's kind) gets Standing alone.
+// Where the known lines end, or without one, a vehicle going along the truck's road (PredictContext::road, either way,
+// within line_heading_deg) keeps its distance to the side of that road; any other goes straight on.
 // A vehicle on another level (lane_gap.hpp other_level, along the truck's heading) gets none; one that
 // cannot reach the zone within the horizon (its speed, or the launch) gets none either.
 // A standing vehicle with another standing vehicle ahead of it (held_gap_m, 10 m, between them, within the
@@ -72,6 +74,7 @@ struct PredictContext {          // what is there; the rest stays empty
     // The intent predictor: lines' prefab and curve (one each; SceneSpace::junction_tags) and the plans.
     const std::vector<LineTag>* line_tags=nullptr;
     const PlannedPaths* planned=nullptr;
+    const std::vector<Xy>* road=nullptr;     // the lane path the truck follows, from behind the rig on
     double ego_z=NAN,grade=NAN;  // another level left out (lane_gap.hpp's other_level)
     // Beyond docs/43:
     double ego_x=NAN,ego_y=NAN,ego_yaw=NAN;   // other_level's distance along the truck's heading
@@ -143,12 +146,15 @@ struct Route {
         return out;
     }
 };
+// On from the route's end (heading yaw): beside road when it goes along it, then or else straight.
+void onward(Route& r,double yaw,const std::vector<Xy>* road,double heading_deg);
 inline Route straight(double x,double y,double yaw) {Route r;r.add({x,y});r.add({x+std::cos(yaw)*1000,y+std::sin(yaw)*1000});return r;}
 // Branches of a line predictor: the lines the vehicle is on or heads into (the header's rule).
-std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std::vector<Xy>>& lines,const PredictSettings& s);
+std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std::vector<Xy>>& lines,const PredictSettings& s,
+                                            const std::vector<Xy>* road=nullptr);
 // The route along a vehicle's plan (the header's intent rule) and the line it starts on or heads into; none: line -1.
 std::pair<Route,int> plan_route(const Actor& a,const std::vector<PlannedPart>& plan,const std::vector<std::vector<Xy>>& lines,
-                                const std::vector<LineTag>& tags,const PredictSettings& s);
+                                const std::vector<LineTag>& tags,const PredictSettings& s,const std::vector<Xy>* road=nullptr);
 } // namespace detail
 
 Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,const PredictSettings& s);

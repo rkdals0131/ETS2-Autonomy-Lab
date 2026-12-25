@@ -419,6 +419,9 @@ void Turns::decide_conflict(const LanePath& lane,Conflict& c,double la,double en
         if(std::isfinite(st.trailer[0][0])) for(const auto& q:st.trailer) zone.push_back(q);
     }
     ctx.zone=&zone;
+    std::vector<Xy> road=lane.rear_points;
+    for(const auto& q:lane.points) road.push_back({q.x,q.y});
+    ctx.road=&road;
     const auto pred=prediction::predict(actors,ctx,*ps);
     prediction::SpeedInputs si;
     si.accel_now_mps2=std::isfinite(in.accel)?in.accel:0;

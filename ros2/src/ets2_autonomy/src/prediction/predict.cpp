@@ -3,7 +3,39 @@
 
 namespace prediction::detail {
 
-std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std::vector<Xy>>& lines,const PredictSettings& s) {
+void onward(Route& r,double yaw,const std::vector<Xy>* road,double heading_deg) {
+    const Xy from=r.p.back();
+    if(road && road->size()>=2) {
+        const auto& w=*road;
+        double best=INFINITY,side=0;std::size_t seg=0;bool inside=false;
+        for(std::size_t i=0;i+1<w.size();++i) {
+            const double dx=w[i+1][0]-w[i][0],dy=w[i+1][1]-w[i][1],l=std::hypot(dx,dy);
+            if(!(l>0)) continue;
+            const double u=((from[0]-w[i][0])*dx+(from[1]-w[i][1])*dy)/(l*l),t=std::clamp(u,0.0,1.0);
+            const double d=std::hypot(from[0]-w[i][0]-t*dx,from[1]-w[i][1]-t*dy);
+            if(d>=best) continue;
+            best=d;seg=i;side=((from[1]-w[i][1])*dx-(from[0]-w[i][0])*dy)/l;
+            inside=(i>0 || u>=0) && (i+2<w.size() || u<=1);
+        }
+        const auto dir=[&](std::size_t i){return std::atan2(w[i+1][1]-w[i][1],w[i+1][0]-w[i][0]);};
+        const double along=inside?std::cos(dir(seg)-yaw):0,limit=std::cos(heading_deg*std::numbers::pi/180);
+        if(std::abs(along)>=limit) {
+            const int step=along>0?1:-1;
+            for(std::ptrdiff_t i=std::ptrdiff_t(seg)+(step>0?1:0);i>=0 && i<std::ptrdiff_t(w.size());i+=step) {
+                const auto k=std::size_t(i);
+                const double a=dir(k?k-1:0),b=dir(std::min(k,w.size()-2)),h=std::atan2(std::sin(a)+std::sin(b),std::cos(a)+std::cos(b));
+                const Xy q{w[k][0]-std::sin(h)*side,w[k][1]+std::cos(h)*side};
+                // Inside a bend tighter than the distance to the side the points would run backwards.
+                if(step*((q[0]-r.p.back()[0])*std::cos(h)+(q[1]-r.p.back()[1])*std::sin(h))>0) r.add(q);
+            }
+            const double h=dir(step>0?w.size()-2:0);
+            yaw=step>0?h:h+std::numbers::pi;
+        }
+    }
+    r.add({r.p.back()[0]+std::cos(yaw)*1000,r.p.back()[1]+std::sin(yaw)*1000});
+}
+
+std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std::vector<Xy>>& lines,const PredictSettings& s,const std::vector<Xy>* road) {
     std::vector<std::pair<Route,int>> out;
     const double cos_max=std::cos(s.line_heading_deg*std::numbers::pi/180);
     const double c=std::cos(a.yaw),sn=std::sin(a.yaw);
@@ -23,7 +55,7 @@ std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std:
         if(best<=s.line_match_m && !at_start && !at_end && std::cos(dir(seg)-a.yaw)>=cos_max) {
             Route r;r.add({a.x,a.y});
             for(std::size_t i=seg+1;i<l.size();++i) r.add(l[i]);
-            const double h=dir(l.size()-2);r.add({l.back()[0]+std::cos(h)*1000,l.back()[1]+std::sin(h)*1000});
+            onward(r,dir(l.size()-2),road,s.line_heading_deg);
             out.emplace_back(std::move(r),int(li));
             continue;
         }
@@ -32,7 +64,7 @@ std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std:
         if(ahead>=0 && ahead<=s.line_ahead_m && lateral<=s.line_match_m && std::cos(dir(0)-a.yaw)>=cos_max) {
             Route r;r.add({a.x,a.y});
             for(const auto& q:l) r.add(q);
-            const double h=dir(l.size()-2);r.add({l.back()[0]+std::cos(h)*1000,l.back()[1]+std::sin(h)*1000});
+            onward(r,dir(l.size()-2),road,s.line_heading_deg);
             out.emplace_back(std::move(r),int(li));
         }
     }
@@ -40,7 +72,7 @@ std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std:
 }
 
 std::pair<Route,int> plan_route(const Actor& a,const std::vector<PlannedPart>& plan,const std::vector<std::vector<Xy>>& lines,
-                                const std::vector<LineTag>& tags,const PredictSettings& s) {
+                                const std::vector<LineTag>& tags,const PredictSettings& s,const std::vector<Xy>* road) {
     const std::size_t n=std::min(lines.size(),tags.size());
     const auto usable=[&](std::size_t i) {return i<n && lines[i].size()>=2;};
     const auto joined=[&](int i,int j) {return lines[std::size_t(i)].back()==lines[std::size_t(j)].front();};
@@ -110,8 +142,7 @@ std::pair<Route,int> plan_route(const Actor& a,const std::vector<PlannedPart>& p
         for(;i<l.size();++i) r.add(l[i]);
     }
     const auto& last=lines[std::size_t(chain.back().line)];
-    const double h=std::atan2(last.back()[1]-last[last.size()-2][1],last.back()[0]-last[last.size()-2][0]);
-    r.add({last.back()[0]+std::cos(h)*1000,last.back()[1]+std::sin(h)*1000});
+    onward(r,std::atan2(last.back()[1]-last[last.size()-2][1],last.back()[0]-last[last.size()-2][0]),road,s.line_heading_deg);
     return {std::move(r),chain[start].line};
 }
 
@@ -155,6 +186,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         }
         return b;
     };
+    const auto unmapped=[&](const Actor& a) {detail::Route r;r.add({a.x,a.y});detail::onward(r,a.yaw,c.road,s.line_heading_deg);return r;};
     const auto launches=[&](const Actor& a) {
         return a.kind!=ParkedKind && !(a.stopped_s>s.launch_until_s) && (zr<0 || zone_distance(a)-a.length/2<=s.waiting_m);
     };
@@ -172,7 +204,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         }
         return out;
     };
-    // How far each vehicle gets by box k at most, along its heading behind the ones ahead of it.
+    // How far each vehicle gets by box k at most, along its way behind the ones ahead of it.
     std::map<std::uint64_t,std::vector<double>> farthest;
     const std::function<const std::vector<double>&(const Actor&)> reach_of=[&](const Actor& a) -> const std::vector<double>& {
         if(const auto it=farthest.find(a.id);it!=farthest.end()) return it->second;
@@ -182,7 +214,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         const double v=speed_of(a);
         std::vector<double> free(own.size());
         for(int k=0;k<=steps;++k) {const double t=k*out.dt_s;free[std::size_t(k)]=v>=s.stopped_mps?v*t:launches(a)?launch_s(t):0;}
-        const auto ahead=ahead_on(a,detail::straight(a.x,a.y,a.yaw));
+        const auto ahead=ahead_on(a,unmapped(a));
         if(ahead.actor) {
             const auto& limit=reach_of(*ahead.actor);
             for(std::size_t k=0;k<free.size();++k) free[k]=std::min(free[k],ahead.room+limit[k]);
@@ -238,13 +270,13 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         if(intent && c.lines && c.line_tags && c.planned && a.kind!=TrailerKind) {
             const auto it=c.planned->find(a.front?a.front:a.id);
             if(it!=c.planned->end()) {
-                auto route=detail::plan_route(a,it->second,*c.lines,*c.line_tags,s);
+                auto route=detail::plan_route(a,it->second,*c.lines,*c.line_tags,s,c.road);
                 if(route.second>=0) {paths.push_back(std::move(route));planned=true;}
             }
         }
-        if(!planned && (s.predictor=="line" || intent) && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
+        if(!planned && (s.predictor=="line" || intent) && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s,c.road);
         const Source source=planned?Source::Intent:paths.empty()?Source::Velocity:Source::Line;
-        if(paths.empty()) paths.emplace_back(detail::straight(a.x,a.y,a.yaw),-1);
+        if(paths.empty()) paths.emplace_back(unmapped(a),-1);
         for(const auto& [route,line]:paths) {
             const auto ahead=ahead_on(a,route);
             const auto* limit=ahead.actor?&reach_of(*ahead.actor):nullptr;
