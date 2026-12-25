@@ -499,6 +499,31 @@ DestinationStopDecision arrive(const planning::World& w,const DestinationStopDec
 }
 } // namespace
 
+/// @brief GPS가 입구에서 끝나도 서비스 차로의 끝까지 저속으로 진행하고 그 자리에서 정지한다.
+/// [차로](../src/control/path_following.hpp) [정지선](../src/planning/destination_stop.cpp) [저속 구역](../src/planning/low_speed_zone.hpp)
+TEST(DestinationStop,ServiceLaneBeyondTheGpsPin) {
+    auto w=destination_world();
+    w.lane_end_reason="route_end";
+    nlohmann::json data={{"frame_id","world"},{"lane_width_m",4.5},{"path_id",2},{"start_s",20.},
+                         {"end_reason","route_end"},{"points",{{0.,0.},{500.,0.},{700.,0.}}},
+                         {"events",{{{"type","service_stop"},{"s",720.}}}}};
+    w.path_s=20;
+    w.lane=LanePath::of_data(data);
+    const auto d=arrive(w);
+    ASSERT_TRUE(d.stop);
+    EXPECT_DOUBLE_EQ(d.s,720);
+    EXPECT_DOUBLE_EQ(d.remaining_m,700);
+    EXPECT_TRUE(planning::zone_at(planning::zone_map(w,{}),720,700,0).in);
+    w.x=690;w.path_s=710;
+    const auto near=arrive(w,d);w.route_goal.reset();
+    EXPECT_DOUBLE_EQ(arrive(w,near).s,720);
+    // Without a service event the original GPS projection still applies.
+    data["events"]=nlohmann::json::array();
+    w=destination_world();w.path_s=20;w.lane=LanePath::of_data(data);
+    EXPECT_DOUBLE_EQ(arrive(w).s,520);
+    EXPECT_FALSE(planning::zone_at(planning::zone_map(w,{}),720,700,0).in);
+}
+
 /// @brief 목적지 좌표가 없을 때 마지막 경로점 선택
 TEST(RouteFile,TheGoalOrTheLastPoint) {
     auto r=planning::route_goal_from_json(nlohmann::json::parse(R"({"source":"game","goal":[10,20],"polyline":[[0,0,1],[5,5,1],[9,19,1]]})"));

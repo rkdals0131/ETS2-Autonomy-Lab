@@ -118,6 +118,7 @@ static class FollowCheck
                   (rewalk.BoothAhead(rewalk.StartS) is not null) == (arm == 1),
                   $"de_2x00a {p.Clock} offset {at.distance:F2} m, occupied arm {actual?.SemaphoreId}");
         }
+        ServiceLanes(world, Check);
         foreach (var fixture in fixtures)
         {
             Console.WriteLine($"fixture {fixture}");
@@ -127,6 +128,42 @@ static class FollowCheck
         }
         Console.WriteLine($"follow selftest: {checks - failures}/{checks} passed");
         return failures == 0 ? 0 : 1;
+    }
+
+    // The GPS polyline ends on the access road. The published stop must be inside the
+    // facility, and a new lane from the stopped tractor must join the road beyond it.
+    static void ServiceLanes(World world, Action<bool, string> check)
+    {
+        foreach (var (kind, pose, road, gate, goal, stop) in new[] {
+            ("gas_station", new Pose(-30097.45, -36035.844, 32.89, Math.PI, "Montpellier"),
+                "4c36969a2070001", "673d90e5d3b0000", new Vector2(-30203.688f, -35977.902f), new Vector2(-30203.275f, -35977.902f)),
+            ("parking", new Pose(24893.29, -11696.35, 54, .403, "Bratislava"),
+                "2935df7390cc91", "2935dfd040cc92", new Vector2(25009.977f, -11663.273f), new Vector2(25003.803f, -11656.043f))})
+        {
+            world.Require([pose.Position], 1000);
+            var node = world.Map.Nodes[Convert.ToUInt64(gate, 16)];
+            var access = (TruckLib.ScsMap.Road)world.Map.MapItems[Convert.ToUInt64(road, 16)];
+            var start = access.Node.Uid == node.Uid ? access.ForwardNode : access.Node;
+            world.Route = UseRoute(JsonSerializer.SerializeToElement(new {
+                goal = new[] {goal.X, goal.Y}, polyline = new[] {new[] {pose.X, pose.Y}, new double[] {node.Position.X, -node.Position.Z}},
+                items = new[] {new {kind = "road", uid = road, entry_node = start.Uid.ToString("x"), exit_node = gate}}
+            }));
+            var lane = Lane(world, pose, 500);
+            JsonElement file = default;
+            lane.Write("lane", 1, publish: (key, data) => {if (key == "lane") file = JsonSerializer.SerializeToElement(data);});
+            var last = lane.Points[^1];
+            check(lane.EndReason == "route_end" && double.Hypot(last.X - stop.X, last.Y - stop.Y) < lane.Width / 2 &&
+                file.GetProperty("events").EnumerateArray().Any(e => e.GetProperty("type").GetString() == "service_stop" &&
+                    e.GetProperty("kind").GetString() == kind && e.GetProperty("s").GetDouble() == lane.EndS),
+                $"{pose.Clock} {kind} beyond the access road ({last.X:F2}, {last.Y:F2}, {lane.EndReason})");
+            world.Route = null;
+            double s = lane.EndS - 4.658 - 2; // drive axle to front bumper, then the stop margin
+            var (x, y) = lane.At(s);
+            var (dx, dy) = lane.Direction(s);
+            var departure = Lane(world, new Pose(x, y, pose.Z, Math.Atan2(dy, dx), pose.Clock), 500);
+            check(departure.Pieces.FirstOrDefault().Uid == lane.EndSite?.Prefab && departure.Pieces.Count > 1,
+                $"{pose.Clock} joins the road again from the service lane");
+        }
     }
 
     static RouteGuide UseRoute(JsonElement route)

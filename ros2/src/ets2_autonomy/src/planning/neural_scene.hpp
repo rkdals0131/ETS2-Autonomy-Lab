@@ -315,7 +315,11 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
                              {"headway_s",1.0},{"lead_s",predict.margin_s},{"margin_max_s",predict.margin_max_s}};
     // 정지 판단이 사용한 GPS 구간에서 목적지까지 남은 거리.
     scene["goal"]=nullptr;
-    if(w.route_goal && w.route_goal->polyline.size()>=2) {
+    if(w.lane && w.lane->service_stop && !w.lane->points.empty()) {
+        const auto& end=w.lane->points.back();
+        const auto g=local(end.x,end.y);
+        scene["goal"]={{"d_m",round_to(std::max(0.,w.lane->start_s+end.s-w.path_s),.1)},{"x",g[0]},{"y",g[1]}};
+    } else if(w.route_goal && w.route_goal->polyline.size()>=2) {
         const double d_m=route_remaining(w,ego.x,ego.y);
         const auto g=local(w.route_goal->goal[0],w.route_goal->goal[1]);
         if(std::isfinite(d_m) && finite_point(g)) scene["goal"]={{"d_m",round_to(d_m,.1)},{"x",g[0]},{"y",g[1]}};

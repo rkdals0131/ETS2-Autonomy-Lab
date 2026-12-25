@@ -1,9 +1,7 @@
 using TruckLib.ScsMap;
 
-// Where the lane ends at a site or a ferry (P1-14, fourth drive 2026-12-01, README "하적장과 페리 터미널"). A site is
-// a prefab with a company, service (gas station, service station, truck dealer, parking, recruitment agency, weigh
-// station) or garage item; the lane does not drive into one it has no truck curves through, nor into one where the
-// route ends: it ends at its entry node. A ferry entrance prefab ends the lane as before.
+// A destination with a truck path through a service spot ends on that path. Company yards,
+// ferries and sites without an accessible service spot keep their entry as the handover point.
 // The game also draws ways no road is drawn for: road looks with invisible: true ("invis road 1" blke40, blke_40 and
 // five more on 1.62.3.3; 2,654 roads, 114 km, none with AI traffic) and the /invis/ prefabs joining them. They are GPS
 // lines across terminals, yards, plazas and border crossings. Where such a way leads only into a ferry or a site, the
@@ -14,6 +12,7 @@ record SiteInfo(string Kind, ulong Prefab, string? Name, string? City, ulong Nod
     // Kind: company, gas_station, service_station, truck_dealer, parking, recruitment, weigh_station, garage (a site
     // prefab), ferry or train (a ferry entrance prefab; Name its port), yard (a way without drawn roads that ends
     // nowhere). Prefab 0 for a yard and for a ferry known only from the route's gap.
+    public ServiceStop? Stop {get; init;}
     public object Json() => new {kind = Kind, prefab = Prefab == 0 ? null : Prefab.ToString("x"), name = Name, city = City, node = Node.ToString("x")};
     public string Describe() => $"{Kind}{(Name is null ? "" : " " + Name)}{(City is null ? "" : " " + City)}{(Prefab == 0 ? "" : $" prefab {Prefab:x}")} at node {Node:x}";
 }

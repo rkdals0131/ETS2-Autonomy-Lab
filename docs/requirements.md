@@ -254,6 +254,8 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 직접 제어의 첫 유효 관측에서 전방 관측 범위 밖 출구를 위한 새 점등은 정책 응답을 한 주기 기다린다. 다음 주기까지 응답이 없으면 규칙이 점등한다. 관측 범위 안의 필수 출구, 운전자의 신호, 진행 중인 변경, 교차로 회전 신호와 부스 접근 시 규칙 제어는 유지한다.
 
+[주유소·쉼터·계근대의 목적지](../bridge/map_lane_provider/ServiceStop.cs)는 현재 차로에서 트럭이 진입해 자리를 거쳐 나갈 수 있는 경우에만 [차로](../bridge/map_lane_provider/Program.cs)를 그 자리까지 잇는다. 목적지에 가장 가까운 종류의 자리 중 도달할 수 있는 곳을 거리순으로 고른다. 주차 활성 구역이 있으면 그 안에서 멈출 지점을 찾는다. [저속 구역](../ros2/src/ets2_autonomy/src/planning/low_speed_zone.hpp)과 정지점은 차로 끝까지 이어진다. 회사는 계속 입구에서 야드 주행으로 넘긴다.
+
 [차량별 경로 추적](../ros2/src/ets2_autonomy/src/planning/planner_core.hpp)은 입체 교차점에서 경로 순서를 유지한다. [목적지 정지점](../ros2/src/ets2_autonomy/src/planning/destination_stop.cpp)과 정책은 같은 잔여 거리를 사용한다. 차로 변경 없이 도달할 수 있는 다음 출구를 구간별로 표시하고, 필요한 출구를 놓친 차로에는 그 너머의 목적지 정지선을 두지 않는다. 도시 SIL에서 차량이 실제로 위치한 [교통 차로](../apps/sim/src/city/graph.hpp)를 확인할 때 제어 차로와의 거리를 도로 이탈로 세지 않는다. 차로가 어긋나 이어지는 지점에서는 [지도 규격](game/37_lane_graph_file.md)에 따라 [진입로별 중심선](../apps/sim/src/city/graph.cpp)을 사용한다.
 
 [주변 차량](../apps/sim/src/city/city_traffic.cpp)이 `next_offset_m`이 지정된 이음을 통과할 때 차체 앞뒤, 회전 속도 상한과 점유 예측은 지나온 진입 차로와 앞으로 지날 분기에 맞는 연결선을 따른다. 같은 교차로로 들어오는 다른 진입로는 각자의 중심선을 유지한다.

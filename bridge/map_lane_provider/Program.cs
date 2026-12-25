@@ -265,7 +265,7 @@ sealed class FollowState(World world, string output, double distance, double sce
             // reads a changed file.
             bool routeChanged = world.Route?.Refresh() == true;
             RollingLane? rewalked = null, former = null;
-            if (routeChanged && world.Route!.Count > 0 && rolling is not null && rolling.Holds(projection))
+            if (routeChanged && (world.Route!.Count > 0 || world.Route.Last is not null) && rolling is not null && rolling.Holds(projection))
                 rewalked = RollingLane.RouteRewalk(world, rolling, projection, placement.position, placement.forward, pathId + 1, distance);
             if (rolling is not null && projection.distance > rolling.Width * .75 && rolling.Holds(projection) && rolling.TurnAt(projection.s) is {} turn && held != (rolling.PathId, turn.Prefab))
             {
@@ -776,6 +776,7 @@ sealed class World : IDisposable
     public bool Invisible(Prefab prefab) => prefab.Ferry is null && !prefab.IsFerryEntrance && DescriptorPath(prefab)?.Contains("/invis/", StringComparison.OrdinalIgnoreCase) == true;
     public bool Invisible(IMapObject? item) => item switch {Road r => Invisible(r), Prefab p => Invisible(p), _ => false};
     // The site a prefab is (its company, service or garage item; Sites.cs), null for other prefabs.
+    public IReadOnlyList<Service> Services(Prefab prefab) => index.Services(prefab.Uid);
     public (string Kind, string? Name, string? City)? Site(Prefab prefab) => index.Site(prefab.Uid);
     // Roads and prefabs of the current map by cell (YardExport's search for traffic near a yard).
     public ItemIndex Index => index;
@@ -1217,6 +1218,8 @@ sealed class ItemIndex
     readonly Dictionary<(int, int), List<Road>> roads = new();
     readonly Dictionary<(int, int), List<Prefab>> prefabs = new();
     // Site prefabs by uid (Sites.cs): the company, service or garage item on them (a company wins).
+    readonly Dictionary<ulong,List<Service>> services = new();
+    public IReadOnlyList<Service> Services(ulong uid) => services.TryGetValue(uid, out var list) ? list : [];
     readonly Dictionary<ulong, (string Kind, string? Name, string? City)> sites = new();
     public (string Kind, string? Name, string? City)? Site(ulong prefab) => sites.TryGetValue(prefab, out var s) ? s : null;
     static (int, int) Key(float x, float z) => ((int)MathF.Floor(x / Cell), (int)MathF.Floor(z / Cell));
@@ -1228,7 +1231,10 @@ sealed class ItemIndex
             switch (item)
             {
                 case Company c when c.Prefab is not null: index.sites[c.Prefab.Uid] = ("company", c.CompanyName.ToString(), c.CityName.ToString());break;
-                case Service s when s.Prefab is not null: index.sites.TryAdd(s.Prefab.Uid, (Sites.ServiceKind(s.ServiceType), null, null));break;
+                case Service s when s.Prefab is not null:
+                    index.sites.TryAdd(s.Prefab.Uid, (Sites.ServiceKind(s.ServiceType), null, null));
+                    if (!index.services.TryGetValue(s.Prefab.Uid, out var services)) index.services[s.Prefab.Uid] = services = [];
+                    services.Add(s);break;
                 case Garage g when g.Prefab is not null: index.sites.TryAdd(g.Prefab.Uid, ("garage", null, null));break;
                 case FuelPump f when f.Prefab is not null: index.sites.TryAdd(f.Prefab.Uid, ("gas_station", null, null));break;
             }
@@ -1506,6 +1512,12 @@ sealed class LaneWalker
             MapLog.Error.WriteLine($"{where}: the route ends here; its end ({end.X:F1}, {end.Y:F1}) is {distance:F1} m from the lane{(distance > 20 ? "" : " at its start")}: the lane goes on");
             return;
         }
+        // A GPS route can end at the access node rather than name the service prefab.
+        if (world.Map.Nodes.TryGetValue(exit, out var gate) && Other(gate, uid) is Prefab next &&
+            Sites.Of(world, next, exit) is {} facility && ServiceStop.Supports(facility.Kind) &&
+            (best == sink.Count - 1 || Vector2.Distance(end, Lane.Flat(gate.Position)) <= Lane.JoinTolerance) &&
+            PrefabView.Of(world, next) is {} v && next.Nodes.FindIndex(n => n.Uid == exit) is int entry and >= 0 &&
+            v.D.Nodes[v.Ppd(entry)].InputLines.Any(v.Valid)) return;
         sink.RemoveRange(best + 1, sink.Count - best - 1);
         pendingEnd = "route_end";
         // The route ends at the entry of a site or ferry (a game route to a company ends at the depot prefab's node).
@@ -1640,33 +1652,42 @@ sealed class LaneWalker
         if (next is Prefab prefab) return CrossPrefab(prefab, node, sink, events);
         return End("unsupported_item");
     }
+    // The same join is required when choosing a service spot and when driving out of it.
+    (string? Error, (LaneGeometry, bool, float, int[], double[], int, double) Connection)
+        RoadConnection(Road road, INode node, Vector3 position, Vector2 direction, int laneRank)
+    {
+        bool nextIncreasing = road.Node.Uid == node.Uid;
+        if (!nextIncreasing && road.ForwardNode.Uid != node.Uid) return ("ambiguous", default);
+        LaneGeometry geometry;
+        try {geometry = world.Geometry(road);} catch (InvalidOperationException) {return ("unsupported_road", default);}
+        float t = nextIncreasing ? 0 : 1;
+        var lanes = geometry.Lanes(nextIncreasing);
+        if (lanes.Length == 0) return ("direction_change", default);
+        var distances = lanes.Select(i => (double)Vector2.Distance(Lane.Flat(Lane.Point(road, t, geometry.Centers[i])), Lane.Flat(position))).ToArray();
+        int pick = Array.IndexOf(distances, distances.Min());
+        if (distances[pick] > Lane.JoinTolerance)
+        {
+            pick = Math.Clamp(laneRank, 0, lanes.Length - 1);
+            if (distances[pick] > Lane.RankStepLimit)
+            {
+                MapLog.Error.WriteLine($"{road.RoadType}: lane at rank {pick} {distances[pick]:F2} m from the lane end [{geometry.Describe()}]");
+                return ("lane_ends", default);
+            }
+        }
+        var tangent = Vector3.Transform(-Vector3.UnitZ, road.InterpolateCurve(t).Rotation);
+        double turn = Lane.Turn(direction, Lane.Flat(nextIncreasing ? tangent : -tangent));
+        if (turn > Lane.JoinTurnLimit) return ("lane_ends", default);
+        return (null, (geometry, nextIncreasing, t, lanes, distances, pick, turn));
+    }
     // The lane continues on the next road's same-direction lane that starts at this lane's
     // end. Where lane offsets or the median change between looks, no lane starts within
     // 0.5 m: the lane at the same rank from the left continues, and the step (up to 6 m)
     // is blended. A lane change never happens here.
     bool? EnterRoad(Road road, INode node, List<Vector3> sink)
     {
-        bool nextIncreasing = road.Node.Uid == node.Uid;
-        if (!nextIncreasing && road.ForwardNode.Uid != node.Uid) return End("ambiguous");
-        LaneGeometry geometry;
-        try {geometry = world.Geometry(road);} catch (InvalidOperationException) {return End("unsupported_road");}
-        float t = nextIncreasing ? 0 : 1;
-        var lanes = geometry.Lanes(nextIncreasing);
-        if (lanes.Length == 0) return End("direction_change");
-        var distances = lanes.Select(i => (double)Vector2.Distance(Lane.Flat(Lane.Point(road, t, geometry.Centers[i])), Lane.Flat(frontier))).ToArray();
-        int pick = Array.IndexOf(distances, distances.Min());
-        if (distances[pick] > Lane.JoinTolerance)
-        {
-            pick = Math.Clamp(rank, 0, lanes.Length - 1);
-            if (distances[pick] > Lane.RankStepLimit)
-            {
-                MapLog.Error.WriteLine($"{road.RoadType}: lane at rank {pick} {distances[pick]:F2} m from the lane end [{geometry.Describe()}]");
-                return End("lane_ends");
-            }
-        }
-        var tangent = Vector3.Transform(-Vector3.UnitZ, road.InterpolateCurve(t).Rotation);
-        double turn = Lane.Turn(heading, Lane.Flat(nextIncreasing ? tangent : -tangent));
-        if (turn > Lane.JoinTurnLimit) return End("lane_ends");
+        var (error, connection) = RoadConnection(road, node, frontier, heading, rank);
+        if (error is not null) return End(error);
+        var (geometry, nextIncreasing, t, lanes, distances, pick, turn) = connection;
         if (!Visit(road.Uid, nextIncreasing ? 1 : 0)) return End("loop");
         var start = Lane.Point(road, t, geometry.Centers[lanes[pick]]);
         if (distances[pick] > Lane.JoinTolerance) {gap = frontier - start;++Blends;MaxBlend = Math.Max(MaxBlend, distances[pick]);MapLog.Error.WriteLine($"{roadType}->{road.RoadType}: lane step {distances[pick]:F2} m blended, rank {rank}");}
@@ -1707,15 +1728,14 @@ sealed class LaneWalker
         // Restored when the route lookahead loads sectors and the step starts over.
         int startCurve = prefabCurve;var startHeading = heading;
         var view = PrefabView.Of(world, prefab);
-        // A site (company yard, service, garage; Sites.cs) entered from a node: the lane ends at its entry when
-        // the route ends there or in it, or when no truck curve leads in (it used to cross one without curves straight
-        // through to its other node, or end inside it). Truck curves through a site the route passes are followed.
-        if (node is not null && world.Site(prefab) is not null)
+        var site = Sites.Of(world, prefab, node?.Uid ?? 0);
+        bool routeEnds = world.Route is {Last: {} last} && (last.Uid == prefab.Uid || last.Exit == node?.Uid);
+        bool service = routeEnds && site is not null && ServiceStop.Supports(site.Kind);
+        if (node is not null && site is not null)
         {
-            bool routeEnds = world.Route is {Last: {} last} && (last.Uid == prefab.Uid || last.Exit == node.Uid);
             int at = prefab.Nodes.FindIndex(x => x.Uid == node.Uid);
             bool truckWay = view is not null && at >= 0 && view.D.Nodes[view.Ppd(at)].InputLines.Any(view.Valid);
-            if (routeEnds || !truckWay) return EndAt(Sites.Of(world, prefab, node.Uid)!, routeEnds, $"prefab {prefab.Model} {prefab.Uid:x} ({(truckWay ? "truck curves" : view is null ? "no curves" : "no truck curve in")}{(routeEnds ? ", the route ends there" : "")})");
+            if (!truckWay || routeEnds && !service) return EndAt(site, routeEnds, $"prefab {prefab.Model} {prefab.Uid:x}");
         }
         if (view is null)
         {
@@ -1794,6 +1814,7 @@ sealed class LaneWalker
         int entryRank = node is null ? 0 : Rank(Left(Lane.Flat(view.Point(start, 0)), entryPoint, heading), entryOffsets);
         var options = exits.SelectMany(e => paths.Where(p => p.start == start && p.exit == e.k)
             .Select(p => (exit: e, path: p, shift: node is null ? 0 : Math.Abs(Rank(e.offsets[p.curves[^1]], e.offsets.Values) - entryRank)))).ToList();
+        if (options.Count == 0 && service && node is not null) return EndAt(site!, true, "no exit from");
         if (options.Count == 0) {MapLog.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: curve {start} reaches no exit [{Describe()}]");return End("prefab_no_exit");}
         // Paths the game closes to the player (PlayerLimiters.cs): a limiter building across the
         // path or across the lane it leads into within 15 m past the exit node (walls stand at the
@@ -1846,7 +1867,22 @@ sealed class LaneWalker
         // A path starting inside the prefab takes the route's pass of it whose exit its curve reaches
         // (a route back through a roundabout passes the prefabs before it twice).
         bool Reaches(ulong exitNode) => options.Any(o => prefab.Nodes[view.MapIndex(o.exit.k)].Uid == exitNode);
-        if (world.Route?.Exit(prefab.Uid, node?.Uid, node is null ? Reaches : null) is ulong routeNode && prefab.Nodes.FindIndex(x => x.Uid == routeNode) is int routeIndex and >= 0)
+        ServiceStop? stop = null;
+        if (service && world.Route?.Goal is Vector2 goal)
+        {
+            var throughPaths = legal.Where(o =>
+            {
+                int lastCurve = o.path.curves[^1];
+                var exit = prefab.Nodes[view.MapIndex(o.exit.k)];
+                int exitLane = Rank(o.exit.offsets[lastCurve], o.exit.offsets.Values);
+                return o.exit.item is Prefab || o.exit.item is Road road &&
+                    RoadConnection(road, exit, view.Point(lastCurve, 1), view.Direction(lastCurve, 1), exitLane).Error is null;
+            }).OrderBy(o => o.shift).ThenBy(o => o.path.length).ToList();
+            stop = ServiceStop.Choose(view, world.Services(prefab), goal, throughPaths.Select(o => o.path.curves).ToList(), fromT, out int which);
+            if (stop is not null) best = throughPaths[which];
+            else if (node is not null) return EndAt(site!, true, "no truck path through a service spot in");
+        }
+        if (stop is null && world.Route?.Exit(prefab.Uid, node?.Uid, node is null ? Reaches : null) is ulong routeNode && prefab.Nodes.FindIndex(x => x.Uid == routeNode) is int routeIndex and >= 0)
         {
             routeWants = routeNode;
             int routeExit = view.Ppd(routeIndex);
@@ -2028,7 +2064,7 @@ sealed class LaneWalker
         // Prefer a reachable truck booth to a bypass. Once inside, keep the current
         // entry and consider only continuations available from this curve.
         RouteGuide.Note? boothNote = null;
-        if (TollPlaza(world, d))
+        if (stop is null && TollPlaza(world, d))
         {
             int plazaIn = kIn >= 0 ? kIn : Enumerable.Range(0, n).FirstOrDefault(k => LaneGraph.Paths(view, d.Nodes[k].InputLines.Where(view.Valid).Distinct(), k, exitOf).Any(p => p.curves.Contains(start)), -1);
             int LaneOf(int c) => Rank(Left(Lane.Flat(view.Point(c, 0)), entryPoint, entryHeading), entryOffsets);
@@ -2105,8 +2141,7 @@ sealed class LaneWalker
                     events.Add((Math.Max(from, sink.Count - 1), type, new(prefab.Uid, semaphore.SemaphoreId, resolved.ToString(), semaphore.Type.ToString(), semaphore.Profile.ToString()) {Locators = locators}));
                 }
             }
-            int steps = Math.Max(1, (int)Math.Ceiling(curve.Length * (1 - t0) / 1.5));
-            for (int j = i == 0 ? 0 : 1; j <= steps; ++j) sink.Add(view.Point(chosen.curves[i], t0 + (1 - t0) * j / steps));
+            ServiceStop.Append(sink, view, chosen.curves[i], t0, i == 0);
         }
         // Lane notes: where the path starts inside the prefab, the rank and count of the exit (no
         // road before); and whether the followed lane ends in this prefab (LaneEndIn).
@@ -2181,7 +2216,15 @@ sealed class LaneWalker
             StopAtWall(sink, from, PlayerLimiters.After(world, prefab, view, chosenExit.k, sink[^1], view.Direction(chosen.curves[^1], 1)), $"prefab {prefab.Model} {prefab.Uid:x} curves [{string.Join(',', chosen.curves)}]");
         MaxJoinTurn = Math.Max(MaxJoinTurn, joinTurn);++PrefabCount;aheadLoaded = 0;
         nodeUid = prefab.Nodes[view.MapIndex(chosenExit.k)].Uid;fromUid = prefab.Uid;
-        EndOfRoute(sink, from, prefab.Uid, nodeUid, $"prefab {prefab.Model} {prefab.Uid:x}");
+        if (stop is not null && pendingEnd is null)
+        {
+            int cut = from + stop.Segment;
+            sink.RemoveRange(cut, sink.Count - cut);
+            sink.Add(stop.Point);
+            EndSite = site! with {Kind = stop.Kind, Stop = stop};
+            pendingEnd = "route_end";
+        }
+        else EndOfRoute(sink, from, prefab.Uid, nodeUid, $"prefab {prefab.Model} {prefab.Uid:x}");
         frontier = sink[^1];heading = view.Direction(chosen.curves[^1], 1);rank = exitRank;started = true;
         if (Record) Trace.Add(('p', prefab.Uid, node?.Uid ?? 0, nodeUid, node is null ? chosen.curves[0] : -1, frontier));
         Piece = ('p', prefab.Uid, nodeUid, routeWants is ulong want ? want == nodeUid : null);
@@ -3029,7 +3072,7 @@ sealed class RollingLane
             if (s <= 20 && off > .5) return (false, $"{off:F2} m at {s:F1} m from the truck", null);
             if (off > worst.off) worst = (s, off);
         }
-        bool ends = (!Extendable || !candidate.Extendable) && (EndReason != candidate.EndReason || Math.Abs(length - ahead) > 2);
+        bool ends = (!Extendable || !candidate.Extendable) && (EndReason != candidate.EndReason || EndSite?.Stop?.Kind != candidate.EndSite?.Stop?.Kind || Math.Abs(length - ahead) > 2);
         static string Notes(IEnumerable<RouteGuide.Note> notes) => string.Join(';', notes.Select(n => $"{n.Type}:{n.Prefab:x}:{n.Exit:x}:{string.Join(',', n.LanesOk)}:{n.Lane}"));
         double common = Math.Min(ahead, length);
         string before = Notes(RouteEvents.Where(e => e.S - truckS > 1 && e.S - truckS <= common).Select(e => e.Note));
@@ -3098,6 +3141,8 @@ sealed class RollingLane
             // Speed limit changes up to the last point (a sign's change can lie up to one point step beyond it).
             .Concat(SpeedEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json())))
             .Concat(RoadEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
+        if (!Extendable && EndSite?.Stop is {} stop)
+            events = events.Append(new {type = "service_stop", s = EndS, kind = stop.Kind, x = stop.Position.X, y = -stop.Position.Z});
         var data = new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
             rear_points = StartS == 0 ? rearPoints : Array.Empty<double[]>(),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,

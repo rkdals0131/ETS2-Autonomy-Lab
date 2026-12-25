@@ -90,6 +90,12 @@ inline ZoneMap zone_map(const World& w,std::span<const YardArea> yards,const Low
     ZoneMap m;
     if(w.lane) {
         m.path_id=w.lane->path_id;
+        if(w.lane->service_stop && !w.lane->points.empty()) {
+            const auto& end=w.lane->points.back();
+            ZoneArea a;a.kind=ZoneKind::route_end;a.what="service stop";
+            a.x=end.x;a.y=end.y;a.radius_m=s.route_end_m;
+            m.areas.push_back(std::move(a));
+        }
         for(const auto& b:w.barriers) {
             const double at=std::isfinite(b.s_locator)?b.s_locator:b.s;
             std::string what=b.gate?"gate":b.semaphore_type.empty()?"barrier":"barrier ("+b.semaphore_type+")";
