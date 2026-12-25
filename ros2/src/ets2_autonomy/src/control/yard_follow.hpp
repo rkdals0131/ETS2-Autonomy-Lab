@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Follows a yard trajectory (C5, control/trajectory.hpp; planning/yard_planner.hpp makes it): path
 // tracking, stops at the ends of direction segments, steering set at a standstill, and the signal to
 // stop and plan again. No ROS: drive_speed's
@@ -60,7 +61,7 @@ struct CrawlSettings {
     double kp_per_s=1.0;                    // speed error -> acceleration
     double ki_per_s2=.3,integral_max_mps2=.3,integral_band_mps=.15; // the integral only learns near the target (no wind-up while accelerating)
     double start_throttle=.1,start_rate_per_s=.1,start_max=.3;  // breakaway ramp while standing
-    double moving_mps=.05,stall_s=.8;       // moving above this; standing this long under the PI starts the ramp again
+    double moving_mps=standstill::yard_motion,stall_s=.8;       // moving above this; standing this long under the PI starts the ramp again
     double throttle_max=.3,throttle_slew_per_s=.5;
     double brake_max=.4,hold_brake=.3;
     double deadband_mps2=.03;               // between throttle and brake
@@ -115,7 +116,7 @@ struct YardFollowSettings {
     // within final_slow_m of the last segment's end at most final_slow_mps (coupling's last metres); each
     // reached on the a_stop braking curve. control/maneuver.hpp sets 3 m at 0.3 m/s and 2 m at 0.2 m/s.
     double approach_m=0,approach_mps=.3,final_slow_m=0,final_slow_mps=.2;
-    double end_m=.02,standing_mps=.01;
+    double end_m=.02,standing_mps=standstill::yard_gear_change;
     double align_tol_rad=.04,align_timeout_s=4;
     double replan_lateral_m=.7,replan_yaw_rad=12*std::numbers::pi/180,replan_hitch_rad=12*std::numbers::pi/180;
     std::size_t search_back=3,search_ahead=60;

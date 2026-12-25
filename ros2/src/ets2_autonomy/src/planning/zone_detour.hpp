@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // The detour in a low-speed zone: when the rig following the lane would touch an obstacle of the local
 // map (or a standing vehicle) within look_ahead_m, the truck holds before the contact, and once it
 // stands a zone plan (planning/zone_planner.hpp) takes it through the free space back onto the lane.
@@ -24,7 +25,7 @@
 namespace planning {
 
 struct ZoneDetourSettings {
-    double standing_mps=.1,standing_s=1;
+    double standing_mps=standstill::detour,standing_s=1;
     double hold_before_m=40;              // P stops this far before where the sweep first touches: room to steer round
     double look_ahead_m=60,behind_m=25,rejoin_past_m=25;
     double sweep_margin_m=.15;

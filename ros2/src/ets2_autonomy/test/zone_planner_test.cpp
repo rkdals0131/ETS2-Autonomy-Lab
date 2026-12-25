@@ -229,6 +229,7 @@ TEST(LocalObstacleMap,WorldAlignedFrameMapsCellOntoCell) {
 // A 0.4 m bollard 2.5 m right of the lane is clear of the tractor alone by about 1 m and inside the
 // trailer's sweep.
 /// @brief 요금소 회전 중 트레일러만 닿는 말뚝을 피해 경로 생성
+/// [우회 계획](../src/planning/zone_planner.cpp)과 [Hybrid A*](../src/planning/hybrid_search.hpp)
 TEST(ZonePlanner,BollardTheTrailerClipsInTheTollTurn) {
     const auto l=toll_lane();
     const planning::ZoneLane lane(l.pts,l.s.front());
@@ -439,6 +440,7 @@ TEST(ZonePlanner,CheckpointFromLidarReturnsPassesOnlyThroughTheNearGrid) {
 // The yard follower drives the 0.25 m checkpoint plan on the rig model (steering rate 0.58 rad/s: 0.83
 // unit/s measured) without touching anything.
 /// @brief 야드 추종기로 검문소 우회 경로를 실제 주행
+/// [우회 계획](../src/planning/zone_planner.cpp)과 [야드 추종](../src/control/yard_follow.cpp)
 TEST(ZonePlanner,CheckpointPlanDrivenByTheYardFollower) {
     const control::RigModel model;
     const auto c=checkpoint(.25);
@@ -503,6 +505,7 @@ TEST(ZonePlanner,NoPathHandsOver) {
 
 // The trigger rule on a sweep result: contact 20 m ahead of P.
 /// @brief 정차를 유지한 뒤 우회 계획 시작
+/// [우회 시작](../src/planning/zone_detour.hpp)에 쓰이는 [정지 기준](../src/control/standstill.hpp)
 TEST(ZoneDetour,HoldThenPlan) {
     planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.first_s=120;sweep.sweep.last_s=126;
     planning::ZoneDetour detour;

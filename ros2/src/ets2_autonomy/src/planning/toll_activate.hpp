@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Paying at a manual toll booth (docs/35 P2-3b): the game's activate input (Enter by default) pressed
 // while the truck is held at a manual booth's closed barrier. The planner counts the presses it wants
 // (TollActivate::presses, /ets2/planning/activate); drive_speed presses each new count while armed
@@ -42,7 +43,7 @@ namespace planning {
 
 struct TollActivateSettings {
     std::vector<std::string> types{"BarrierManualTimed"};
-    double stopped_mps=.3,stopped_s=1;
+    double stopped_mps=standstill::toll_payment,stopped_s=1;
     double within_m=15;
     double retry_s=5;int max_presses=3;
     double traffic_stale_s=.5;

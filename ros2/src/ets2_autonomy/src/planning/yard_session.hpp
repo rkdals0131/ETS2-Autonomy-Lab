@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // The yard session (S38, P2-11f): what the truck does in a company yard, as a state machine over the
 // game's job, the yard library (planning/yard_library.hpp, C8) and the maneuver's report
 // (control/maneuver.hpp). No ROS: S43's node feeds YardSessionInput each frame, runs run_yard_plan() on
@@ -249,7 +250,7 @@ struct YardSessionInput {
 struct YardSessionSettings {
     bool auto_start_parking=true,exit_after_couple=true;
     double skip_window_s=4,skip_before_s=.5,trailer_jump_m=3,trailer_jump_age_s=2;
-    double standing_mps=.1,moved_on_mps=1.0;
+    double standing_mps=standstill::yard_session,moved_on_mps=standstill::yard_departure;
     double kingpin_ahead_m=control::kBoxTrailerKingpinAheadOfOriginM;   // trailer origin to kingpin
     double exit_distance_m=20,exit_min_m=15,exit_max_m=30,exit_fallback_m=18;
     double exit_tol_long_m=3,exit_tol_lat_m=.6,exit_tol_yaw_rad=.08,exit_lane_wait_s=3,route_near_m=3;
@@ -257,7 +258,7 @@ struct YardSessionSettings {
     double park_target_m=.5,park_target_rad=3*std::numbers::pi/180;    // the park plan's end tolerances
     double park_accept_m=.9,park_accept_rad=7*std::numbers::pi/180;    // drop the trailer within these
     int park_retries=1;double deliver_wait_s=30;
-    double traffic_margin_m=.3,traffic_standing_mps=.3,traffic_radius_m=150;
+    double traffic_margin_m=.3,traffic_standing_mps=standstill::yard_traffic,traffic_radius_m=150;
     double couple_keep_free_ahead_m=1.0,couple_keep_free_side_m=.3;
     bool assume_load_trailers=true;
     double same_spot_m=.05,same_spot_rad=.5*std::numbers::pi/180;

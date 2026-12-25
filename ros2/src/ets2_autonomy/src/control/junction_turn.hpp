@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Junction turns of the followed lane: the space a turn may use beside the lane, the speed through it, and when
 // to go into other vehicles' space.
 //
@@ -133,7 +134,7 @@ struct Settings {
     // or slower, go with its pedals. A truck faster than the creep's speed and than sqrt(2 crawl_profile_mps2 d) to
     // the line is given the wait less its stop from the present speed at crawl_hold_mps2 after crawl_lag_s (not
     // behind the truck; until it nearly stands, crawl_still_mps, never forward again).
-    double crawl_m=6,crawl_mps=3,crawl_profile_mps2=.5,crawl_hold_mps2=1.5,crawl_lag_s=.4,crawl_still_mps=.3;
+    double crawl_m=6,crawl_mps=3,crawl_profile_mps2=.5,crawl_hold_mps2=1.5,crawl_lag_s=.4,crawl_still_mps=standstill::crawl_hold;
     prediction::SweepOptions sweep;    // tolerance, wait_back_m (provider_s, offset, front_m, trailer are set per call)
     prediction::PredictSettings predict{.predictor="intent"};
     prediction::SpeedSettings speed;

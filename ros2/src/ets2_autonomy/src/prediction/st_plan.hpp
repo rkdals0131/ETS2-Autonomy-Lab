@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // The distance-time decision (docs/43 contract C9-3, stage 4, speed and timing). No ROS.
 //
 // Cells (st_conflicts): every hypothesis box (grown grow_along_m at both ends, grow_side_m at both
@@ -159,11 +160,11 @@ struct InteractionSettings {
     double deadlock_s=6;         // both standing this long: "waiting for each other" (recorded)
     double creep_max_m=3,creep_leave_m=.5;   // a creep goes at most this far, and ends this far before leave_s
     double creep_room_m=.8;      // 43-1b: less room than this before the space: the creep goes on into it (interaction.hpp)
-    double moving_mps=.5,moving_accel_mps2=.3;   // the vehicle moves: faster, or accelerating more
+    double moving_mps=standstill::crossing_motion,moving_accel_mps2=.3;   // the vehicle moves: faster, or accelerating more
     double ahead_clear_m=10;     // no standing vehicle this close ahead of it (it would wait for that one)
     double near_m=15;            // it stands this close to the space
     double at_line_m=1.5;        // the truck is at the wait within this
-    double standing_ego_mps=.3;  // the truck stands below this
+    double standing_ego_mps=standstill::junction_wait;  // the truck stands below this
 };
 
 struct SpeedSettings {
@@ -179,7 +180,7 @@ struct SpeedSettings {
     double release_s=.5,release_moving_s=1.5;   // a Wait holds this long after its cells are gone, standing and moving
     double slow_keep_s=.5;                // a Slow before: Go only with this much slack to every cell
     double blocked_back_m=2;              // Blocked: the reference point this far before the first touch
-    double blocked_still_mps=.3;          // 43-1b: Blocked, a truck slower than this short of its line stays where it is
+    double blocked_still_mps=standstill::junction_wait;          // A blocked truck below this speed stays where it is.
     double inside_m=.05;                  // the reference point this close to leave_s is in the space
     InteractionSettings interaction;
     // 43-1b (the header's rules):
@@ -190,7 +191,7 @@ struct SpeedSettings {
     double approach_window_s=10;          // a cell this close in time to the truck's passage asks for the approach cap
     double approach_lookahead_s=1;        // the cap given is the approach cap this far ahead (the ACC's lag)
     double hold_in_m=3;                   // a truck that was stopping and slid this far into the space still stops
-    double inside_moving_mps=1,inside_braking_mps2=1;   // 43-1b: in the space, a vehicle this fast stops it; braking harder, only its stop
+    double inside_moving_mps=standstill::inside_crossing,inside_braking_mps2=1;   // Inside, brake for moving vehicles or the stop of a braking vehicle.
     // In the space, a vehicle that can stop before the cell at this deceleration or less does not stop the truck: the game's
     // AI stops for a truck in its path (external: 1.62.3.3 measured -4.2 to -4.8 m/s^2 for a turning truck). 0: off.
     double inside_yield_decel_mps2=3;

@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Executes one yard trajectory (C5, docs/42; yard_park or yard_couple): what drive_speed's maneuver mode
 // does each control frame (S38, P2-11f; the node is S43's). No ROS. Tracking is control/yard_follow.hpp's
 // (direction-wise LQR, steering set at a standstill, stops at segment ends, the replan signal); around
@@ -132,7 +133,7 @@ inline YardFollowSettings maneuver_follow_settings() {
 
 struct ManeuverSettings {
     YardFollowSettings follow=maneuver_follow_settings();
-    double standing_mps=.05;
+    double standing_mps=standstill::maneuver;
     double hold_brake=.3,stop_brake=.4;
     // Gear (docs/29: gearreverse once shows -1; gearup twice R -> N -> D).
     double gear_wait_s=2,gear_settle_s=.3;int gear_retries=1;
@@ -145,7 +146,7 @@ struct ManeuverSettings {
     double couple_slow_m=2,couple_slow_mps=.2,attach_watch_m=3;
     double attach_aim_m=0,attach_target_m=.3,attach_press_m=.5,attach_creep_max_m=1.0;
     double attach_max_yaw_rad=108*std::numbers::pi/180;
-    double attach_standing_mps=.2/3.6,attach_standing_s=.5;
+    double attach_standing_mps=standstill::coupling,attach_standing_s=.5;
     double attach_stop_lead_s=.15,attach_decel_mps2=1.5;
     double attach_wait_s=4,attach_creep_mps=.15,attach_overshoot_m=.3;int attach_presses=2;
     double uncouple_wait_s=4;

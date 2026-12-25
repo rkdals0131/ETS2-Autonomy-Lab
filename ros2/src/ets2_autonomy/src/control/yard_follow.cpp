@@ -1,11 +1,12 @@
 #include "control/yard_follow.hpp"
+#include "control/standstill.hpp"
 
 namespace control {
 
 Pedals CrawlSpeed::update(double target_mps,double accel_ff_mps2,double speed_mps,double dt) {
     dt=std::clamp(std::isfinite(dt)?dt:0.0,0.0,.1);
     if(!(target_mps>.01) || speed_mps<-s_.moving_mps) {reset();return {0,s_.hold_brake};}
-    still_=speed_mps<.03?still_+dt:0;
+    still_=speed_mps<standstill::yard_stall?still_+dt:0;
     if(!starting_ && still_>s_.stall_s) {starting_=true;ramp_=0;}
     if(starting_) {
         if(speed_mps<s_.moving_mps) {
@@ -112,7 +113,7 @@ YardFollowOutput YardFollower::update(const YardFollowInput& in) {
         o.point=g.begin;
         if(in.gear!=g.dir) {o.phase=YardPhase::ChangeGear;return finish(o);}
         const bool set_ok=std::abs(in.steer_applied*model_.front_per_unit-want)<=s_.align_tol_rad || in.t_s-align_since_>s_.align_timeout_s;
-        if(!(set_ok && std::abs(in.speed_mps)<.02)) {o.phase=YardPhase::AlignSteer;return finish(o);}
+        if(!(set_ok && std::abs(in.speed_mps)<standstill::yard_alignment)) {o.phase=YardPhase::AlignSteer;return finish(o);}
         align_since_=-1;mode_=Mode::Drive;idx_=0;
         if(last_dir_!=0 && g.dir!=last_dir_) ++cusps_;
         last_dir_=g.dir;

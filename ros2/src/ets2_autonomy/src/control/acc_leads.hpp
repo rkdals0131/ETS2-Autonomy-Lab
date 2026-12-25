@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Which lead the generated ACC gets, and when it leaves HOLD (drive_speed and the city simulator).
 // No ROS here.
 //
@@ -62,7 +63,7 @@ namespace acc_leads {
 // The generated ACC's values.
 inline constexpr double approach_mps2=1.25,gap_slope_per_s=.8;           // a_approach, k_gap (and k_stop)
 inline constexpr double preview_s=4,range_extra_m=20,release_margin_m=30;  // follow_preview_s, follow_range_extra, follow_hyst
-inline constexpr double lead_stopped_mps=.5,lead_moving_mps=1,go_gap_m=2;  // v_lead_stopped, v_lead_moving (also GO -> STOP), go_gap
+inline constexpr double lead_stopped_mps=standstill::lead_stopped,lead_moving_mps=standstill::lead_moving,go_gap_m=2;  // v_lead_stopped, v_lead_moving (also GO -> STOP), go_gap
 inline constexpr double creep_gap_m=3;                                    // STOP: no throttle below 1 m/s within d0 + 3 m
 inline constexpr double open_gain_per_s=.05,open_max_mps=.5;              // k_open, vr_open_max
 inline constexpr double time_gap_min_s=1,time_gap_max_s=3,time_gap_default_s=1.3;

@@ -1,4 +1,5 @@
 #include "drive_speed/yard.hpp"
+#include "control/standstill.hpp"
 #include "control/drive_session.hpp"
 #include "control/node_spin.hpp"
 #include <rclcpp/rclcpp.hpp>
@@ -418,7 +419,7 @@ End YardMode::yard_drive(bool start) {
         command.owner=owner;command.epoch=epoch;command.sequence=++sequence;command.sent_steady_ns=steady_ns();
         command.axes=enabled_axes;
         const bool driving=mo.active;
-        const bool standing=std::abs(frame.vehicle->speed_mps)<.05;
+        const bool standing=std::abs(frame.vehicle->speed_mps)<standstill::maneuver;
         const double applied=std::isfinite(frame.drive->steering_applied)?frame.drive->steering_applied:0;
         const double desired=driving?mo.steer_unit:applied;
         if(settings->relative_steering) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Stop signs (P2-8, contract C4: the junction event's stop_sign, docs/32 and docs/39). At a junction
 // with a stop sign facing the path the truck comes to a full stop at the junction's stop position
 // (Junction::stop_s, the yield's: its stop_line_s, else before its first conflict point, world.hpp's
@@ -37,7 +38,7 @@ namespace planning {
 
 struct StopSignSettings {
     double range_m=250;
-    double stopped_mps=.3,hold_s=1;
+    double stopped_mps=standstill::stop_sign,hold_s=1;
     double near_m=6,passed_m=2;
     double decel_mps2=2.5,stop_margin_m=2;
     double forget_s=5;

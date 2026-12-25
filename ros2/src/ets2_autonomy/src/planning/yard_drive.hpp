@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // drive_speed's yard mode (S43, P2-11f) without ROS: the yard library folder it reads, what the start
 // button does, and the threads that plan. gt_drive_node.cpp wires them to the topics, the yard session
 // (planning/yard_session.hpp) and the maneuver (control/maneuver.hpp).
@@ -173,7 +174,7 @@ struct YardHandoverInputs {
     bool enabled=false,handover=false,library=false;   // the yard mode, its hand-over, a library read
     bool in_yard=false;
     double speed_mps=0;
-    double standing_mps=1/3.6;
+    double standing_mps=standstill::yard_handover;
     YardTask task=YardTask::None;
     YardSessionState state=YardSessionState::Idle;
     std::string reason;

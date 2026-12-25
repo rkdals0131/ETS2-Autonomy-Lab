@@ -1,4 +1,5 @@
 #include "control/drive_core.hpp"
+#include "control/standstill.hpp"
 #include "control/curve_speed.hpp"
 #include "control/lane_change_log.hpp"
 #include "control/lane_source.hpp"
@@ -829,7 +830,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         si.gear=pilot_gear;si.lane=lcc && lcc_state==Lcc::Active;si.no_lane=no_lane;
         // Already at the destination: its stop line within 3 m of where the front bumper stops for it.
         si.at_destination=stop_points.active() && stop_points.stop().reason==stop_reason::destination && std::isfinite(line_ahead_m)
-            && line_ahead_m-front_offset-settings->stop_margin_m<=3 && std::abs(frame.speed)<.5;
+            && line_ahead_m-front_offset-settings->stop_margin_m<=3 && std::abs(frame.speed)<standstill::destination_start;
         for(const auto& line:start_sequence.update(si)) log<<line<<'\n';
         if(start_sequence.done() && !pilot_started) {
             if(!start_sequence.standing()) pilot_started=true;   // driving already: the ACC goes on as in cruise mode
@@ -1055,7 +1056,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // destination stop or at the lane's end: the parking brake, then the session ends and the driver
         // drives on (destination_arrived at the destination stop and the route's end, else lane_end).
         if(pilot_mode && acc_run) {
-            const bool standing=out.mode==AccMpc::Hold && std::abs(frame.speed)<.1;
+            const bool standing=out.mode==AccMpc::Hold && std::abs(frame.speed)<standstill::acc_hold;
             const bool holding=standing && (at_destination_stop || at_lane_end);
             if(holding) arrival_at=autopilot::arrival_at(at_destination_stop,lane?lane->end_reason:std::string());
             for(const auto& line:arrival.update(session_t,holding,parking_brake,arrival_at.where))
@@ -1069,7 +1070,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
                 return ending("lane_end","stopped at "+arrival_at.where+": "+brake_words);
             }
             // A launch that does not move: the ACC in GO with throttle for 5 s and the truck standing (said once).
-            if(pilot_started && out.mode==AccMpc::Go && out.throttle>.1 && std::abs(frame.speed)<.2) {
+            if(pilot_started && out.mode==AccMpc::Go && out.throttle>.1 && std::abs(frame.speed)<standstill::launch_check) {
                 if(!no_move_since) no_move_since=now;
                 if(!no_move_said && now-*no_move_since>5s) {
                     no_move_said=true;

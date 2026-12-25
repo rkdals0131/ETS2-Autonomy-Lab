@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Where the other vehicles will be (docs/43 contract C9-2, stage 3, prediction). No ROS.
 //
 // A prediction is a list of hypotheses, several per vehicle; the decision (st_plan.hpp) keeps its margin
@@ -111,7 +112,7 @@ struct PredictContext {          // what is there; the rest stays empty
 };
 struct PredictSettings {
     std::string predictor="velocity";
-    double dt_s=.25,horizon_s=30,stopped_mps=.5,standing_s=2,launch_mps2=1.5,waiting_m=15;
+    double dt_s=.25,horizon_s=30,stopped_mps=standstill::predicted_vehicle,standing_s=2,launch_mps2=1.5,waiting_m=15;
     double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2,margin_max_s=2;
     double launch_until_s=3;     // a vehicle standing longer than this is parked or lets the truck go: no launch
     double launch_max_mps=13.9;
@@ -189,7 +190,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
 // update() every decision step with the traffic; an id not seen for forget_s goes.
 class StandingTracker {
 public:
-    void update(double t,const std::vector<TrafficObject>& objects,double stopped_mps=.5,double forget_s=5) {
+    void update(double t,const std::vector<TrafficObject>& objects,double stopped_mps=standstill::predicted_vehicle,double forget_s=5) {
         for(const auto& o:objects) {
             double v=o.speed;
             if(o.towed_by) {const auto f=combination_of(objects,o.id);for(const auto& q:objects) if(q.id==f) {v=q.speed;break;}}

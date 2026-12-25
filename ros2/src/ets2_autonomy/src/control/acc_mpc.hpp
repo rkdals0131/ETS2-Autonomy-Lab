@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // The upper MPC asks for acceleration. The allocator uses coasting, retarder
 // steps 1-4, the service brake and, for sustained deceleration, retarder 5. The generated
 // step is fixed at 50 ms, so the 50 Hz node calls update() every frame and the controller
@@ -27,7 +28,7 @@ class AccMpc {
 public:
     static constexpr double period_s=.05;
     // The generated controller's standstill: below it a request of at most 0 gets the HOLD brake.
-    static constexpr double standstill_mps=.1;
+    static constexpr double standstill_mps=standstill::acc_hold;
     // The generated MPC's lowest a_des outside EMERGENCY, m/s^2.
     static constexpr double comfort_decel_mps2=3.0;
     enum Mode : uint8_t {Off,Cruise,Follow,Stop,Hold,Go,Emergency};

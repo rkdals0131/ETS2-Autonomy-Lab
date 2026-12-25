@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Making room at a turn: the game's AI waits for a truck in its path without a time limit and goes once the
 // truck stands more than 5 m short of its conflict (external: measured in 1.62.3.3). A truck that stands in a
 // turn the AI waits in front of reverses along the path it drove, then decides again.
@@ -19,7 +20,7 @@ namespace control {
 
 struct MakeRoomSettings {
     double stand_s=5;                       // the truck and the vehicle it waits for, both standing
-    double still_mps=.1,other_still_mps=.3;
+    double still_mps=standstill::make_room,other_still_mps=standstill::other_make_room;
     double step_m=8,max_m=16,min_step_m=2;  // one reverse; all reverses at one turn; shorter is not done
     double speed_mps=1.0,stop_decel_mps2=.4;
     double trail_every_m=.5,trail_keep_m=80;
@@ -45,7 +46,7 @@ public:
     const std::deque<Pose>& trail() const {return trail_;}
 
     void record(double x,double y,double yaw,double hitch,double speed) {
-        if(!(speed>.05)) return;
+        if(!(speed>standstill::trail_motion)) return;
         if(trail_.empty()) {trail_.push_back({x,y,yaw,hitch,0});return;}
         const auto& b=trail_.back();
         const double d=std::hypot(x-b.x,y-b.y);

@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // Where the ACC stops without a vehicle to stop behind (drive_speed): a stationary virtual lead,
 // at the end of the lane reference or before the planner's stop point (/ets2/planning/stop,
 // planning/signal_stop.hpp), and the stop point's life in drive_speed. No ROS here.
@@ -146,7 +147,7 @@ inline double stop_line_decel(double v,double line_m,double margin) {
     v=std::isfinite(v)?std::max(0.0,v):0.0;
     if(!std::isfinite(line_m)) return NAN;
     const double room=v<stop_line_precise_mps?line_m:line_m-margin;
-    return room>0?v*v/(2*room):v<.1?0:INFINITY;
+    return room>0?v*v/(2*room):v<standstill::stop_line?0:INFINITY;
 }
 
 // The truck's reaction in the stopping distance of a stop it is told late (a junction yield, an amber or unknown
@@ -176,7 +177,7 @@ public:
         const double line=gap-acc_standstill_gap_m+margin;
         // Rolling on past the stop position the ACC lets the truck creep over the line: half of what is left
         // to the line is the room then.
-        const bool past=std::isfinite(v) && v>=.1 && v<stop_assist_mps && line>0 && line<margin;
+        const bool past=std::isfinite(v) && v>=standstill::stop_line && v<stop_assist_mps && line>0 && line<margin;
         if(!stop_lead || emergency || !(past || (std::isfinite(v) && v>=stop_assist_mps))) {on_=false;return NAN;}
         const double need=past?v*v/line:stop_line_decel(v,line,margin);
         if(!on_ && own && last_a_des<0 && need>-last_a_des && (past || need>approach_decel_mps2)) {on_=true;own_=last_a_des;}

@@ -1,4 +1,5 @@
 #include "prediction/st_plan.hpp"
+#include "control/standstill.hpp"
 #include "control/stop_point.hpp"
 #include <cstring>
 
@@ -349,7 +350,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     };
     // The last point before the space; a truck that was stopping and slid a little in (hold): where it can stop.
     const double latest=hold?in.s_now+stopping:w.leave_s-set.inside_m;
-    const bool can_stop=hold || !(in.s_now+stopping>latest+1e-6 && v0>.3);
+    const bool can_stop=hold || !(in.s_now+stopping>latest+1e-6 && v0>standstill::junction_wait);
     const bool crossing_entry=w.leave_space==Space::Junction;
     const auto forbidden_departures=[&](const detail::Profile& pr,const StConflict& c,bool reserve) {
         const double tin=pr.reach(c.s_lo),tout=pr.reach_past(c.s_hi);
@@ -466,7 +467,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     // A new wait (the truck was not stopping for one) of a moving truck: where it stops at approach_decel_mps2 if
     // that is before the space; else as hard as wait_max_decel_mps2 lets it, before the space. A line the front
     // bumper has already reached is not taken.
-    const bool new_wait=!stopping_before && !hold && v0>.3;
+    const bool new_wait=!stopping_before && !hold && v0>standstill::junction_wait;
     const double line_ahead=wait+in.stop_margin_m-in.s_now;
     const bool line_passed=new_wait && line_ahead<=0;
     if(new_wait && !line_passed) {
@@ -488,7 +489,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     const auto to_wait=detail::drive(in.s_now,v0,horizon,set.dt_s,wait+.01,set.accel_mps2,INFINITY,
                                      [&](double,double s){return std::min(env.at(s),std::sqrt(2*a_stop*std::max(0.0,wait-s)));});
     double arrive=to_wait.t.back();
-    for(std::size_t k=0;k<to_wait.t.size();++k) if(to_wait.v[k]<=.05 && k>0) {arrive=to_wait.t[k];break;}
+    for(std::size_t k=0;k<to_wait.t.size();++k) if(to_wait.v[k]<=standstill::stop_profile && k>0) {arrive=to_wait.t[k];break;}
     const auto launch=detail::drive(wait,0,horizon+5,set.dt_s,s_end,set.accel_mps2,INFINITY,
                                     [&](double t,double s){return t<set.launch_delay_s?0.0:env.at(s);});
     // launch from rest: the delay is the profile's first launch_delay_s (target 0).

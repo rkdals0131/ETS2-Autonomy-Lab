@@ -1,4 +1,5 @@
 #pragma once
+#include "control/standstill.hpp"
 // drive_speed's autopilot mode (engage:=autopilot, P1-15): the player turns the assistance on and the
 // truck drives itself along the provider's lane (the GPS route's exits when the game has a destination,
 // else the walker's default rule) at the road's limit plus the player's offset, also from a standstill,
@@ -151,7 +152,7 @@ struct StartSettings {
     double engine_off_rpm=100,engine_on_rpm=300,engine_wait_s=5;
     double brake_wait_s=2,state_wait_s=1;
     double gear_wait_s=1.5,gear_settle_s=.3;int gear_presses=3;
-    double moving_mps=1,backwards_mps=-.5;
+    double moving_mps=standstill::already_driving,backwards_mps=standstill::rolling_back;
     int presses=2;                          // engine and parking brake: presses before giving up
     double lane_wait_s=3;                   // standing: LCC steers within this, else no start
 };
@@ -197,7 +198,7 @@ private:
 };
 
 // ---- Nobody steering while driving (the header's rule).
-struct SteerSettings {double grace_s=1,brake=.25,ramp_s=.5,hold_brake=.3,standing_mps=.1;};
+struct SteerSettings {double grace_s=1,brake=.25,ramp_s=.5,hold_brake=.3,standing_mps=standstill::steering_hold;};
 class SteerWatch {
 public:
     enum class State : uint8_t {Steered,Coasting,Braking,Stopped};
