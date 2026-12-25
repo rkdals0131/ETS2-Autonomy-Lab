@@ -519,8 +519,10 @@ sealed class World : IDisposable
     public int Sectors => loaded.Count;
     public IReadOnlyDictionary<string, LookDef> Looks => looks;
     // preload: the first placement when it is known before the archives open; its sectors open with them.
+    public readonly ServiceClearance Clearance;
     public World(string game, Vector3? preload = null)
     {
+        Clearance = new(game);
         var watch = Stopwatch.StartNew();
         // DLC archives override base ones (first match wins in AssetLoader); only archives
         // with map sectors, world definitions or their prefab/road models are kept open.
@@ -2225,6 +2227,7 @@ sealed class LaneWalker
             pendingEnd = "route_end";
         }
         else EndOfRoute(sink, from, prefab.Uid, nodeUid, $"prefab {prefab.Model} {prefab.Uid:x}");
+        if (site is not null && ServiceStop.Supports(site.Kind)) world.Clearance.Add(prefab.Uid, sink, from, LaneNotes);
         frontier = sink[^1];heading = view.Direction(chosen.curves[^1], 1);rank = exitRank;started = true;
         if (Record) Trace.Add(('p', prefab.Uid, node?.Uid ?? 0, nodeUid, node is null ? chosen.curves[0] : -1, frontier));
         Piece = ('p', prefab.Uid, nodeUid, routeWants is ulong want ? want == nodeUid : null);
@@ -2795,6 +2798,7 @@ sealed class RollingLane
     public readonly List<(RouteGuide.Note Note, double S)> RouteEvents = new();
     // Lane rank and count from s on (the first one at or before StartS is the top-level value),
     // and the followed lane's ends (merge side or null).
+    readonly List<(double S, ServiceClearance.Span Edges)> serviceEdges = new();
     public readonly List<(double S, int Rank, int Count)> LaneRanks = new();
     public readonly List<(double S, string? Merge)> LaneEnds = new();
     // Junction events with their conflicts, by the path's s.
@@ -2860,6 +2864,7 @@ sealed class RollingLane
             RoadStart = RoadStart, road = road, EndReason = EndReason, EndSite = EndSite
         };
         copy.Points.AddRange(Points);copy.Events.AddRange(Events);copy.RouteEvents.AddRange(RouteEvents);
+        copy.serviceEdges.AddRange(serviceEdges);
         copy.LaneRanks.AddRange(LaneRanks);copy.LaneEnds.AddRange(LaneEnds);copy.Junctions.AddRange(Junctions);
         copy.SpeedEvents.AddRange(SpeedEvents);copy.RoadEvents.AddRange(RoadEvents);copy.Pieces.AddRange(Pieces);
         copy.speedStates.AddRange(speedStates);
@@ -2980,7 +2985,8 @@ sealed class RollingLane
             foreach (var note in notes ?? []) RouteEvents.Add((note, EndS));
             if (junction is not null) Junctions.Add(junction.Placed(EndS));
             foreach (var n in lanes ?? [])
-                if (n.Type == "lane_end") LaneEnds.Add((EndS, n.Merge));
+                if (n.Edges is {} edge) serviceEdges.Add((EndS, edge));
+                else if (n.Type == "lane_end") LaneEnds.Add((EndS, n.Merge));
                 else if (LaneRanks.Count == 0 || LaneRanks[^1].Rank != n.Rank || LaneRanks[^1].Count != n.Count) LaneRanks.Add((EndS, n.Rank, n.Count));
             if (speedNotes is not null) ApplySpeed(speedNotes);
             pending.Dequeue();
@@ -2994,6 +3000,7 @@ sealed class RollingLane
         RouteEvents.RemoveAll(e => e.S < StartS);
         int item = Pieces.FindLastIndex(e => e.S <= StartS);
         if (item > 0) Pieces.RemoveRange(0, item);
+        serviceEdges.RemoveAll(e => e.S + e.Edges.Length < StartS);
         LaneEnds.RemoveAll(e => e.S < StartS);
         // A junction the path is inside keeps its events until its end is behind.
         Junctions.RemoveAll(j => j.SEnd < StartS);
@@ -3134,6 +3141,7 @@ sealed class RollingLane
         // Events by s (a stable sort: the semaphore, route and lane events keep their order at one s).
         var lanes = LanesAtStart;
         var events = Events.Select(e => (e.S, Event(e))).Concat(RouteEvents.Select(e => (e.S, RouteGuide.Event(e.Note, e.S))))
+            .Concat(serviceEdges.Select(e => (e.S, (object)new {type = "service_edges", s = e.S, end_s = e.S + e.Edges.Length, left_m = e.Edges.Left, right_m = e.Edges.Right})))
             .Concat(LaneRanks.Where(e => e.S > StartS + 1e-9).Select(e => (e.S, (object)new {type = "lanes", s = e.S, rank = e.Rank, count = e.Count})))
             .Concat(LaneEnds.Select(e => (e.S, (object)new {type = "lane_end", s = e.S, merge = e.Merge})))
             // Conflicts past the last point (the path ends inside the prefab) come with the extension.
@@ -3301,6 +3309,7 @@ sealed record BoothInfo(uint Semaphore, string Type, bool Trucks, int[] Lanes, d
 // "lane_end" (Merge: "left", "right", or null for a lane that ends without one to merge into).
 sealed record LaneNote(string Type, int Rank, int Count, string? Merge)
 {
+    public ServiceClearance.Span? Edges {get; init;}
     public static LaneNote End(string? merge) => new("lane_end", 0, 0, merge);
 }
 

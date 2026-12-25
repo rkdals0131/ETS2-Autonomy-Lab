@@ -27,7 +27,8 @@ struct RigPath::Problem {
     std::vector<State> x;std::vector<double> u;
     std::vector<Square> gain;std::vector<double> step;
 
-    Problem(const RigPathSettings& settings,const Input& in,int states):set(settings),rig(in.rig),n(states) {
+    const LanePath& in_lane;
+    Problem(const RigPathSettings& settings,const Input& in,int states):set(settings),rig(in.rig),n(states),in_lane(*in.lane) {
         const auto& lane=*in.lane;
         for(int i=3;i<n;++i) links.push_back(rig.trailer_link(std::size_t(i-3)));
         const double v0=std::max(3.,in.speed);
@@ -43,7 +44,13 @@ struct RigPath::Problem {
         for(int i=0;i<total;++i) {
             const double s=s0+(i-back)*ds;
             const auto q=lane.local(s);
-            const auto w=in.wanted?in.wanted(s):Wanted{{},set.pull_m,lane.width/2,-lane.width/2};
+            auto w=in.wanted?in.wanted(s):Wanted{{},set.pull_m,lane.width/2,-lane.width/2};
+            // Cover the space between side samples as well as the sampled corners.
+            const double at=lane.provider_s(s);
+            for(const auto& edge:lane.service_edges) if(at+rig.front_m/2>=edge.from && at-rig.front_m/2<=edge.to) {
+                if(edge.left<lane.width/2) w.left=std::min(w.left,edge.left-rig.facility_margin_m);
+                if(edge.right>-lane.width/2) w.right=std::max(w.right,edge.right+rig.facility_margin_m);
+            }
             const double before=i?road[std::size_t(i-1)].heading:q.heading;
             road[std::size_t(i)]={q.x,q.y,before+wrap(q.heading-before),0,{std::min(w.left,w.tractor_left),w.left,std::min(w.lane_left,1e6)},
                                       {std::max(w.right,w.tractor_right),w.right,std::max(w.lane_right,-1e6)}};
@@ -125,7 +132,8 @@ struct RigPath::Problem {
                     for(int i=1;i<=link;++i) g[2+i]=-sign*turn(i);
                     return g;
                 };
-                visit(side>0?d-left:right-d,gradient,weight,false);
+                const bool fixed=!in_lane.service_edges.empty() && (side>0?left<in_lane.width/2:right>-in_lane.width/2);
+                visit(side>0?d-left:right-d,gradient,fixed?1/set.tractor_over_m:weight,false);
                 visit(side>0?d-lane_left:lane_right-d,gradient,1/set.beside_m,true);
             }
         };

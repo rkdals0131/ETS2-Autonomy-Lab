@@ -48,7 +48,7 @@ static partial class YardExport
     // Prefabs whose curves may pass within the traffic reach: those with a node this near (cells of the item index).
     const float PrefabReachM = 500;
 
-    public const int IndexVersion = 3;
+    public const int IndexVersion = 4;
     static readonly int SurfaceJobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
     public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--export-yard") || options.ContainsKey("--export-yard-catalog") || options.ContainsKey("--export-yard-library")
         || options.ContainsKey("--export-surface");
@@ -845,6 +845,10 @@ static partial class YardExport
             // The map and the archives are read on this thread; the surface kinds are computed and the files written by
             // the workers (a bounded queue holds the gathered input).
             using var surface = new YardSurface.Source(world, game);
+            foreach (var prefab in world.Map.MapItems.Values.OfType<Prefab>())
+                if (world.Site(prefab) is {} info && ServiceStop.Supports(info.Kind) && PrefabView.Of(world, prefab) is {} view &&
+                    view.D.Nodes.SelectMany(n => n.InputLines).Any(view.Valid))
+                    ServiceClearance.Export(world, surface, tmp, prefab, view);
             var hasSurfaces = new bool[sites.Count];var fileBytes = new long[sites.Count];
             var yards = new List<(Yard Yard, string File)>();
             double exportMs = 0;long computeMs = 0;

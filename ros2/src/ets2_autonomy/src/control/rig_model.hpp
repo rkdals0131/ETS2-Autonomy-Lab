@@ -83,6 +83,7 @@ struct TrailerLink {
 };
 
 struct RigModel {
+    static constexpr double facility_margin_m=.15;
     // Tractor.
     double wheelbase_m=3.126;              // L1 at delta 0
     double wheelbase_per_rad2=.276;        // L1(delta) = wheelbase_m + wheelbase_per_rad2 * delta^2

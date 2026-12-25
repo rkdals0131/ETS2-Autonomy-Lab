@@ -81,7 +81,7 @@ bool YardLibrary::load(const std::filesystem::path& dir) {
             std::ifstream in(index,std::ios::binary);
             const auto j=json::parse(in);
             if(j.value("format","")!="ets2-yard-index") warnings_.push_back("index.json: format is not ets2-yard-index; read anyway");
-            if(j.value("version",0)!=3 && j.value("version",0)!=2) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 2 and 3); read anyway");
+            if(j.value("version",0)!=4 && j.value("version",0)!=3 && j.value("version",0)!=2) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 2 through 4); read anyway");
             game_version_=j.value("game_version","");
             for(const auto& y:j.at("yards")) yards_.push_back(entry_from_json(y));
             indexed=true;

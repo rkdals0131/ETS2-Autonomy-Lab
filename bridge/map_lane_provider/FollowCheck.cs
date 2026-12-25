@@ -134,6 +134,10 @@ static class FollowCheck
     // facility, and a new lane from the stopped tractor must join the road beyond it.
     static void ServiceLanes(World world, Action<bool, string> check)
     {
+        // A long wall beyond the bend must only narrow the part beside the lane.
+        check(ServiceClearance.Edges(0, 0, 1, 1, [[-10, 1, 0, 2]], 2) is {} edge &&
+            Math.Abs(edge.Left - Math.Sqrt(.5)) < 1e-9 && edge.Right == -2, "service wall clipped to the travelled segment");
+
         foreach (var (kind, pose, road, gate, goal, stop) in new[] {
             ("entry", new Pose(-47675.25, -28024.783, 43.01, -2.26, "Bordeaux"),
                 "05a2228d54480001", "05a22284ead80001", new Vector2(-47704.898f, -28061.434f), new Vector2(-47687.453f, -28036.262f)),

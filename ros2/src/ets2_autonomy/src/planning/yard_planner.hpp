@@ -107,7 +107,7 @@ struct YardPlannerSettings {
     double hitch_max_rad=50*std::numbers::pi/180;
     double reverse_hitch_limit_rad=control::kReverseHitchLimitRad-3*std::numbers::pi/180;   // every reversing state
     double w_reverse=1.5,w_switch=8,w_steer=.2,w_dsteer=.5,w_hitch=.5,h_weight=2.0;
-    double margin_m=.15,replan_margin_m=.05;
+    double margin_m=control::RigModel::facility_margin_m,replan_margin_m=.05;
     int max_expansions=600000;
     double time_limit_s=20,replan_time_limit_s=8,fine_time_s=3;
     bool coarse=true;
