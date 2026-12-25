@@ -92,6 +92,28 @@ TEST(AccMpc,NonFiniteOutputIsSafe) {
     EXPECT_EQ(out.status,AccMpc::Ok);EXPECT_EQ(out.throttle,1);EXPECT_EQ(out.brake,0);EXPECT_EQ(out.retarder_step,5);EXPECT_EQ(out.a_des_mps2,.5);
 }
 
+/// @brief 61258에서 앞차가 5.3 m 앞에 서 있을 때 양보 상한 +0.14 m/s²는 출발 요청이 아니다.
+/// [앞차 추종](../../../../docs/requirements.md#req-ets-follow)
+TEST(AccMpc,PositiveYieldCapKeepsTheStoppedLeadHold) {
+    AccMpc acc;
+    AccMpc::Input in;
+    in.enable=true;in.set_speed_mps=25;in.gear=1;in.engine_rpm=600;
+    in.lead_valid=true;in.lead_gap_m=5.3;in.lead_speed_mps=0;
+    for(int k=0;k<28;++k) acc.update(in,k*.05);
+    const auto held=acc.output();
+    ASSERT_EQ(held.mode,AccMpc::Hold);
+    ASSERT_GT(held.brake,0);
+    // 61258에서 관측한 첫 가속 요청과 다음 요청을 연속으로 재현한다.
+    in.accel_cap_mps2=.07;
+    acc.update(in,1.4);
+    in.accel_cap_mps2=.14;
+    const auto& out=acc.update(in,1.45);
+    EXPECT_EQ(out.mode,AccMpc::Hold);
+    EXPECT_EQ(out.throttle,0);
+    EXPECT_EQ(out.brake,held.brake);
+    EXPECT_LE(out.a_des_mps2,0);
+}
+
 // Set speed 0 without a lead (the game test that crept at 1.08 m/s): the controller stops and
 // holds. Plant from the controller's own outputs at low speed: the automatic gearbox's idle
 // creep (14 kN on 20.3 t while rolling without throttle, the MATLAB plant's IdleCreep) is

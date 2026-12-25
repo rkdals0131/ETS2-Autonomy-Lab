@@ -33141,7 +33141,9 @@ namespace ets2
       ACC_Controller_DW.gear_t = std::fmin(ACC_Controller_DW.gear_t + 0.05, 10.0);
     }
 
-    const double mpc_accel = ACC_Controller_DW.mv_last_DSTATE[0] + ACC_Controller_DW.mv_last_DSTATE[1];
+    const double mpc_out = ACC_Controller_DW.mv_last_DSTATE[0] + ACC_Controller_DW.mv_last_DSTATE[1];
+    // HOLD commands a stop even when the optimizer returns positive acceleration.
+    const double mpc_accel = ACC_Controller_Y.mode == 4 && mpc_out > 0.0 ? 0.0 : mpc_out;
     double desired = request ? ACC_Controller_U.accel_request_mps2 : mpc_accel;
     if (ACC_Controller_U.enable && ACC_Controller_Y.mode != 6 &&
         std::isfinite(ACC_Controller_U.accel_cap_mps2) &&
