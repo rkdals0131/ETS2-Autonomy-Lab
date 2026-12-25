@@ -81,6 +81,7 @@ Drive drive(const ArcRoad& road,double width,double speed,const RigModel& rig,bo
 }
 } // namespace
 
+/// @brief 반경 27 m 좌우 커브에서 두 차체가 차로를 지키고 직선에서 정렬되는지 확인
 TEST(RigPath,TrailerAndTractorStayInTheLaneOnA27mCurve) {
     for(const int side:{1,-1}) {
         const auto r=drive({27,pi,side},4.5,6,RigModel{},true);
@@ -93,6 +94,7 @@ TEST(RigPath,TrailerAndTractorStayInTheLaneOnA27mCurve) {
 }
 
 // 트레일러가 없으면 27 m 커브에서 트레일러 때문에 비켜야 하던 0.21 m가 필요 없다.
+/// @brief 트레일러가 없을 때 불필요한 바깥쪽 이동 방지
 TEST(RigPath,WithoutATrailerTheTractorDoesNotSwingOut) {
     const auto r=drive({27,pi},4.5,6,RigModel{},false);
     ASSERT_TRUE(r.solved);
@@ -101,6 +103,7 @@ TEST(RigPath,WithoutATrailerTheTractorDoesNotSwingOut) {
 }
 
 // 폭 3.5 m 차로에는 4.09 m짜리 쓸림이 들지 않는다. 남는 넘침은 트레일러가 안쪽에서 맡는다.
+/// @brief 폭이 부족한 커브에서 트랙터를 차로 안에 유지
 TEST(RigPath,WhereTheRigCannotFitTheTrailerTakesTheExcess) {
     const auto r=drive({27,pi},3.5,6,RigModel{},true);
     ASSERT_TRUE(r.solved);
@@ -108,6 +111,7 @@ TEST(RigPath,WhereTheRigCannotFitTheTrailerTakesTheExcess) {
     EXPECT_GT(r.trailer.left,1.75+.3);
 }
 
+/// @brief 트레일러 두 대를 연결한 차량의 커브 차로 유지
 TEST(RigPath,TwoTrailersStayInTheLane) {
     RigModel rig;
     rig.trailer_wheelbase_m=6.5;rig.trailer_rear_m=7.5;
@@ -118,6 +122,7 @@ TEST(RigPath,TwoTrailersStayInTheLane) {
     EXPECT_LE(r.trailer.largest(),2.25);
 }
 
+/// @brief 편심 상태에서 경로가 튀지 않고 차로 중앙으로 복귀
 TEST(RigPath,ReturnsToTheCentreWithoutAStep) {
     const auto r=drive({5000,.01},4.5,15,RigModel{},true,.6);
     ASSERT_TRUE(r.solved);
@@ -126,6 +131,7 @@ TEST(RigPath,ReturnsToTheCentreWithoutAStep) {
     EXPECT_NEAR(r.end_offset,0,.05);
 }
 
+/// @brief 계획 실패 시 기존 경로를 해당 차로와 유효 구간 안에서만 재사용
 TEST(RigPath,KeepsTheLastPathWhenItCannotPlanAndAnswersOnlyForItsLane) {
     const LanePath lane(ArcRoad{100,1}.points(),4.5);
     LanePath other(ArcRoad{100,1,-1}.points(),4.5);other.path_id=lane.path_id+1;

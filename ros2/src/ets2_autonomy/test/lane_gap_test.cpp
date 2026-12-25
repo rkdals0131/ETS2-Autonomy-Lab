@@ -149,8 +149,7 @@ TEST(LaneGap,PlannerNowUsesTheExecutorsNumbers) {
     EXPECT_EQ(planning::gap_problem(w,left),"vehicle behind");
 }
 
-/// 옆 차로 트레일러 감지와 진입 차단
-/// [구성요소 시험](../../../../docs/requirements.md#req-ets-gap)
+/// @brief 옆 차로의 연속된 차량 사이로 진입 가능한 첫 시점 계산
 TEST(LaneGap,TimeUntilAGapComesAlongside) {
     // The truck at 9 m/s, its front bumper 5 m ahead and its rear 15 m behind, vehicles of 4 m at 13 m/s: one is in
     // the way from 15+2+(5+3*4)=34 m behind to 5+2+(5+.5*9)=16.5 m ahead.
@@ -165,6 +164,8 @@ TEST(LaneGap,TimeUntilAGapComesAlongside) {
     EXPECT_TRUE(std::isinf(time({at(1,0,9)})));
 }
 
+/// 옆 차로 트레일러 감지와 진입 차단
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-gap)
 TEST(LaneGap,TrailerBesideTheTruckBlocksAlone) {
     // A semi on the target lane (core 0.65.0: its trailer is an entry of its own). The tractor is
     // 30 m ahead of the truck's front bumper, far enough at equal speed (5 + 0.5 * 20 = 15 m);
