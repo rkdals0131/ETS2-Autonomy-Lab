@@ -211,7 +211,23 @@ done:
 }
 
 // ---------------------------------------------------------------- (b) the synthetic C6 yard
+// 서비스 부지에서 닫힌 빈칸만 복원한다. 고정 물체와 이어진 빈칸이나 외부로 열린 곳은 막힌 채로 남는다.
+void enclosed_floor() {
+    planning::YardMap site;
+    site.floor={{{0,0},{8,0},{8,1},{0,1}},{{0,3},{8,3},{8,4},{0,4}}};
+    for(double x:{0.,3.,6.}) site.floor.push_back({{x,1},{x+1,1},{x+1,3},{x,3}});
+    site.obstacles={{{4,1},{5,1},{5,2},{4,2}}};
+    site.fixed_count=1;
+    auto grid=planning::build_yard_grid(site);
+    check(!grid.is_blocked(2,2),"enclosed gap");
+    check(grid.is_blocked(5.5,2.5) && grid.is_blocked(4.5,1.5),"fixed obstacle in a gap");
+    check(grid.is_blocked(7.5,2),"open side");
+    site.non_floor={{{1,1},{2,1},{2,2},{1,2}}};
+    check(planning::build_yard_grid(site).is_blocked(1.5,1.5),"known non-floor");
+}
+
 void fixture(const fs::path& file) {
+    enclosed_floor();
     const auto map=planning::read_yard_file(file);
     check(map.spots.size()>=3 && map.entrances.size()==1 && !map.outlines.empty(),"fixture read");
     const auto t0=std::chrono::steady_clock::now();

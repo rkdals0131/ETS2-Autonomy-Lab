@@ -51,6 +51,33 @@ std::vector<float> edt(const std::vector<std::uint8_t>& site,int nx,int ny) {
 
 namespace planning {
 
+static void fill_enclosed_gaps(const YardGrid& grid,const YardMap& map,std::vector<std::uint8_t>& free) {
+    std::vector<std::uint8_t> excluded(free.size());
+    for(const auto& poly:map.non_floor) grid.fill_cells(excluded,poly,1);
+    for(std::size_t i=0;i<map.fixed_count;++i) grid.fill_cells(excluded,map.obstacles[i],1);
+    std::vector<int> cells;
+    const int width=grid.nx,size=int(free.size());
+    const auto add=[&](int k) {
+        if(!free[k]) {free[k]=2;cells.push_back(k);}
+    };
+    for(int start=0;start<size;++start) {
+        if(free[start]) continue;
+        cells.clear();
+        add(start);
+        bool enclosed=true;
+        for(std::size_t i=0;i<cells.size();++i) {
+            const int k=cells[i],col=k%width;
+            if(excluded[k] || !col || col==width-1 || k<width || k>=size-width) enclosed=false;
+            if(col) add(k-1);
+            if(col<width-1) add(k+1);
+            if(k>=width) add(k-width);
+            if(k<size-width) add(k+width);
+        }
+        if(enclosed) for(int k:cells) free[k]=1;
+    }
+    for(auto& cell:free) if(cell==2) cell=0;
+}
+
 YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s) {
     std::vector<YardPolygon> free_polys=map.outlines;
     free_polys.insert(free_polys.end(),map.floor.begin(),map.floor.end());
@@ -85,6 +112,7 @@ YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s) {
         if(l->pts.size()==1) g.fill_segment(free,l->pts[0],l->pts[0],half,1);
         for(std::size_t k=0;k+1<l->pts.size();++k) g.fill_segment(free,l->pts[k],l->pts[k+1],half,1);
     }
+    if(!map.floor.empty()) fill_enclosed_gaps(g,map,free);
     for(const auto& poly:map.obstacles) g.fill_cells(free,poly,0);
     g.blocked.resize(free.size());
     for(std::size_t k=0;k<free.size();++k) g.blocked[k]=free[k]?0:1;

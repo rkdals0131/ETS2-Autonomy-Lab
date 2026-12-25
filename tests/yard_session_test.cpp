@@ -1744,10 +1744,14 @@ void study(const fs::path& dir,const fs::path& out_csv,const std::string& filter
         if(!filter.empty() && e.file.find(filter)==std::string::npos) continue;
         const auto map=lib.map(int(y));
         if(map && map->kind!="company") {
-            // 서비스 지점에서 일감 없이 실제 세션의 후보를 사용한다. 진입 실패도 출구 시험에 영향을 주지 않는다.
+            // 첫 자리 출차는 독립적으로 재고, 진입이 끝난 자세에서 이어지는 출차는 따로 기록한다.
             for(const auto& mode:modes) {
                 if(mode!="service" && mode!="service_solo") continue;
-                for(bool entering:{true,false}) {
+                std::optional<control::TrajectoryPoint> parked;
+                int selected=-1;
+                for(const std::string leg:{"in","out","return"}) {
+                    const bool entering=leg=="in",leaving=leg=="return";
+                    if(leaving && !parked) continue;
                     if(limit>0 && total>=limit) break;
                     planning::YardSession session(&lib,model);
                     planning::YardSessionInput in;
@@ -1762,15 +1766,18 @@ void study(const fs::path& dir,const fs::path& out_csv,const std::string& filter
                             const auto st=planning::yard_start_at_entrance(*gate,model,-2);
                             in.x_m=st.x_m;in.y_m=st.y_m;in.yaw_rad=st.yaw_rad;
                         }
+                    } else if(leaving) {
+                        in.x_m=parked->x_m;in.y_m=parked->y_m;in.yaw_rad=parked->yaw_rad;
+                        in.hitch_rad=parked->hitch_rad;in.following_hitches=parked->following_hitches;
                     } else {
                         const auto sp=planning::service_base(map->spots.front(),map->kind,model,*in.coupled);
                         in.x_m=sp.x;in.y_m=sp.y;in.yaw_rad=sp.yaw;
                     }
                     planning::YardPlanResult res;
                     const auto task=entering?YardTask::FreePark:YardTask::Exit;
-                    const auto direction=mode+(entering?"_in":"_out");
+                    const auto direction=mode+"_"+leg;
                     double dist=0,angle=0;
-                    int spot=-1;
+                    int spot=leaving?selected:-1;
                     if(error.empty()) {
                         auto o=session.update(in);
                         if(!o.plan || o.task!=task || o.plan->map->prefab_uid!=map->prefab_uid) error=o.reason.empty()?"wrong site":o.reason;
@@ -1785,6 +1792,7 @@ void study(const fs::path& dir,const fs::path& out_csv,const std::string& filter
                                 angle=std::abs(control::wrap_angle(end.yaw_rad-target.yaw));
                                 const planning::YardSessionSettings settings;
                                 if(dist>settings.park_accept_m || angle>settings.park_accept_rad) error="tractor outside spot tolerance";
+                                else {parked=end;selected=spot;}
                             }
                         }
                     }

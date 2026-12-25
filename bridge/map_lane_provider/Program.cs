@@ -520,14 +520,19 @@ sealed class World : IDisposable
     public IReadOnlyDictionary<string, LookDef> Looks => looks;
     // preload: the first placement when it is known before the archives open; its sectors open with them.
     public readonly ServiceClearance Clearance;
-    readonly Lazy<ILookup<ulong, ServiceApproach>> approaches;
-    public ServiceApproach? Approach(ulong item)
+    readonly Lazy<List<ServiceApproach>> approaches;
+    (ulong Last, Vector2 Goal, ServiceApproach? Entry)? approachCache;
+    public ServiceApproach? DestinationEntry()
     {
         if (Route?.Last is not {} last || Route.Goal is not Vector2 goal) return null;
-        return approaches.Value[item].Where(a => last.Uid == a.Site.Prefab ||
+        if (approachCache is {} cached && cached.Last == last.Uid && cached.Goal == goal) return cached.Entry;
+        var entry = approaches.Value.Where(a => last.Uid == a.Site.Prefab ||
                 a.Spots.Any(s => Vector2.Distance(goal, s) <= LaneSpacing / 2))
             .MinBy(a => a.Spots.Min(s => Vector2.DistanceSquared(goal, s)));
+        approachCache = (last.Uid, goal, entry);
+        return entry;
     }
+    public ServiceApproach? Approach(ulong item) => DestinationEntry() is {} entry && entry.Item == item ? entry : null;
     public World(string game, Vector3? preload = null)
     {
         Clearance = new(game);approaches = new(() => ServiceApproach.Read(game));
@@ -1112,6 +1117,7 @@ sealed class World : IDisposable
         }).OrderBy(item => item.distance).Take(8).ToArray();
         // A way without a drawn road that leads only into a ferry or a site (Sites.cs): no lane there, the driver
         // drives in the terminal or yard (the fourth drive's lane restarted on the terminal's line into the fence).
+        var serviceEntry = DestinationEntry();
         var inside = new Dictionary<(ulong, bool), bool>();
         bool Inside(Road road, bool increasing)
         {
@@ -1139,12 +1145,13 @@ sealed class World : IDisposable
                 bool increasing = Vector3.Dot(tangent, forward) > 0;
                 // Only lanes whose traffic runs along the heading count (a one-way road
                 // driven against its direction, or the other carriageway, does not).
-                if (geometry.Forward[lane] != increasing || Inside(item.road, increasing)) continue;
+                if (geometry.Forward[lane] != increasing) continue;
+                if (Inside(item.road, increasing) && serviceEntry?.Follows(item.road.Uid, increasing, Array.IndexOf(geometry.Lanes(increasing), lane)) != true) continue;
                 double distance = Vector3.Distance(Lane.Point(item.road, t, geometry.Centers[lane]), position);
                 if (selected is null || distance < selected.Distance) selected = new(item.road, null, t, lane, increasing, distance, geometry.Widths[lane]);
             }
         }
-        if (selected is not null && selected.Distance <= selected.Width / 2) return selected;
+        if (serviceEntry is null && selected is not null && selected.Distance <= selected.Width / 2) return selected;
         // Inside a prefab: navigation curves within 45 deg of the heading. Where the curves
         // of several movements still overlap (junction entry), the one leading to the exit
         // closest to the heading wins, so a truck going straight is not put on a turn.
@@ -1159,7 +1166,7 @@ sealed class World : IDisposable
             {
                 if (!view.Valid(c)) continue;
                 // An /invis/ prefab's curve: from the node nearest its start (as roads above).
-                if (invisible && Sites.Into(this, prefab.Nodes.MinBy(x => Vector3.Distance(x.Position, view.Point(c, 0)))!, prefab) is not null) continue;
+                if (invisible && serviceEntry?.Follows(prefab.Uid, c) != true && Sites.Into(this, prefab.Nodes.MinBy(x => Vector3.Distance(x.Position, view.Point(c, 0)))!, prefab) is not null) continue;
                 int steps = Math.Max(2, (int)Math.Ceiling(view.D.NavCurves[c].Length));
                 StartPoint? best = null;
                 for (int i = 0; i <= steps; ++i)
@@ -1174,6 +1181,13 @@ sealed class World : IDisposable
         }
         if (curves.Count > 0)
         {
+            if (serviceEntry is not null)
+            {
+                var access = curves.Select(c => c.start).Where(c => c.Distance <= c.Width / 2 &&
+                    serviceEntry.Follows(c.Prefab!.Uid, c.Lane)).MinBy(c => c.Distance);
+                if (access is not null && Fault(access, position, forward) is null) return access;
+                if (selected is not null && selected.Distance <= selected.Width / 2) return selected;
+            }
             double closest = curves.Min(c => c.start.Distance);
             if (selected is null || closest < selected.Distance)
             {
@@ -1652,6 +1666,15 @@ sealed class LaneWalker
         }
         return result;
     }
+    bool LeadsToEntry(IMapObject next, INode node)
+    {
+        if (world.DestinationEntry() is not {} entry) return false;
+        if (next is Road road) return entry.Follows(road.Uid, road.Node.Uid == node.Uid, rank);
+        if (next is not Prefab p || PrefabView.Of(world, p) is not {} view) return false;
+        int k = p.Nodes.FindIndex(n => n.Uid == node.Uid);
+        return k >= 0 && view.D.Nodes[view.Ppd(k)].InputLines.Any(c => entry.Follows(p.Uid, c));
+    }
+
     bool? Advance(List<Vector3> sink, List<(int, string, SemaphoreKey?)> events)
     {
         if (!world.Map.Nodes.TryGetValue(nodeUid, out var node)) return world.Require([frontier]) ? null : End("map_unresolved");
@@ -1662,7 +1685,7 @@ sealed class LaneWalker
         if (next is not MapItem) return world.Require([node.Position]) ? null : End("map_unresolved");
         // A way the game draws no road for (GPS lines across a terminal or yard) that leads only into a ferry
         // or a site: the lane ends where it begins (once inside one, it goes on).
-        if (world.Invisible(next) && !(world.Map.MapItems.TryGetValue(fromUid, out var behind) && world.Invisible(behind)) && Sites.Into(world, node, next) is {} into)
+        if (world.Invisible(next) && !(world.Map.MapItems.TryGetValue(fromUid, out var behind) && world.Invisible(behind)) && Sites.Into(world, node, next) is {} into && !LeadsToEntry(next, node))
             return EndAt(into.Site, into.RouteEnds, $"{(next is Road r ? $"road {r.Uid:x} {r.RoadType}" : $"prefab {((Prefab)next).Model} {next.Uid:x}")} (no road drawn) leads into");
         if (next is Road road) return EnterRoad(road, node, sink);
         if (next is Prefab prefab) return CrossPrefab(prefab, node, sink, events);
@@ -1940,6 +1963,11 @@ sealed class LaneWalker
                 else if (node is not null) return EndAt(site!, true, "no lane to the mapped entry in");
             }
             else if (node is not null) return EndAt(site!, true, "no truck path through a service spot in");
+        }
+        if (stop is null && world.DestinationEntry() is {} incoming && world.Route?.Exit(prefab.Uid, node?.Uid, node is null ? Reaches : null) is null)
+        {
+            var access = legal.OrderByDescending(o => o.path.curves.Count(c => incoming.Follows(prefab.Uid, c))).FirstOrDefault();
+            if (access.path.curves is {} route && route.Any(c => incoming.Follows(prefab.Uid, c))) best = access;
         }
         if (stop is null && world.Route?.Exit(prefab.Uid, node?.Uid, node is null ? Reaches : null) is ulong routeNode && prefab.Nodes.FindIndex(x => x.Uid == routeNode) is int routeIndex and >= 0)
         {
