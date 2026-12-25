@@ -5,8 +5,11 @@
 // - Ground: the lowest return in 2 m tiles, taken over the tiles within ground_tiles around
 //   each. With the truck's road tangent, compare elevations relative to that tangent so a
 //   lower downhill tile cannot make the adjacent pavement stand above ground. The tile
-//   minima still follow the terrain as it departs from the tangent. A hanging
-//   structure alone cannot establish ground outside the global slope cone.
+//   minima still follow the terrain as it departs from the tangent. The ground continues
+//   outward from the truck: a tile's lowest return is ground when it rises from the nearest
+//   ground already reached by at most ground_max_angle_deg (or ground_band) and
+//   ground_max_rise_m. Another tile keeps that ground's elevation, as the previous ground grid
+//   of Autoware's scan_ground_filter, so a ceiling over a hidden road does not become its ground.
 // - A hole beside the road (the gap at a toll booth island's curb: returns up to 0.94 m below the
 //   road) would lift the road around it by its depth. With the truck's road tangent given,
 //   a window whose lowest residual lies more than ground_band below the plane uses the residual
@@ -218,6 +221,7 @@ struct Params {
     // world-aligned cells of near_cell. near_cell 0: none.
     double near_behind=10,near_ahead=60,near_side=20,near_cell=0;
     double ground_max_angle_deg=10;                // Autoware scan_ground_filter global_slope_max_angle_deg
+    double ground_max_rise_m=2.5;                  // Autoware scan_ground_filter detection_range_z_max
 };
 
 // World-aligned cells: cell (i, j) is [(ix0 + i) cell, (ix0 + i + 1) cell) x [(iy0 + j) cell, ...) with
@@ -262,7 +266,6 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
     const int tx=int(std::ceil((p.behind+p.ahead)/p.tile)),ty=int(std::ceil(2*p.side/p.tile));
     const double inf=std::numeric_limits<double>::infinity();
     std::vector<double> lowest(size_t(tx)*ty,inf);
-    const double max_slope=std::tan(p.ground_max_angle_deg*std::numbers::pi/180);
     struct Kept {Point w;double u,v;int ti,tj;double h;};
     std::vector<Kept> kept;kept.reserve(points.size());
     const auto own_tests=box_tests(own,p.own_margin),object_tests=box_tests(objects,p.object_margin);
@@ -273,14 +276,34 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
         if(std::any_of(own_tests.begin(),own_tests.end(),[&](const BoxTest& b){return b.contains(q.x,q.y);})) continue;
         const int ti=int((u+p.behind)/p.tile),tj=int((v+p.side)/p.tile);
         const double z=road?q.z-road->height_at(q.x,q.y):q.z;
-        // The truck is on the road plane. If a window contains only elevated
-        // returns, retain the plane as the reference and still test every return.
-        if(!road || z<=p.ground_band || z*z<=max_slope*max_slope*(u*u+v*v)) {
-            auto& low=lowest[size_t(ti)*ty+tj];low=std::min(low,z);
-        }
+        auto& low=lowest[size_t(ti)*ty+tj];low=std::min(low,z);
         kept.push_back({q,u,v,ti,tj,z});
     }
-    std::vector<double> ground(lowest.size(),road?0.:inf);
+    std::vector<double> ground(lowest.size(),inf);
+    if(road) {
+        struct Reached {double u=0,v=0,z=0;bool known=false;};
+        const double max_slope=std::tan(p.ground_max_angle_deg*std::numbers::pi/180);
+        std::vector<Reached> reached(lowest.size());
+        std::vector<std::pair<double,size_t>> outward;outward.reserve(lowest.size());
+        const auto centre=[&](size_t k) {return std::array<double,2>{(double(k/ty)+.5)*p.tile-p.behind,(double(k%ty)+.5)*p.tile-p.side};};
+        for(size_t k=0;k<lowest.size();++k) {const auto [u,v]=centre(k);outward.emplace_back(std::hypot(u,v),k);}
+        std::sort(outward.begin(),outward.end());
+        for(const auto& [_,k]:outward) {
+            const auto [u,v]=centre(k);
+            const int i=int(k/ty),j=int(k%ty);
+            Reached last;double gap=inf;
+            for(int a=std::max(0,i-1);a<=std::min(tx-1,i+1);++a) for(int b=std::max(0,j-1);b<=std::min(ty-1,j+1);++b) {
+                const auto& g=reached[size_t(a)*ty+b];
+                if(!g.known) continue;
+                if(const double d=std::hypot(u-g.u,v-g.v);d<gap) {gap=d;last=g;}
+            }
+            if(!last.known) gap=std::hypot(u,v);
+            const double rise=lowest[k]-last.z,limit=std::clamp(max_slope*gap,p.ground_band,p.ground_max_rise_m);
+            if(rise>limit) lowest[k]=inf;
+            reached[k]=std::abs(rise)<=limit?Reached{u,v,lowest[k],true}:Reached{last.u,last.v,last.z,true};
+            ground[k]=reached[k].z;
+        }
+    }
     const size_t support=size_t(std::max(1,p.ground_support_tiles));
     std::vector<double> window;
     for(int i=0;i<tx;++i) for(int j=0;j<ty;++j) {

@@ -323,6 +323,25 @@ TEST(Occupancy,AnOverheadStructureAloneDoesNotEstablishGround) {
     EXPECT_TRUE(std::isfinite(perception::analyze(pts,0,0,0,{},{},body,rig.front_m,{},plane).blocked_m));
 }
 
+/// @brief 노면이 고개에 가려진 터널에서 천장은 지면이 되지 않고, 가려진 노면에 선 물체와 다시 보이는 오르막은 구별됨
+TEST(Occupancy,ACeilingOverAHiddenRoadIsNotGround) {
+    const control::RigModel rig;
+    const auto body=perception::sweep(straight(),0,0,0,NAN,rig);
+    const auto blocked=[&](const std::vector<Point>& pts) {
+        return perception::analyze(pts,0,0,0,{},{},body,rig.front_m,{},perception::RoadPlane{0,0,0,0,0,1}).blocked_m;
+    };
+    std::vector<Point> seen;
+    for(double x=0;x<=20;x+=.5) for(double y=-10;y<=10;y+=.5) seen.push_back({x,y,0});
+    auto tunnel=seen;
+    for(double x=15;x<=45;x+=.5) for(double y=-4;y<=4;y+=.5) for(double z:{5.,5.8}) tunnel.push_back({x,y,z});
+    EXPECT_TRUE(std::isinf(blocked(tunnel)));
+    auto behind=tunnel;block(behind,40,42,-1,1,1.5);
+    EXPECT_NEAR(blocked(behind),met_at(40),1e-9);
+    auto uphill=seen;
+    for(double x=30;x<=60;x+=.5) for(double y=-10;y<=10;y+=.5) uphill.push_back({x,y,.08*(x-20)});
+    EXPECT_TRUE(std::isinf(blocked(uphill)));
+}
+
 /// @brief 지면 관측이 적더라도 앞차를 장애물로 유지
 TEST(Occupancy,ACarInFrontWithLittleGroundSeenStays) {
     const control::RigModel rig;
