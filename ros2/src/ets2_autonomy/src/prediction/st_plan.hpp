@@ -26,6 +26,7 @@ struct StConflict {
     double t_in=0,t_out=0;       // the first and last time that range is taken (s from now), without the margin
     double margin_s=0;
     double arrival_mps=NAN;
+    double along=0;              // cosine between the two headings where they first overlap
     std::uint64_t front=0;
     double contact_s=NAN;
 };
@@ -113,6 +114,7 @@ inline double interp(const std::vector<float>& xs,const std::vector<float>& ys,d
 // A profile: time, s and v every dt.
 struct Profile {
     std::vector<float> t,s,v;
+    double speed_at(double at) const {return interp(t,v,at);}
     // The first time s reaches x (INFINITY never).
     double reach(double x) const {
         if(s.empty() || s.back()<x) return INFINITY;

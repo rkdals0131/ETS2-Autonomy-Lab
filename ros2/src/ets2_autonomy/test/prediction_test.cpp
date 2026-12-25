@@ -226,7 +226,7 @@ TEST(SpeedDecision,OneRuleAtBothTimeBoundaries) {
     pr::Prediction p;p.hypotheses.resize(1);
     const auto yields=[&](double arrival,bool inside=false) {
         p.hypotheses[0].boxes={{0,0,0,0,12},{float(cell.t_in),float(12*cell.t_in),0,0,12}};
-        const pr::detail::Profile path{{0,20},{0,20},{}};
+        const pr::detail::Profile path{{0,20},{0,20},{1,1}};
         cell.s_lo=arrival;cell.s_hi=15;
         return pr::occupancy(cell,p,path,inside,{}).yields(cell,{});
     };
@@ -246,7 +246,7 @@ TEST(SpeedDecision,OneRuleAtBothTimeBoundaries) {
     // 상대가 3초 뒤 도착할 때 트레일러가 2초 이내에 벗어나면 제동을 요구하지 않는다.
     p.hypotheses[0].boxes={{0,0,0,0,12},{3,36,0,0,12}};
     cell.right=pr::Right::Theirs;cell.t_in=3;cell.s_lo=1;cell.s_hi=2;
-    const pr::detail::Profile path{{0,2,3},{0,2.002f,3},{}};
+    const pr::detail::Profile path{{0,2,3},{0,2.002f,3},{1,1,1}};
     EXPECT_FALSE(pr::occupancy(cell,p,path,false,{}).yields(cell,{}));
     cell.s_hi=2.1;
     EXPECT_TRUE(pr::occupancy(cell,p,path,false,{}).yields(cell,{}));
@@ -257,10 +257,29 @@ TEST(SpeedDecision,BrakingUsesSpeedAtOccupation) {
     pr::Prediction p;p.hypotheses.resize(1);
     p.hypotheses[0].boxes={{0,0,0,0,11.5},{2.33f,22.7f,0,0,8}};
     pr::StConflict cell;cell.hypothesis=0;cell.t_in=2.33f;cell.t_out=4;cell.s_hi=10;
-    const pr::detail::Profile path{{0,10},{0,10},{}};
+    const pr::detail::Profile path{{0,10},{0,10},{1,1}};
     const auto t=pr::occupancy(cell,p,path,false,{});
     EXPECT_NEAR(t.required_decel_mps2,5.904,.001);
     EXPECT_TRUE(t.yields(cell,{}));
+}
+
+/// @brief UN R79 5.6.4.7: 10 m/s 트럭 앞 간격은 1초인 10 m다. 같은 속도로 9 m 뒤면 양보하고 11 m 뒤면 들어간다.
+/// 15 m/s로 27.5 m 뒤에서 오면 반응 5 m와 간격 10 m를 뺀 12.5 m에서 5 m/s를 줄이므로 1 m/s²다.
+/// 가로지르는 차는 27.5-15=12.5 m 안에 서야 하므로 9 m/s²다.
+TEST(SpeedDecision,AMergingVehicleKeepsOneSecondBehindTheTruck) {
+    pr::Prediction p;p.hypotheses.resize(1);
+    const auto at=[&](double other,double distance,double along) {
+        pr::StConflict cell;cell.hypothesis=0;cell.right=pr::Right::Equal;cell.s_hi=10;
+        cell.t_in=float(distance/other);cell.t_out=cell.t_in+2;cell.arrival_mps=other;cell.along=along;
+        p.hypotheses[0].boxes={{0,0,0,0,float(other)},{float(cell.t_in),float(distance),0,0,float(other)}};
+        const pr::detail::Profile path{{0,10},{0,100},{10,10}};
+        const auto t=pr::occupancy(cell,p,path,false,{});
+        return std::pair{t.required_decel_mps2,t.yields(cell,{})};
+    };
+    EXPECT_TRUE(at(10,9,1).second);
+    EXPECT_FALSE(at(10,11,1).second);
+    EXPECT_NEAR(at(15,27.5,1).first,1,1e-4);
+    EXPECT_NEAR(at(15,27.5,0).first,9,1e-3);
 }
 
 /// @brief 한 시정수 뒤 가속도 오차는 처음의 1/e다. 구르기 전후 같은 응답을 쓰고 제동은 바로 적용한다.
