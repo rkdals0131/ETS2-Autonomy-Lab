@@ -10,20 +10,6 @@
 // state, the driver's turn signal, the GT ego pose, traffic and trailer, and the map provider's
 // lane files (the followed lane, the lanes beside, route events from --route, traffic light
 // events) and the game's traffic light states (/ets2/ground_truth/semaphores).
-// Traffic lights (planning/signal_stop.hpp), barriers (planning/barrier_stop.hpp, the lane files'
-// toll_gate events), the GPS route's end (planning/destination_stop.hpp, the route file next to
-// the lane file) and giving way at junctions (planning/junction_yield.hpp, the lane files' junction
-// and conflict events with the GT traffic): decided every tick and shown in the status; with
-// signals:=true, barriers:=true, destination_stop:=true, yields:=true (each default false) the nearest
-// stop of the kinds turned on is published on /ets2/planning/stop (StopPoint) for drive_speed.
-// Stop signs (planning/stop_sign.hpp, the junction events' stop_sign): a full stop at the junction's
-// stop position, then the junction yield decides when to go; with stop_signs:=true (default false)
-// the stop takes part in the stop point as reason 5. A give way sign (give_way_sign) makes an equal
-// flow one to give way to in the junction yield (junction_yield.hpp).
-// The AI's exit intent in the junction yield (P1-17, planning/junction_intent.hpp: the TrafficState's
-// path and slot arrays of core 0.69.0): yield_use_intent on (default) lets a vehicle that leaves the prefab
-// before the conflict go unheeded (not near the zone); shadow judges each vehicle timed and records it with
-// the decision the intent would have given; off does neither.
 // The lower speed limit ahead (the lane file's speed_limit events, contract C4) is shown in the
 // status ("limit 60 in 180 m", planning/world.hpp's limit_ahead); drive_speed acts on it itself
 // (its limit_preview, control/speed_limit_preview.hpp).
@@ -52,8 +38,7 @@
 // and a limit in the neural policy's scene.
 // Its reasons for recordings (planning/planner_debug.hpp, P1-10): one JSON object per tick on
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
-// traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
-// flow), the toll booth and the lane change wishes. On by default (debug:=false: none).
+// traffic lights on the lane with their state, the drive node's junction wait, the toll booth and the lane change wishes. On by default (debug:=false: none).
 // The neural policy (planner/neural_child.hpp, apps/learn/mppi): neural:=shadow builds the policy scene every tick
 // (planning/neural_scene.hpp, the same scene sim_city gives it) and hands it to the neural policy child on its own thread;
 // every answer and its solve time goes to /ets2/planning/neural (std_msgs/String, control/neural_drive.hpp's
@@ -173,9 +158,8 @@ int main(int argc,char** argv) {
         c.signal_settings.unknown_wait_decel_mps2=node->declare_parameter("signal_unknown_wait_decel_mps2",c.signal_settings.unknown_wait_decel_mps2);
         c.signal_settings.unknown_wait_far_m=node->declare_parameter("signal_unknown_wait_far_m",c.signal_settings.unknown_wait_far_m);
         c.signal_settings.red_decel_mps2=node->declare_parameter("signal_red_decel_mps2",c.signal_settings.red_decel_mps2);
-        // stop_reaction_s: the truck's reaction in the stopping distance of a junction yield and of an amber or
-        // unknown light (control/stop_point.hpp's stop_reaction_s), one value for both rules.
-        c.signal_settings.reaction_s=c.yield_settings.reaction_s=node->declare_parameter("stop_reaction_s",stop_reaction_s);
+        // stop_reaction_s: reaction time for amber and unknown lights.
+        c.signal_settings.reaction_s=node->declare_parameter("stop_reaction_s",stop_reaction_s);
         for(const double v:{c.signal_settings.range_m,c.signal_settings.stop_margin_m,c.signal_settings.amber_decel_mps2,c.signal_settings.unknown_decel_mps2,c.signal_no_change_m,
                             c.signal_settings.absent_near_m,c.signal_settings.unknown_wait_decel_mps2,c.signal_settings.unknown_wait_far_m,c.signal_settings.red_decel_mps2,
                             c.signal_settings.reaction_s})
@@ -197,39 +181,7 @@ int main(int argc,char** argv) {
         // semaphore types (the lane file's) paid with the activate input.
         c.toll_activate=node->declare_parameter("toll_activate",false);
         c.toll_settings.types=node->declare_parameter<std::vector<std::string>>("toll_activate_types",c.toll_settings.types);
-        // Giving way at junctions (planning/junction_yield.hpp): off, decided and shown only; on, the
-        // yield's stop takes part in the stop point and in the hold of route and overtake lane changes,
-        // as the lights'. yield_range_m: conflict points this far ahead of the front bumper are
-        // watched; yield_margin_s + yield_margin_per_s * the other vehicle's predicted arrival (s): the
-        // truck's time in a conflict zone and another vehicle's may not come closer than this (before
-        // and after). yield_merge_follow: at a merge into a flow above ours, a vehicle may come behind
-        // the truck when it can follow braking at most yield_follow_decel_mps2 (the header's merge rule).
-        // The other rules' numbers are in YieldSettings.
-        c.yields=node->declare_parameter("yields",false);
-        c.yield_settings.range_m=node->declare_parameter("yield_range_m",c.yield_settings.range_m);
-        c.yield_settings.margin_s=node->declare_parameter("yield_margin_s",c.yield_settings.margin_s);
-        c.yield_settings.margin_per_s=node->declare_parameter("yield_margin_per_s",c.yield_settings.margin_per_s);
-        c.yield_settings.merge_follow=node->declare_parameter("yield_merge_follow",c.yield_settings.merge_follow);
-        c.yield_settings.follow_decel_mps2=node->declare_parameter("yield_follow_decel_mps2",c.yield_settings.follow_decel_mps2);
-        // The user's values (2026-12-11, junction_yield.hpp's YieldSettings says why): the same courtesy at crossings and for
-        // a standing vehicle that starts, the deceleration asked rising to yield_follow_decel_max_mps2 between
-        // yield_impatience_from_s and yield_impatience_to_s of standing at the yield, a vehicle standing
-        // yield_standing_timeout_s near the zone parked or yielding, the margin at most yield_margin_max_s.
-        c.yield_settings.cross_follow=node->declare_parameter("yield_cross_follow",c.yield_settings.cross_follow);
-        c.yield_settings.follow_decel_max_mps2=node->declare_parameter("yield_follow_decel_max_mps2",c.yield_settings.follow_decel_max_mps2);
-        c.yield_settings.impatience_from_s=node->declare_parameter("yield_impatience_from_s",c.yield_settings.impatience_from_s);
-        c.yield_settings.impatience_to_s=node->declare_parameter("yield_impatience_to_s",c.yield_settings.impatience_to_s);
-        c.yield_settings.standing_timeout_s=node->declare_parameter("yield_standing_timeout_s",c.yield_settings.standing_timeout_s);
-        c.yield_settings.margin_max_s=node->declare_parameter("yield_margin_max_s",c.yield_settings.margin_max_s);
-        // yield_traffic_stale_s: the traffic GT older than this is unknown, and a flow the truck would
-        // have to check is a yield ("traffic unknown") until fresh traffic says go.
-        c.yield_settings.traffic_stale_s=node->declare_parameter("yield_traffic_stale_s",c.yield_settings.traffic_stale_s);
-        // yield_junction_speed_cap: the truck's time through a junction with drive_speed's junction speed cap
-        // (control/junction_speed.hpp), as drive_speed drives it with its junction_speed_cap on (the launcher
-        // sets both with its traffic rules switch); off (default), the curve speed rule alone.
-        c.yield_settings.junction_speed_cap=node->declare_parameter("yield_junction_speed_cap",c.yield_settings.junction_speed_cap);
-        // driving_style: drive_speed's (control/driving_style.hpp, "brisk" or "relaxed") for the truck's motion in the
-        // yield, at the ACC's mass estimate.
+        c.junction_speed_cap=node->declare_parameter("scene_junction_speed_cap",false);
         const auto style_name=node->declare_parameter<std::string>("driving_style","brisk");
         const auto planner_style=driving_style::named(style_name);
         if(!planner_style) throw std::runtime_error("driving_style must be brisk or relaxed");
@@ -245,51 +197,6 @@ int main(int argc,char** argv) {
         speed.max_speed_kmh=node->declare_parameter("max_speed_kmh",speed.max_speed_kmh);
         speed.speed_limit_tolerance=node->declare_parameter("speed_limit_tolerance",speed.speed_limit_tolerance);
         speed.speed_limit_margin_mps=node->declare_parameter("speed_limit_margin_mps",speed.speed_limit_margin_mps);
-        // yield_use_intent (P1-17, junction_yield.hpp's intent rule, junction_intent.hpp): the AI's exit intent
-        // from the traffic GT (ets2_msgs 0.8.0). off: not looked at; shadow: each timed vehicle's
-        // intent and the decision with it go to the debug record and the log, the decision is as off; on (default): a
-        // vehicle judged to leave the prefab before the conflict is no one to give way to, unless its front
-        // is within the zone's radius + yield_intent_keep_m of the conflict point. yield_intent_match: how its
-        // part in the prefab is found (auto, uid, position).
-        {
-            // On the command line (yield_use_intent:=off) YAML reads off and on as booleans: false is off, true on.
-            rcl_interfaces::msg::ParameterDescriptor any_type;any_type.dynamic_typing=true;
-            const auto value=node->declare_parameter("yield_use_intent",rclcpp::ParameterValue(std::string("on")),any_type);
-            std::optional<planning::YieldSettings::Intent> use;
-            if(value.get_type()==rclcpp::ParameterType::PARAMETER_BOOL) use=value.get<bool>()?planning::YieldSettings::Intent::On:planning::YieldSettings::Intent::Off;
-            else if(value.get_type()==rclcpp::ParameterType::PARAMETER_STRING) use=planning::intent_use_from(value.get<std::string>());
-            const auto match=planning::intent_match_from(node->declare_parameter<std::string>("yield_intent_match","auto"));
-            if(!use) throw std::runtime_error("yield_use_intent must be off, shadow or on");
-            if(!match) throw std::runtime_error("yield_intent_match must be auto, uid or position");
-            c.yield_settings.intent=*use;c.yield_settings.intent_match=*match;
-        }
-        c.yield_settings.intent_keep_m=node->declare_parameter("yield_intent_keep_m",c.yield_settings.intent_keep_m);
-        // The junction entry on C9 (junction_yield.hpp's C9 rules). junction_c9 (default false:
-        // the yield rule alone, no speed cap published): the cells, Slow, the approach cap, the creep and deadlock, the
-        // defence, and the speed cap on /ets2/planning/speed_cap (std_msgs/Float64, m/s, NaN none; every tick).
-        // junction_c9_rear, _slow, _approach, _creep, _defend (default true): each part with junction_c9 (false: as the
-        // rule alone). junction_c9_predictor: line (default, the flow lines; the exit intent as yield_use_intent says) or
-        // intent (the flow lines narrowed by the AI's plan: yield_use_intent on). junction_c9_compare (default false):
-        // the decision without C9 too, in the decision words where it differs and in the debug record.
-        c.yield_settings.c9=node->declare_parameter("junction_c9",false);
-        c.yield_settings.c9_rear=node->declare_parameter("junction_c9_rear",true);
-        c.yield_settings.c9_slow=node->declare_parameter("junction_c9_slow",true);
-        c.yield_settings.c9_approach=node->declare_parameter("junction_c9_approach",true);
-        c.yield_settings.c9_creep=node->declare_parameter("junction_c9_creep",true);
-        c.yield_settings.c9_defend=node->declare_parameter("junction_c9_defend",true);
-        c.yield_compare=node->declare_parameter("junction_c9_compare",false);
-        {
-            const auto predictor=node->declare_parameter<std::string>("junction_c9_predictor","line");
-            if(predictor!="line" && predictor!="intent") throw std::runtime_error("junction_c9_predictor must be line or intent");
-            c.yield_settings.c9_predictor=predictor;
-            if(c.yield_settings.c9 && predictor=="intent") c.yield_settings.intent=planning::YieldSettings::Intent::On;
-        }
-        for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.margin_per_s,c.yield_settings.traffic_stale_s,c.yield_settings.follow_decel_mps2,
-                            c.yield_settings.intent_keep_m,c.yield_settings.follow_decel_max_mps2,c.yield_settings.impatience_from_s,c.yield_settings.impatience_to_s,
-                            c.yield_settings.standing_timeout_s,c.yield_settings.margin_max_s})
-            if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s, yield_margin_per_s, yield_traffic_stale_s, yield_follow_decel_mps2, yield_intent_keep_m, "
-                                                                  "yield_follow_decel_max_mps2, yield_impatience_from_s, yield_impatience_to_s, yield_standing_timeout_s and "
-                                                                  "yield_margin_max_s must be finite and nonnegative");
         // Stop signs (planning/stop_sign.hpp): off, decided and shown only; on, the full stop at the
         // junction's stop position takes part in the stop point (reason 5) and in the hold of route
         // and overtake lane changes, as the lights'. Going after it is the junction yield's decision.
@@ -329,13 +236,13 @@ int main(int argc,char** argv) {
                 std::cout<<"Low-speed zones: "<<c.yards.size()<<" company yards from "<<choice.dir.string()<<(choice.warning.empty()?"":" ("+choice.warning+")")<<std::endl;
             } else std::cout<<"Low-speed zones: no company yards ("<<(choice.warning.empty()?"the yard library did not load":choice.warning)<<"); barriers, gates and the route's end only"<<std::endl;
         }
-        // Where a junction without a stop line has its stop position (the stop sign's and the yield's,
+        // Where a junction without a stop line has its stop position (the stop sign,
         // world.hpp's junction_conflict_stops): junction_stop_standoff_m before its first conflict's zone
         // as the game's AI keeps it, and back while a front corner is within the other lane's half width
         // plus junction_stop_side_margin_m of another flow's centre line.
         c.junction_stop_settings.zone_standoff_m=node->declare_parameter("junction_stop_standoff_m",c.junction_stop_settings.zone_standoff_m);
         c.junction_stop_settings.side_margin_m=node->declare_parameter("junction_stop_side_margin_m",c.junction_stop_settings.side_margin_m);
-        // The turn signal for a junction's turn (junction_yield.hpp's JunctionSignal: max(turn_blinker_before_m,
+        // The turn signal for a junction's turn (JunctionSignal: max(turn_blinker_before_m,
         // turn_blinker_before_s at the speed) before a blinker span to its end): with turn_blinkers:=true
         // and commanding, published as -2/2 (a lane change's own signal first); off, shown in the status only.
         c.turn_blinkers=node->declare_parameter("turn_blinkers",false);
@@ -367,9 +274,8 @@ int main(int argc,char** argv) {
         input.speed_settings.following_time_s=policy_time_gap_s;
         // Commanding, its lane changes go out as the planner's turn signal.
         if(c.policy=="command") command=true;
-        // The debug record (planner_debug.hpp); with it the yield decision keeps what it looked at.
+        // The debug record includes the wait line reported by drive_speed.
         const bool debug_on=node->declare_parameter("debug",true);
-        c.trace=debug_on;
         planning::policy::Model model;
         planning::policy::Decisions decisions;
         decisions.action_set=*policy_actions;
@@ -423,7 +329,7 @@ int main(int argc,char** argv) {
             [&](ets2_msgs::msg::AssistState::SharedPtr m){assist=std::move(m);assist_time=Clock::now();});
         Clock::time_point junction_wait_time{};
         auto jws=node_io::subscribe<ets2_msgs::msg::StopPoint>(*node,"/ets2/drive/junction_wait",rclcpp::QoS(1),
-            [&](ets2_msgs::msg::StopPoint::SharedPtr m){input.junction_wait={static_cast<long long>(m->path_id),m->s};junction_wait_time=Clock::now();});
+            [&](ets2_msgs::msg::StopPoint::SharedPtr m){input.junction_wait={static_cast<long long>(m->path_id),m->s,m->prefab_uid};junction_wait_time=Clock::now();});
         auto ps=node_io::subscribe<ets2_msgs::msg::PowertrainState>(*node,"/ets2/vehicle/powertrain",rclcpp::QoS(1),[&](ets2_msgs::msg::PowertrainState::SharedPtr m) {
             const int signal=m->turn_signal_left!=m->turn_signal_right?(m->turn_signal_left?-1:1):0;
             input.ego.signal=signal;
@@ -462,7 +368,7 @@ int main(int argc,char** argv) {
             input.ego.x=p.x;input.ego.y=p.y;input.ego.z=p.z;input.ego.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
         });
         auto ts=node_io::subscribe<ets2_msgs::msg::TrafficState>(*node,"/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m) {
-            input.objects.clear();input.parked.clear();input.intents.clear();input.intents_known=false;
+            input.objects.clear();input.parked.clear();
             const auto n=m->id.size();
             if(!m->available || m->x.size()!=n || m->y.size()!=n || m->yaw.size()!=n || m->speed_mps.size()!=n ||
                m->length_m.size()!=n || m->width_m.size()!=n) return;
@@ -476,10 +382,6 @@ int main(int argc,char** argv) {
                 // Parked vehicles and trailers (core 0.66.0): no traffic for the yield.
                 if(i<m->kind.size() && (m->kind[i]=="parked_vehicle" || m->kind[i]=="parked_trailer")) input.parked.push_back(m->id[i]);
             }
-            // The AI's intent (core 0.69.0, ets2_msgs 0.8.0): none from an older core or relay (the junction
-            // yield then judges no intent), only with the yield's intent looked at.
-            if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off)
-                if(auto intents=planning::intents_from_message(*m)) {input.intents=std::move(*intents);input.intents_known=true;}
             traffic_time=Clock::now();traffic_received=true;
         });
         // The game's gameplay events (core 0.67.0 with loader 0.49.0; one JSON object per message,
@@ -578,9 +480,8 @@ int main(int argc,char** argv) {
         message.shadow=!command;
         std::cout<<(command?"Planner (commands the turn signal): ":"Planner (shadow): ")<<tree_file<<", "<<nodes.size()<<" nodes -> /ets2/planning/behavior"
                  <<"; stops -> /ets2/planning/stop: traffic lights "<<(c.signals?"on":"shown only")<<", barriers "<<(c.barriers?"on":"shown only")
-                 <<", destination "<<(c.destination_stops?"on":"shown only")<<", junction yields "<<(c.yields?"on":"shown only")
-                 <<", stop signs "<<(c.stop_signs?"on":"shown only")<<", obstacles "<<(c.obstacles?"on":"shown only")<<" (AI exit intent in the yield: "<<planning::intent_use_name(c.yield_settings.intent)
-                 <<(c.yield_settings.intent==planning::YieldSettings::Intent::Off?"":std::string(", match ")+planning::intent_match_name(c.yield_settings.intent_match))<<")"
+                 <<", destination "<<(c.destination_stops?"on":"shown only")
+                 <<", stop signs "<<(c.stop_signs?"on":"shown only")<<", obstacles "<<(c.obstacles?"on":"shown only")
                  <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")
                  <<"; manual toll booths "<<(c.toll_activate && c.barriers?"paid -> /ets2/planning/activate":"shown only")<<std::endl;
 
@@ -588,11 +489,9 @@ int main(int argc,char** argv) {
         double last_limit_s=NAN,last_limit_mps=NAN;   // the limit ahead last said in the log
         uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
         planning::Context::Stop said_stop;            // the stop in force last said in the log
-        uint64_t said_yield_vehicle=0,said_yield_prefab=0;   // the yield last said in the log
-        enum class CapBy {None,Yield,Zone,Exit};
-        double said_cap=INFINITY;CapBy said_by=CapBy::None;   // the speed cap last said in the log, whose it was
+        enum class CapBy {None,Zone,Exit};
+        CapBy said_by=CapBy::None;   // the speed cap last said in the log, whose it was
         bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
-        uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
         std::tuple<int,long long,long long,int> said_lane_in_use{2,0,0,0};
         const auto file_word=[](int side) {return side<0?"left":side>0?"right":"followed";};
@@ -820,47 +719,19 @@ int main(int argc,char** argv) {
                     said_stop=in_force;
                 }
             }
-            // A yield with the vehicle given way to and both intervals, once per junction and vehicle.
-            if(const auto& y=c.yield_stop;y.stop && y.vehicle && (y.vehicle!=said_yield_vehicle || y.prefab_uid!=said_yield_prefab)) {
-                std::cout<<std::fixed<<std::setprecision(1)<<"Yield at junction "<<planning::debug::hex(y.prefab_uid)<<": vehicle "<<y.vehicle<<" ("<<y.reason<<"), "
-                         <<y.distance_m<<" m before the stop position at "<<std::max(0.0,w.speed)*3.6<<" km/h; truck in the zone "<<y.ours_in<<"-"<<y.ours_out
-                         <<" s, the vehicle "<<y.theirs_in<<"-"<<y.theirs_out<<" s (margin "<<planning::yield_detail::margin(c.yield_settings,y.theirs_in)<<" s)"
-                         <<(y.intent.empty()?"":"; its intent: "+y.intent)<<std::defaultfloat<<std::endl;
-                said_yield_vehicle=y.vehicle;said_yield_prefab=y.prefab_uid;
-            } else if(!c.yield_stop.stop) said_yield_vehicle=said_yield_prefab=0;
-            // The yield the other way (P1-17): when it differs, once per junction and vehicle. Shadow: the truck
-            // waits but with the intent would go (or the reverse); on: it goes because of the intent and
-            // without it would wait.
             {
-                const auto& y=c.yield_stop;const auto& o=c.yield_other;
-                const bool differs=c.yield_settings.intent!=planning::YieldSettings::Intent::Off && (y.junction || o.junction) && y.stop!=o.stop;
-                const uint64_t key_prefab=y.stop?y.prefab_uid:o.prefab_uid,key_vehicle=y.stop?y.vehicle:o.vehicle;
-                if(differs && (key_prefab!=said_intent_prefab || key_vehicle!=said_intent_vehicle)) {
-                    const bool shadow=c.yield_settings.intent==planning::YieldSettings::Intent::Shadow;
-                    std::cout<<"Yield intent ("<<planning::intent_use_name(c.yield_settings.intent)<<") at junction "<<planning::debug::hex(key_prefab)<<": "
-                             <<(y.stop?"yield to vehicle "+std::to_string(y.vehicle)+" ("+y.reason+(y.intent.empty()?"":"; its intent: "+y.intent)+")":"go ("+y.reason+")")
-                             <<"; "<<(shadow?"with":"without")<<" the intent: "
-                             <<(o.stop?"yield to vehicle "+std::to_string(o.vehicle)+" ("+o.reason+(o.intent.empty()?"":"; its intent: "+o.intent)+")":"go ("+o.reason+")")<<std::endl;
-                    said_intent_prefab=key_prefab;said_intent_vehicle=key_vehicle;
-                } else if(!differs) said_intent_prefab=said_intent_vehicle=0;
-            }
-            {
-                // The cap (NaN none): drive_speed takes a value for 0.5 s. The log: the yield's on a change over
-                // 0.25 m/s, the zone's and the exit's when it starts (their approach changes every tick).
                 const double value=plan.speed_cap;speed_cap->publish(cap);
                 const auto zone=c.zone_cap();const auto exit=planning::exit_approach(c.w,c.exit_settings);
-                const auto by=!std::isfinite(value)?CapBy::None:value==c.yield_cap()?CapBy::Yield:value==zone.cap?CapBy::Zone:CapBy::Exit;
-                if(by!=said_by || (by==CapBy::Yield && std::abs(value-said_cap)>.25)) {
+                const auto by=!std::isfinite(value)?CapBy::None:value==zone.cap?CapBy::Zone:CapBy::Exit;
+                if(by!=said_by) {
                     std::cout<<std::fixed<<std::setprecision(1);
                     if(by==CapBy::Zone) std::cout<<"Speed cap: "<<value<<" m/s, "<<c.zone_settings.speed_mps*3.6<<" km/h from the low-speed zone ("<<zone.what<<") "
                                                  <<zone.distance_m<<" m ahead";
                     else if(by==CapBy::Exit) std::cout<<"Speed cap: "<<value<<" m/s, "<<exit.speed*3.6<<" km/h for "<<exit.lanes<<" lane(s) to cross in "<<exit.room_m
                                                       <<" m from "<<exit.opens_m<<" m ahead";
-                    else if(by==CapBy::Yield) std::cout<<"Speed cap: "<<value<<" m/s ("<<planning::yield_words(c.yield_stop)<<" at junction "
-                                                       <<planning::debug::hex(c.yield_stop.prefab_uid)<<": "<<c.yield_stop.reason<<")";
                     else std::cout<<"Speed cap: none";
                     std::cout<<std::defaultfloat<<std::endl;
-                    said_cap=value;said_by=by;
+                    said_by=by;
                 }
             }
             if(debug_on) {

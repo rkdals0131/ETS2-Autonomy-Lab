@@ -21,7 +21,7 @@ struct Values {
     double curve_deceleration_mps2,curve_braking_mps2;
     double junction_narrow_mps2,junction_tight_mps2,junction_wide_mps2;
     double accel_mps2,set_speed_down_mps2;
-    double launch_mps2;   // the planner's model of the truck's launch (junction_yield.hpp YieldProfile)
+    double launch_mps2;
 };
 
 inline constexpr Values relaxed{2.5,3.0,.45,1.0,1.0,1.5,2.5,.8,.5,.7};

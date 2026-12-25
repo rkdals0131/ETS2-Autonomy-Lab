@@ -13,100 +13,14 @@ std::vector<Candidate> candidates(const Context& c) {
     out.push_back({3,c.destination_stops,d.stop || !d.reason.empty(),d.stop,d.s,d.distance_m,stop_decel(d.distance_m,v,c.signal_settings.stop_margin_m),d.reason,0,0,false});
     const auto& t=c.stop_sign;
     out.push_back({5,c.stop_signs,t.junction,t.stop,t.s,t.distance_m,stop_decel(t.distance_m,v,c.stop_sign_settings.stop_margin_m),t.reason,t.prefab_uid,0,false});
-    const auto& y=c.yield_stop;
-    out.push_back({4,c.yields,y.junction,y.stop,y.s,y.distance_m,stop_decel(y.distance_m,v,c.yield_settings.stop_margin_m),y.reason,y.prefab_uid,0,false});
+    const auto& y=c.junction_wait;
+    out.push_back({4,true,y.active(),y.active(),y.s,y.distance_m,stop_decel(y.distance_m,v,c.signal_settings.stop_margin_m),"junction_wait",y.prefab_uid,0,false});
     const auto& o=c.obstacle_stop;
     out.push_back({stop_reason::obstacle,c.obstacles && o.acts,o.stop,o.stop,o.s,o.distance_m,stop_decel(o.distance_m,v,c.signal_settings.stop_margin_m),
                    o.acts || !o.stop?o.reason:o.reason+" (shown only: "+o.shown_why+")",0,0,false});
     return out;
 }
 
-nlohmann::json yield_json(const YieldTrace& trace,size_t* quiet) {
-    nlohmann::json junctions=nlohmann::json::array();
-    if(quiet) *quiet=0;
-    for(const auto& j:trace.junctions) {
-        if(j.conflicts.empty()) {if(quiet) ++*quiet;continue;}
-        nlohmann::json conflicts=nlohmann::json::array();
-        for(const auto& c:j.conflicts) {
-            nlohmann::json conflict={{"s",num(c.s,1)},{"kind",c.kind},{"radius_m",num(c.radius_m,1)},{"own_priority",c.own_priority}};
-            if(!c.skip.empty()) conflict["skip"]=c.skip;
-            if(std::isfinite(c.ours_in)) conflict["ours_s"]={num(c.ours_in,2),num(c.ours_out,2)};
-            nlohmann::json flows=nlohmann::json::array();
-            for(const auto& f:c.flows) {
-                nlohmann::json flow={{"priority",f.priority}};
-                if(f.curve>=0) flow["curve"]=f.curve;   // the lane file's others[].curve
-                if(f.signal) {
-                    nlohmann::json light={{"prefab",hex(f.signal_prefab_uid)},{"number",f.signal_number},{"known",f.signal_known}};
-                    if(f.signal_known) light["state"]=light_state_name(f.signal_state);
-                    flow["light"]=std::move(light);
-                }
-                if(!f.skip.empty()) flow["skip"]=f.skip;
-                nlohmann::json vehicles=nlohmann::json::array();
-                for(const auto& v:f.vehicles) {
-                    nlohmann::json vehicle={{"id",v.id},{"speed",num(v.speed,2)},{"verdict",v.verdict}};
-                    if(std::isfinite(v.in)) vehicle["in_s"]=num(v.in,2);
-                    if(std::isfinite(v.out)) vehicle["out_s"]=num(v.out,2);
-                    // The exit intent (junction_intent.hpp): the verdict, the way that gave it, why, each way's own.
-                    if(!v.intent.empty()) {
-                        nlohmann::json intent={{"exit",v.intent},{"why",v.intent_why},{"uid",v.intent_uid},{"position",v.intent_position}};
-                        if(!v.intent_by.empty()) intent["by"]=v.intent_by;
-                        if(v.intent_kept) intent["kept"]=true;
-                        if(std::isfinite(v.front_m)) intent["front_m"]=num(v.front_m,1);
-                        vehicle["intent"]=std::move(intent);
-                    }
-                    vehicles.push_back(std::move(vehicle));
-                }
-                if(!vehicles.empty()) flow["vehicles"]=std::move(vehicles);
-                flows.push_back(std::move(flow));
-            }
-            if(!flows.empty()) conflict["flows"]=std::move(flows);
-            conflicts.push_back(std::move(conflict));
-        }
-        nlohmann::json junction={{"prefab",hex(j.prefab_uid)},{"stop_s",num(j.stop_s,1)},{"distance_m",num(j.distance_m,1)},{"result",j.result}};
-        if(std::isfinite(j.cruise)) junction["cruise_mps"]=num(j.cruise,2);
-        if(std::isfinite(j.v_curve)) junction["passing_mps"]=num(j.v_curve,2);
-        if(!conflicts.empty()) junction["conflicts"]=std::move(conflicts);
-        junctions.push_back(std::move(junction));
-    }
-    return junctions;
-}
-
-nlohmann::json yield_prediction_json(const YieldDecision& y,const YieldSettings& s,double t) {
-    if(!s.c9 || !y.junction) return nullptr;
-    nlohmann::json p={{"c9",prediction::c9_version},{"predictor",s.c9_predictor},{"plan",prediction::plan_name(y.plan)},{"what","junction "+hex(y.prefab_uid)}};
-    if(y.stop) p["wait_line_s"]=num(y.s,1);
-    if(std::isfinite(y.cap_mps)) p["cap_mps"]=num(y.cap_mps,2);
-    if(y.approach) p["approach"]=true;
-    if(!y.change.empty()) p["change"]=y.change;
-    const auto cell_json=[&](size_t i) {
-        const auto& c=y.cells[i];
-        nlohmann::json k={{"actor",c.front},{"source",prediction::source_name(c.source)},{"right",prediction::right_name(c.right)},{"space",prediction::space_name(c.space)},
-                          {"s",{num(c.s_lo,1),num(c.s_hi,1)}},{"t",{num(c.t_in,2),num(c.t_out,2)}},{"margin_s",num(c.margin_s,2)}};
-        if(i<y.cell_front_m.size()) k["front_m"]=num(y.cell_front_m[i],1);
-        if(i<y.cell_slack_s.size()) k["slack_s"]=num(y.cell_slack_s[i],2);
-        if(c.yields) k["yields"]=true;
-        return k;
-    };
-    if(y.deciding>=0 && size_t(y.deciding)<y.cells.size()) {
-        auto k=cell_json(size_t(y.deciding));
-        const bool chosen=std::isfinite(y.ego_in);
-        k["ego"]={num(chosen?y.ego_in:y.ours_in,2),num(chosen?y.ego_out:y.ours_out,2)};
-        k["why"]=y.reason;
-        p["deciding"]=std::move(k);
-    }
-    p["conflicts"]=y.cells.size();p["hypotheses"]=y.cells.size();
-    nlohmann::json cells=nlohmann::json::array();
-    for(size_t i=0;i<y.cells.size();++i) cells.push_back(cell_json(i));
-    if(!cells.empty()) p["cells"]=std::move(cells);
-    const auto& ia=y.interaction;
-    nlohmann::json interaction={{"phase",prediction::Interaction::phase_name(ia.phase)},{"creeps",ia.creeps}};
-    if(ia.other) interaction["other"]=ia.other;
-    if(ia.phase!=prediction::Interaction::None) {interaction["waited_s"]=num(ia.waited(t),1);interaction["other_standing_s"]=num(ia.other_standing(t),1);}
-    if(ia.deadlocks) interaction["deadlocks"]=ia.deadlocks;
-    if(!ia.why.empty() && ia.phase!=prediction::Interaction::None) interaction["why"]=ia.why;
-    p["interaction"]=std::move(interaction);
-    return p;
-}
 
 nlohmann::json planner_debug(const Context& c) {
     const auto& w=c.w;
@@ -169,13 +83,6 @@ nlohmann::json planner_debug(const Context& c) {
             if(c.destination_stop.route_gone) stop["route_gone"]=true;   // kept after the game's route ended
         }
         if(k.reason==5 && std::isfinite(c.stop_sign.still_since)) stop["still_s"]=num(w.t-c.stop_sign.still_since,1);
-        if(k.reason==4) {
-            const auto& y=c.yield_stop;
-            if(y.vehicle) {stop["vehicle"]=y.vehicle;stop["ours_s"]={num(y.ours_in,2),num(y.ours_out,2)};stop["theirs_s"]={num(y.theirs_in,2),num(y.theirs_out,2)};}
-            if(y.traffic_unknown) stop["traffic_unknown"]=true;
-            if(c.yield_settings.c9) {stop["plan"]=prediction::plan_name(y.plan);if(std::isfinite(y.cap_mps)) stop["cap_mps"]=num(y.cap_mps,2);}
-            if(std::isfinite(y.clear_since)) stop["clear_s"]=num(w.t-y.clear_since,1);
-        }
         stops.push_back(std::move(stop));
     }
     out["stops"]=std::move(stops);
@@ -194,44 +101,6 @@ nlohmann::json planner_debug(const Context& c) {
         }
     }
     if(!lights.empty()) out["lights"]=std::move(lights);
-    // The junction yield's look (with trace): the junctions with conflicts, and how many without.
-    if(!c.yield_trace.junctions.empty()) {
-        size_t quiet=0;
-        auto junctions=yield_json(c.yield_trace,&quiet);
-        if(!junctions.empty()) out["junctions"]=std::move(junctions);
-        if(quiet) out["junctions_without_conflicts"]=quiet;
-    }
-    if(!c.yield_trace.traffic_known) out["yield_traffic_unknown"]=true;
-    // C9 on the junction entry: the junction decided, the speed cap given, the decision without C9.
-    if(c.yield_settings.c9) {
-        out["prediction"]=yield_prediction_json(c.yield_stop,c.yield_settings,w.t);
-        const double cap=c.speed_cap();
-        out["speed_cap_mps"]=std::isfinite(cap)?num(cap,2):nlohmann::json(nullptr);
-        if(c.yield_compare && (c.yield_plain.junction || c.yield_stop.junction)) {
-            const auto& o=c.yield_plain;
-            nlohmann::json plain={{"stop",o.stop},{"reason",o.reason},{"differs",o.stop!=c.yield_stop.stop}};
-            if(o.junction) plain["prefab"]=hex(o.prefab_uid);
-            if(o.vehicle) plain["vehicle"]=o.vehicle;
-            out["yield_plain"]=std::move(plain);
-        }
-    }
-    // The AI's exit intent in the yield: the mode, whether this tick's traffic carried intent, and
-    // the decision the other way (shadow: with the intent; on: without it) when a junction is watched.
-    if(c.yield_settings.intent!=YieldSettings::Intent::Off) {
-        nlohmann::json intent={{"mode",intent_use_name(c.yield_settings.intent)},{"match",intent_match_name(c.yield_settings.intent_match)},
-                               {"available",w.intents_known},{"vehicles",w.intents.size()}};
-        const auto& o=c.yield_other;
-        if(o.junction || c.yield_stop.junction) {
-            nlohmann::json other={{"stop",o.stop},{"reason",o.reason}};
-            if(o.junction) other["prefab"]=hex(o.prefab_uid);
-            if(o.vehicle) other["vehicle"]=o.vehicle;
-            if(!o.intent.empty()) other["intent"]=o.intent;
-            intent[c.yield_settings.intent==YieldSettings::Intent::On?"without_intent":"with_intent"]=std::move(other);
-            intent["differs"]=o.stop!=c.yield_stop.stop;
-        }
-        if(c.yield_stop.stop && !c.yield_stop.intent.empty()) intent["given_way_to"]=c.yield_stop.intent;
-        out["yield_intent"]=std::move(intent);
-    }
     // The manual toll booth's payment.
     if(c.toll.current || !c.toll.status.empty()) {
         nlohmann::json toll={{"presses",c.toll.presses},{"tries",c.toll.tries},{"paid",c.toll.paid}};

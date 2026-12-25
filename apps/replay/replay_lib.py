@@ -30,6 +30,7 @@ INPUT_TOPICS = {
     "/ets2/vehicle/state": "ets2_msgs/msg/VehicleState",
     "/ets2/vehicle/powertrain": "ets2_msgs/msg/PowertrainState",
     "/ets2/drive/assist": "ets2_msgs/msg/AssistState",
+    "/ets2/drive/junction_wait": "ets2_msgs/msg/StopPoint",
 }
 # What it publishes, recorded by the replay.
 OUTPUT_TOPICS = {
@@ -113,8 +114,8 @@ def traffic_needs_intent(data, deserialize):
 
 # The planner's bool switches that the launcher's traffic rules switch turns on (launcher.planner_command,
 # choices["stops"]), in its order.
-RULE_SWITCHES = ("signals", "barriers", "destination_stop", "yields", "turn_blinkers", "toll_activate",
-                 "stop_signs", "yield_junction_speed_cap")
+RULE_SWITCHES = ("signals", "barriers", "destination_stop", "turn_blinkers", "toll_activate",
+                 "stop_signs", "scene_junction_speed_cap")
 # control/stop_reason.hpp includes the LiDAR obstacle even in recordings whose StopPoint lacks that constant.
 STOP_REASONS = {0: "none", 1: "traffic light", 2: "barrier", 3: "destination", 4: "yield", 5: "stop sign", 6: "obstacle"}
 STOP_REASONS_KO = {0: "없음", 1: "신호", 2: "차단기", 3: "목적지", 4: "교차로 양보", 5: "정지 표지판", 6: "장애물"}
@@ -230,7 +231,7 @@ def switches_from_planner_log(line):
     an older planner's "traffic lights shown only (signals:=false)" gives []."""
     names = []
     for words, name in (("traffic lights on", "signals"), ("barriers on", "barriers"), ("destination on", "destination_stop"),
-                        ("junction yields on", "yields"), ("stop signs on", "stop_signs"),
+                        ("stop signs on", "stop_signs"),
                         ("junction turn signals on", "turn_blinkers"), ("paid -> /ets2/planning/activate", "toll_activate")):
         if words in line:
             names.append(name)
@@ -331,7 +332,7 @@ def needed_decel(speed_mps, distance_m, margin_m=2.0):
 
 def flow_vehicles(approach, vehicles, lateral_m=2.5, heading_deg=30.0, extend_m=20.0):
     """Vehicles on another flow's approach line (a conflict event's others[].approach: points toward the
-    conflict point, the last one it), as the junction yield finds them (junction_yield.hpp): within
+    conflict point, the last one it), as the junction yield finds them (junction_flow.hpp): within
     lateral_m of the line extended extend_m past the conflict point, heading within heading_deg of it.
     vehicles: dicts with id, x, y, yaw, speed. Returns (id, distance left to the conflict point (negative
     past it), speed, lateral) sorted by distance."""
@@ -410,7 +411,7 @@ def junction_stop_s(junction, events, lane, standoff_m=3.0, side_margin_m=1.0, t
 
 def blinker_lead_m(speed_mps, before_m=30.0, before_s=3.0):
     """How far before a blinker span's start (front bumper) the planner's junction turn signal comes on
-    (junction_yield.hpp junction_blinker, P1-8): max(before_m, before_s * speed)."""
+    (junction_flow.hpp junction_blinker, P1-8): max(before_m, before_s * speed)."""
     v = speed_mps if isinstance(speed_mps, (int, float)) and math.isfinite(speed_mps) else 0.0
     return max(before_m, before_s * max(0.0, v))
 

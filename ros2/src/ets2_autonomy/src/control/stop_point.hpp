@@ -149,7 +149,7 @@ inline double stop_line_decel(double v,double line_m,double margin) {
 }
 
 // The truck's reaction in the stopping distance of a stop it is told late (a junction yield, an amber or unknown
-// light; planning/junction_yield.hpp, planning/signal_stop.hpp): the neural policy answers a new stop 0.1-0.2 s late and the
+// light; control/junction_turn.hpp, planning/signal_stop.hpp): the neural policy answers a new stop 0.1-0.2 s late and the
 // plant lags 0.4 s behind the request (measured).
 inline constexpr double stop_reaction_s=.6;
 // The distance the truck goes in reaction_s at speed v; none below stop_line_precise_mps (the ACC stops within
@@ -194,7 +194,7 @@ private:
 // provider s): none for an obstacle stop. The turn's Go profile ends at the line it is given and its decision
 // then no longer looks at the traffic beyond it; the ACC still stops for the obstacle's line.
 inline double junction_stop_line(const StopPointState& points,double line) {
-    return points.active() && points.stop().reason==stop_reason::obstacle?NAN:line;
+    return points.active() && (points.stop().reason==stop_reason::obstacle || points.stop().reason==stop_reason::yield)?NAN:line;
 }
 
 // The driver's throttle over the planner's obstacle stop (StopPoint reason obstacle): drive_speed drops that

@@ -1,5 +1,5 @@
 #include "control/junction_turn.hpp"
-#include "planning/junction_yield.hpp"
+#include "planning/junction_flow.hpp"
 
 namespace junction_turn {
 
@@ -232,10 +232,10 @@ void Turns::map_zones(const LanePath& lane,Conflict& c) const {
     if(c.zone_lane==mark) return;
     c.zone_lane=mark;c.zones.clear();c.stop_s=NAN;
     if(!c.span.junction || !c.span.conflicts) return;
-    static const planning::YieldSettings match;
+    static const planning::FlowSettings match;
     std::vector<planning::Conflict> crossing;
     for(const auto& k:*c.span.conflicts) {
-        if(planning::yield_detail::on_ramp_merge(lane,*c.span.junction,k,match)) continue;
+        if(planning::junction_flow::on_ramp_merge(lane,*c.span.junction,k,match)) continue;
         crossing.push_back(k);
         const bool waits=std::any_of(k.others.begin(),k.others.end(),[&](const auto& f) {return f.priority>=k.own_priority;});
         c.zones.push_back({k.s-k.radius_m/2-lane.start_s,k.s+k.radius_m/2-lane.start_s,waits});
@@ -251,7 +251,7 @@ void Turns::map_zones(const LanePath& lane,Conflict& c) const {
 void Turns::update_rights(const LanePath& lane,Conflict& c,const Inputs& in) const {
     if(!in.actors || !c.span.conflicts) {c.rights.clear();return;}
     std::erase_if(c.rights,[&](const auto& known) {return std::none_of(in.actors->begin(),in.actors->end(),[&](const auto& o) {return o.id==known.first;});});
-    static const planning::YieldSettings match;
+    static const planning::FlowSettings match;
     const double rear=lane.start_s+lane.progress-s_.rear_m;
     const auto rank=[](prediction::Right r) {return r==prediction::Right::Ours?0:r==prediction::Right::Equal?1:2;};
     const auto red=[&](const planning::ConflictFlow& f) {
@@ -263,15 +263,15 @@ void Turns::update_rights(const LanePath& lane,Conflict& c,const Inputs& in) con
     for(const auto& k:*c.span.conflicts) {
         if(rear>k.s+k.radius_m/2) continue;
         for(const auto& f:k.others) {
-            const auto line=planning::yield_detail::flow_line(&lane,match,k,f);
+            const auto line=planning::junction_flow::flow_line(&lane,match,k,f);
             if(line.points.empty()) continue;
             const bool gives_way=c.span.junction && c.span.junction->give_way_sign;
             const auto right=f.priority<k.own_priority || red(f)?prediction::Right::Ours:f.priority==k.own_priority && !gives_way?prediction::Right::Equal:prediction::Right::Theirs;
             const auto& end=line.points.back();
-            const double reach=planning::yield_detail::polyline_length(line.points)+line.extend_m+match.lateral_m;
+            const double reach=planning::junction_flow::polyline_length(line.points)+line.extend_m+match.lateral_m;
             for(const auto& o:*in.actors) {
                 if(o.towed_by || std::hypot(o.x-end[0],o.y-end[1])>reach) continue;
-                const auto on=planning::yield_detail::flow_match(line,match,o.x,o.y,o.yaw);
+                const auto on=planning::junction_flow::flow_match(line,match,o.x,o.y,o.yaw);
                 if(!on || on->left+o.length/2<0) continue;
                 const auto [it,first]=now.try_emplace(o.id,right);
                 if(!first && rank(right)>rank(it->second)) it->second=right;
@@ -326,7 +326,7 @@ void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,c
     Conflict* c=deciding?deciding:nearest;
     if(!c) return;
     const auto& d=c->d;
-    out.plan=prediction::plan_name(d.plan);out.turn=c->span.prefab;out.inside=d.inside;
+    out.plan=prediction::plan_name(d.plan);out.turn=c->span.prefab;out.prefab_uid=c->span.junction?c->span.junction->prefab_uid:0;out.inside=d.inside;
     if(d.plan==prediction::Plan::Wait || d.plan==prediction::Plan::Creep || d.plan==prediction::Plan::Blocked) {
         out.wait_line_s=d.wait_line_s;out.creep=d.plan==prediction::Plan::Creep;
     }

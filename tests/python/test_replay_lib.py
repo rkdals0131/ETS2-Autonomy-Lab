@@ -136,7 +136,7 @@ class TimesAndSwitchesTest(unittest.TestCase):
         self.assertEqual(rl.switches_from_planner_log(drive1), [])
         now = ("Planner (commands the turn signal): x, 50 nodes -> /ets2/planning/behavior; stops -> /ets2/planning/stop: traffic lights on, "
                "barriers on, destination on, junction yields on, stop signs on; junction turn signals on; manual toll booths paid -> /ets2/planning/activate")
-        self.assertEqual(rl.switches_from_planner_log(now), [n for n in rl.RULE_SWITCHES if n != "yield_junction_speed_cap"])
+        self.assertEqual(rl.switches_from_planner_log(now), [n for n in rl.RULE_SWITCHES if n != "scene_junction_speed_cap"])
 
     def test_seed_and_logs_folder(self):
         """녹화 폴더에 대응하는 초기 상태와 로그 탐색"""

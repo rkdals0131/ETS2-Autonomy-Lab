@@ -46,8 +46,6 @@ struct PlanningInput {
     LocalLanes local_lanes;
     std::vector<TrafficObject> objects;
     std::vector<uint64_t> parked;
-    std::vector<AiIntent> intents;
-    bool intents_known=false;
     double traffic_age_s=0,blocked_m=NAN;
     std::vector<SemaphoreEntry> semaphores;
     double semaphores_age_s=0;
@@ -61,7 +59,7 @@ struct PlanningInput {
     neural::Settings lever_settings{1.0};
     bool policy_drives=false,request_scene=false;
     // Where the executor holds the truck for crossing traffic, the provider's s on one of its paths.
-    struct JunctionWait {long long path_id=0;double s=NAN;} junction_wait;
+    JunctionWait junction_wait;
     scene::Settings scene_settings=scene::policy_settings();
     // 규칙 주행 학습 표본은 그래프 차로를 직접 관측한다.
     bool graph_samples=false;

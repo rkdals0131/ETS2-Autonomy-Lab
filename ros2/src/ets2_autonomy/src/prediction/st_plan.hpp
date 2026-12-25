@@ -33,7 +33,7 @@
 //          (t_out + margin), then as Go. Leave room to brake before each crossing until it clears.
 //   Wait   stopped with the reference point at the wait (EgoSweep::wait_s; nearer when the truck is past
 //          it: as soon as it can, before leave_s) if that needs at most 2.5 m/s^2; then off at the
-//          earliest 0.25 s step whose launch (0.75 s, then 0.7 m/s^2: junction_yield's YieldProfile)
+//          earliest 0.25 s step whose launch (0.75 s, then 0.7 m/s^2)
 //          meets no cell; none within the horizon: "no gap within 30 s"
 // None possible (too close to stop before the space, and every Slow meets a cell): Go. The truck in
 // someone else's space already (past leave_s, before back_s): Go, it does not stop there (docs/43; the
@@ -175,7 +175,7 @@ struct SpeedSettings {
     std::array<double,2> slow_decel_mps2{.5,1.0};
     std::array<double,3> slow_fraction{.75,.5,.25};
     double slow_min_mps=1.0;
-    double launch_delay_s=.75,launch_accel_mps2=.7;   // junction_yield's YieldProfile
+    double launch_delay_s=.75,launch_accel_mps2=.7;
     double release_s=.5,release_moving_s=1.5;   // a Wait holds this long after its cells are gone, standing and moving
     double slow_keep_s=.5;                // a Slow before: Go only with this much slack to every cell
     double blocked_back_m=2;              // Blocked: the reference point this far before the first touch
@@ -308,17 +308,6 @@ inline EgoNow ego_now(const EgoSweep& w,double s_now) {
 // of the part it meets: it cannot come to the space before the truck.
 std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below={},const std::vector<std::uint64_t>& equal={},double contact_margin_m=.3,
                                             const EgoNow* now=nullptr,double follower_cos=.5);
-
-namespace detail {
-// Whether a profile meets cell c: its time in c's s range against c's window with the margin.
-inline bool meets(const Profile& pr,const StConflict& c) {
-    const double in=pr.reach(c.s_lo);
-    if(!std::isfinite(in)) return !std::isfinite(c.t_out);   // not there within the horizon: after a cell that ends
-    if(in<=c.first_by) return false;
-    const double out=pr.reach_past(c.s_hi);
-    return in<=c.t_out+c.margin_s && out>=c.t_in-c.margin_s;
-}
-} // namespace detail
 
 // The raw decision without the interaction (Go, Slow, Wait, Blocked; the header's rule).
 SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,const SpeedSettings& set);

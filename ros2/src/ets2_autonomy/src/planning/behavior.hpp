@@ -7,7 +7,7 @@
 #include "planning/barrier_stop.hpp"
 #include "planning/destination_stop.hpp"
 #include "planning/exit_approach.hpp"
-#include "planning/junction_yield.hpp"
+#include "planning/junction_flow.hpp"
 #include "planning/lane_change_fsm.hpp"
 #include "planning/low_speed_zone.hpp"
 #include "planning/obstacle_stop.hpp"
@@ -73,27 +73,11 @@ struct Context {
     TollActivateSettings toll_settings;
     TollActivate toll;
     bool toll_activate=false;
-    // Giving way at junctions (junction_yield.hpp), as the lights: the settings, this tick's decision
-    // (the JunctionYield node) and whether the planner acts on it (yields), else it only shows it.
-    YieldSettings yield_settings;
-    YieldDecision yield_stop;
-    bool yields=false;
-    // With the AI's exit intent looked at (yield_settings.intent shadow or on, junction_yield.hpp): the
-    // decision the other way, every tick with its own hold (shadow: with the intent, on: without it), for
-    // the record ("would the truck have gone"). Empty with the intent off.
-    YieldDecision yield_other;
-    // C9 (junction_yield.hpp's C9 rules, yield_settings.c9) with yield_compare (the planner's
-    // junction_c9_compare): the decision without C9 too, every tick with its own hold, and in the decision
-    // words where it differs ("junction without C9: ..."), for the record. Empty otherwise.
-    bool yield_compare=false;
-    YieldDecision yield_plain;
-    // With trace (the planner's debug record, planner_debug.hpp): what this tick's yield decision looked
-    // at (junction_yield.hpp's YieldTrace), cleared by begin(). Off: nothing is gathered.
-    bool trace=false;
-    YieldTrace yield_trace;
-    // Stop signs (stop_sign.hpp), as the lights: the settings, this tick's decision (the StopSign
-    // node, before JunctionYield, which decides on going once the stop is made) and whether the
-    // planner acts on it (stop_signs), else it only shows it.
+    FlowSettings flow;
+    JunctionWait junction_wait;
+    double wait_since=NAN;
+    bool junction_speed_cap=false;
+    JunctionCapSettings junction_cap;
     StopSignSettings stop_sign_settings;
     StopSignDecision stop_sign;
     bool stop_signs=false;
@@ -114,7 +98,7 @@ struct Context {
     JunctionStopSettings junction_stop_settings;
     // The speed toward an exit whose lanes are still to be crossed (exit_approach.hpp).
     ExitApproachSettings exit_settings;
-    // The turn signal for a junction's turn (junction_yield.hpp's JunctionSignal: max(30 m, 3 s at the
+    // The turn signal for a junction's turn (junction_flow.hpp's JunctionSignal: max(30 m, 3 s at the
     // speed) ahead of a blinker span, held to its end): commanded with turn_blinkers
     // (turn_signal_command), else only shown. A lane change's own signal comes first. junction_side:
     // this tick's side (begin()).
@@ -139,20 +123,16 @@ struct Context {
     // (published_lever): the neural policy's lever in the planner's neural drive, the policy's in sim_city; nullopt: the tree's.
     std::optional<int> planner_lever;
 
-    void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);yield_trace.clear();}
+    void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);}
     void end();
-    // The planner's speed cap (/ets2/planning/speed_cap): the lower of the yield's (C9: Slow, the approach
-    // cap, the creep) when the planner acts on it, the low-speed zone speed's (zone_cap) and the exit's
-    // (exit_cap); INFINITY none.
-    double yield_cap() const {return yields && yield_settings.c9 && yield_stop.junction?yield_stop.cap_mps:INFINITY;}
     ZoneSpeedCap zone_cap() const {
         if(!w.lane || zones.path_id!=w.lane->path_id) return {};
         return zone_speed_cap(zones,w.path_s+w.gap_front_m,zone_settings);
     }
     double exit_cap() const {return exit_approach(w,exit_settings).cap;}
-    double speed_cap() const {return std::min({yield_cap(),zone_cap().cap,exit_cap()});}
+    double speed_cap() const {return std::min(zone_cap().cap,exit_cap());}
     // Any stop kind on: the planner publishes the stop point.
-    bool stops_on() const {return signals || barriers || destination_stops || yields || stop_signs || obstacles;}
+    bool stops_on() const {return signals || barriers || destination_stops || junction_wait.active() || stop_signs || obstacles;}
     // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason
     // as StopPoint's (control/stop_reason.hpp), stop_reason::none for none.
     // At the same line the kind taken first stays (the stop sign before the yield at its junction).
@@ -166,7 +146,7 @@ struct Context {
         take(barriers,barrier_stop.stop,stop_reason::barrier,barrier_stop.s,barrier_stop.distance_m,barrier_stop.prefab_uid,barrier_stop.number);
         take(destination_stops,destination_stop.stop,stop_reason::destination,destination_stop.s,destination_stop.distance_m,0,0);
         take(stop_signs,stop_sign.stop,stop_reason::stop_sign,stop_sign.s,stop_sign.distance_m,stop_sign.prefab_uid,0);
-        take(yields,yield_stop.stop,stop_reason::yield,yield_stop.s,yield_stop.distance_m,yield_stop.prefab_uid,0);
+        take(true,junction_wait.active(),stop_reason::yield,junction_wait.s,junction_wait.distance_m,junction_wait.prefab_uid,0);
         take(obstacles,obstacle_acts(),stop_reason::obstacle,obstacle_stop.s,obstacle_stop.distance_m,0,0);
         return out;
     }
@@ -179,7 +159,7 @@ struct Context {
 // What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields):
 // the stop in force (Context::stop_in_force); nothing with all stop kinds off. other_path_id/
 // other_s: the same stop on the lane files beside (side_stop_lines, barrier_side_stop_lines,
-// destination_side_stop_lines, yield_side_stop_lines, stop_sign_side_stop_lines; an obstacle has
+// destination_side_stop_lines, junction_side_stop_lines; an obstacle has
 // none: it is on the followed lane), index for index.
 struct StopOutput {
     uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;

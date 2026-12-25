@@ -4,9 +4,8 @@
      was running. Branches are reactive sequences so their conditions are checked every tick
      (a plain Sequence resumes at its running child and would keep a lane change going after
      its reason went). The stop decisions (SignalStop, BarrierStop, DestinationStop, StopSign,
-     JunctionYield, ObstacleStop, always success) come first in a reactive root so they are made every tick,
-     whatever the lateral branches do; StopSign before JunctionYield, which decides on going once a
-     stop sign's stop is made. No lane change of the tree starts in a barrier's plaza (NotInBarrierPlaza: a toll
+     ObstacleStop, always success) come first in a reactive root so they are made every tick,
+     whatever the lateral branches do. No lane change of the tree starts in a barrier's plaza (NotInBarrierPlaza: a toll
      plaza's prefab, a level crossing's; the driver's own excepted). Edit and restart the planner; no rebuild. -->
 <root BTCPP_format="4" main_tree_to_execute="Drive">
   <BehaviorTree ID="Drive">
@@ -15,7 +14,6 @@
       <BarrierStop name="Barrier"/>
       <DestinationStop name="Destination"/>
       <StopSign name="Stop sign"/>
-      <JunctionYield name="Junction yield"/>
       <ObstacleStop name="Obstacle"/>
       <ReactiveFallback name="Drive">
         <ReactiveSequence name="Emergency">

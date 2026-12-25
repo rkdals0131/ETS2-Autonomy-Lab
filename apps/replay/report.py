@@ -29,7 +29,7 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
 import recorded_names  # noqa: E402
 
 STOPPED_MPS = 0.5          # "stood": below this speed
-DECEL_LIMIT = 2.5          # the planner's own limit for a new stop (signal_stop.hpp, junction_yield.hpp)
+DECEL_LIMIT = 2.5          # the planner's own limit for a new stop (signal_stop.hpp, junction_flow.hpp)
 SIGNAL_STATES = {0: "off", 1: "amber to red", 2: "red", 4: "red-amber", 8: "green", 32: "asleep"}
 MAX_LIST = 60
 
@@ -253,6 +253,8 @@ def build_rows(run, bag, lanes, outputs):
         junction_state, junction_reason = rl.state_and_reason(parts["junction"])
         stop = stops.at(t, 0.3)
         key = stop_key(stop)
+        if key and key[0] == 4 and not junction_state:
+            junction_state, junction_reason = "yield", "junction_wait"
         row = {"t": round((t - run["bag_start_ns"]) / 1e9, 2), "clock": clock(t), "t_ns": t, "x": round(x, 2), "y": round(y, 2),
                "yaw_deg": round(math.degrees(yaw), 1), "speed_kmh": round(v * 3.6, 1), "assist": bag.assist_text(t),
                "driver_blinker": (bag.powertrain.at(t, 0.5) or (0, 0))[0],

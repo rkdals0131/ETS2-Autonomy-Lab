@@ -11,7 +11,7 @@
 #include "city/truck_plant.hpp"
 #include "city/policy_clock.hpp"
 #include "control/road_grade.hpp"
-#include "planning/junction_yield.hpp"
+#include "planning/junction_flow.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <map>
@@ -83,17 +83,11 @@ struct CityConfig {
     // The planner's switches (all of the launcher's traffic rules switch).
     bool closed_tolls=false; // Development gates, initially closed.
     double manual_toll_delay_s=4;
-    bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
+    bool signals=true,barriers=true,destination=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
     // The lane end's and the stop point's virtual leads also only this close; 0: drive_speed's rules alone
     // (control/acc_leads.hpp).
     double virtual_lead_range_m=0;
-    // The AI's exit intent in the planner's junction yield (planning/junction_intent.hpp): off (as
-    // before), shadow or on. The simulator gives the planner, as TrafficState 0.8.0 would, the nearest
-    // intent_vehicles AI vehicles' plans (CitySim::ai_intent); intent_uid false leaves the map uids 0 (the
-    // planner then finds the prefab by position alone). This intent is exact (the vehicle drives that
-    // plan): results with it are an upper bound of what the game's intent can give.
-    std::string yield_intent="off",intent_match="auto";
     bool intent_uid=true;size_t intent_vehicles=48;
     // The planner's debug record (planner_debug.hpp, with the yield's trace) on every tick with a junction
     // watched, to <out>/planner_debug.jsonl.
@@ -109,9 +103,6 @@ struct CityConfig {
     bool turn_conflicts=false;
     // drive_speed's turn_predictor ("velocity", "line", "intent"; junction_turn::Inputs::predictor); empty: L3's default.
     std::string turn_predictor;
-    // The planner's junction_c9 (junction_yield.hpp's C9 rules, the speed cap drive_speed applies as
-    // "planner" and its creep).
-    bool junction_c9=false;
     // Making room at a turn: reverse along the driven path (control/make_room.hpp).
     bool make_room=false;
     // st_plan.hpp SpeedSettings::inside_yield_decel_mps2 (0 off); NaN: its default.
@@ -171,17 +162,8 @@ struct CityMetrics {
     double max_acc_request=0;
     int acc_emergencies=0;                     // entries into the ACC's EMERGENCY mode
     int stack_resumes=0;                       // resumes out of HOLD by drive_speed's rule (acc_leads.hpp's HoldRelease)
-    long long planner_ticks=0,provider_calls=0,lane_reloads=0,control_steps=0,planner_lane_loads=0;
-    // With the yield's intent looked at: planner ticks whose yield decision the other way differs (shadow:
-    // with the intent the truck would go / wait; on: without it), ticks with a junction watched.
-    long long intent_differs_ticks=0,intent_junction_ticks=0;
-    // junction_c9: planner ticks with a junction decided, with a Slow, a creep, a defence, the approach cap,
-    // the deadlock rule's change (and its episodes: runs of such ticks).
     long long make_room_reverses=0,make_room_stuck=0,make_room_cancelled=0,make_room_failed=0;double make_room_m=0,make_room_driven_m=0;
-    long long c9_junction_ticks=0,c9_slow_ticks=0,c9_creep_ticks=0,c9_defend_ticks=0,c9_approach_ticks=0,c9_deadlock_ticks=0,c9_deadlocks=0;
-    // CitySim::check_intents: verdicts watched and the wrong ones (leaves but passed, passes but did not).
-    long long intent_leaves_checked=0,intent_leaves_passed=0,intent_passes_checked=0,intent_passes_left=0;
-    std::vector<nlohmann::json> intent_wrong;
+    long long planner_ticks=0,provider_calls=0,lane_reloads=0,control_steps=0,planner_lane_loads=0;
     // The lateral measures (every 0.1 s while moving faster than 1 m/s): the reference point's error
     // against the path LCC steers on (the lane, the merge's path in a merge or lane change) and its offset
     // from the followed lane's centre; how far the tractor's corners and the trailer's sides go past the
@@ -316,9 +298,6 @@ protected:
     double last_front_s_=NAN;long long last_front_path_=0;
     std::chrono::steady_clock::time_point wall_start_;
     mutable std::vector<std::array<double,5>> path_cache_;mutable double path_cache_t_=-1;
-    // The yield's intent verdicts against what the AI then does (city_sim.cpp).
-    struct IntentCheck {uint64_t id;double x,y,t0;bool leaves;std::string prefab,why;};
-    std::vector<IntentCheck> intent_checks_;std::set<std::string> intent_keys_;
     // The injections due (CityConfig::injections), the turns' measures (CityMetrics::Turn), the AI held
     // by the ego and the deadlocks.
     struct Injecting {Injection spec;uint64_t id=0;double due=NAN,trigger_t=NAN;bool done=false;std::string last_error;};
@@ -376,9 +355,6 @@ public:
     const std::vector<int>& ego_plan() const {return c1_plan_;}
     // An AI vehicle's plan as the game's intent (TrafficState 0.8.0's path_* and slot_* arrays).
     planning::AiIntent ai_intent(const Vehicle& v) const;
-    // The planner's yield decision and the one the other way (Context::yield_other).
-    const planning::YieldDecision& yield_decision() const;
-    const planning::YieldDecision& yield_other() const;
 private:
     CitySim(const CitySim& src,CitySim* previous);
     struct Planner;std::unique_ptr<Planner> planner_;
@@ -413,7 +389,7 @@ private:
     RecordedTraffic::Truck recorded_truck() const;
     void refresh_objects();
     void measure_stops();
-    void check_intents();
+
     void inject_due();
     void watch_ai_for_ego();
     void watch_turns();

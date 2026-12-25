@@ -1,42 +1,4 @@
 #pragma once
-// Whether an AI vehicle passes a junction conflict point or leaves the prefab before it (P1-17, docs/39
-// "exit intent"): from the game's own plan for the vehicle (world.hpp's AiIntent: TrafficState 0.8.0 from
-// core 0.69.0) and the provider's conflict event (the prefab, the record curves of its other flows, a
-// flow's length inside the prefab). The junction yield (junction_yield.hpp) asks it for every vehicle it
-// times. No ROS here.
-//
-// What the game keeps (docs/34, docs/41 E4 and E5): for each AI vehicle the lanes and prefab parts ahead
-// and, as rules on them, an intersection slot for every intersection record on its curves (the slot's
-// curve is the record's curve; its span on that curve is the record's radius before the record's
-// position). The 2026-12-02 probe dump (research/live/2026-12-02-world-probe, 97 prefab parts matched to
-// the map) had a slot for every record on the curve chain of every part the vehicle had not entered yet:
-// cross 49/49, merge 46/46, split 49/49, cross_same_flow 2/2. So a part ahead without a slot on the
-// conflict's curves does not pass that conflict. On the part the vehicle is on (segment 0) the slots it
-// has passed are gone; one split slot was still held 9.8 m into its 17.7 m span (not dropped at the span's
-// start), but when exactly a slot is dropped was not measured: the yield keeps a vehicle near the zone
-// whatever its intent (YieldSettings::intent_keep_m).
-//
-// The verdict for one vehicle and one conflict (prefab P, the record curves C of the conflict's other
-// flows), from the vehicle's first part in P (and the prefab parts after it that go on inside P):
-//   passes   a slot of a curve in C on those parts;
-//   leaves   none, and the last of them leaves P at a map node (node_out >= 0) followed by a road lane
-//            or by the end of the published segments (by uid also: by a part of another prefab), the
-//            slot list reaches P (a slot on those parts or after them: the rule list was read that far)
-//            and it is complete through them (fewer than 8 slots, or the last one on a later segment);
-//   unknown  otherwise: no intent for the vehicle, the flow's curve not in the lane file, P not found on
-//            its path, the path ends inside P, the slot list cut or empty there, the two ways disagree.
-// Which of the vehicle's segments is P's first part, two ways:
-//   uid       the first prefab part whose path_item_uid is P (core 0.69.0 reads the map uid through the
-//             traffic prefab's map item list: checked on 1.62.3.3 by static analysis only, docs/41 E4);
-//   position  from the flow line alone, no uid: the vehicle's centre to P's entry along the flow line (the
-//             provider's in_prefab_m back from the record point, to_entry_m). Inside P by more than half
-//             its length + 1 m: segment 0 (it must be a prefab part). Before P by as much: the one prefab
-//             part k >= 1 whose start can be that far ahead (the segments' lengths; segment 0's progress
-//             unknown in core 0.69.0, so anywhere along it; +- half the length + 1 m + tol_m), none when
-//             several fit. Within half its length + 1 m of P's entry: none (segment 0 may be either side).
-// IntentMatch: uid alone, position alone, or auto (the default): the uid's verdict when it decided,
-// unless the position's decided the other way (then unknown); without one by uid, the position's, but
-// only for a part whose uid is 0 (not read: a part with another uid is another prefab's).
 #include "planning/world.hpp"
 #include <algorithm>
 #include <cmath>
@@ -67,9 +29,6 @@ struct IntentQuery {
     std::vector<int> curves;
     double to_entry_m=NAN,length_m=0;
 };
-// The answer: the verdict and which way gave it ("uid", "position", "" none; junction_yield.hpp's hold
-// sets "held"), why (short), each way's own verdict and why, and the deciding way's first segment in the
-// prefab (-1 none).
 struct IntentVerdict {
     ExitIntent exit=ExitIntent::Unknown;
     std::string by,why;
@@ -77,12 +36,6 @@ struct IntentVerdict {
     std::string uid_why,position_why;
     int segment=-1;
 };
-
-// The intent of vehicle id among the world's (nullptr: none).
-inline const AiIntent* intent_of(const World& w,uint64_t id) {
-    for(const auto& a:w.intents) if(a.id==id) return &a;
-    return nullptr;
-}
 
 namespace intent_detail {
 inline std::string curves_text(const std::vector<int>& curves) {

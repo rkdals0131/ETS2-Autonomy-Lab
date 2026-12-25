@@ -178,6 +178,7 @@ struct Frame {
                                        // last crawl_m of a Wait or a Blocked (the plan says which)
     bool inside=false;                 // the deciding span's body is in someone else's space (SpeedDecision::inside)
     double cost_ms=0;                  // the time of every span decided in this update (0: none this frame)
+    uint64_t prefab_uid=0;
     std::string turn;                  // the span that decides (its prefab uid)
     uint64_t deciding=0;               // the vehicle it decides on (front of its combination)
     double waited_s=0;                 // the truck stood at the wait this long

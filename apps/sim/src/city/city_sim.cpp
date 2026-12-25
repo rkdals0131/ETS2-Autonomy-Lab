@@ -139,7 +139,7 @@ struct PlannerState {
     bool mismatch=false,barrier_stop=false;
     std::map<int,int> age_ms;
     std::shared_ptr<const prediction::PlannedPaths> planned;
-    std::string last_c9_change,prediction_seen;
+    std::string prediction_seen;
 };
 
 struct CitySim::Planner : PlannerState {
@@ -215,8 +215,6 @@ CitySim::~CitySim()=default;
 
 uint32_t CitySim::activate_presses() const {return planner_?planner_->out.command.activate_presses:0;}
 int CitySim::stop_reason() const {return planner_?planner_->c.stop_in_force().reason:0;}
-const planning::YieldDecision& CitySim::yield_decision() const {return planner_->c.yield_stop;}
-const planning::YieldDecision& CitySim::yield_other() const {return planner_->c.yield_other;}
 std::string CitySim::decision() const {return planner_?planner_->c.decision:"";}
 
 void CitySim::open_logs() {
@@ -265,10 +263,10 @@ void CitySim::reset() {
     hitch_m_=plant_.hitch_m;trailer_axle_m_=plant_.trailer_axle_m;
     ego_length=ego_front+(cfg_.trailer?hitch_m_+ego_trailer_length-ego_trailer_front:ego_rear_overhang);
     c.toll_activate=cfg_.closed_tolls;
-    c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
+    c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.obstacles=static_world_ && cfg_.near_grid;
-    c.yield_settings.junction_speed_cap=cfg_.junction_cap;
+    c.junction_speed_cap=cfg_.junction_cap;
     const auto style=driving_style::named(cfg_.driving_style);
     if(!style) throw std::runtime_error("driving style must be brisk or relaxed");
     P.obs.style=*style;
@@ -284,14 +282,6 @@ void CitySim::reset() {
     if(cfg_.speed_offset_percent) settings.speed_offset_percent=*cfg_.speed_offset_percent;
     if(cfg_.start_limit_kmh) P.initial_limit=*cfg_.start_limit_kmh/3.6;
     settings.max_speed_kmh=settings.no_limit_speed_kmh=cfg_.set_speed_kmh;
-    c.yield_settings.c9=cfg_.junction_c9;
-    {
-        const auto use=planning::intent_use_from(cfg_.yield_intent);
-        const auto match=planning::intent_match_from(cfg_.intent_match);
-        if(!use) throw std::runtime_error("yield intent must be off, shadow or on");
-        if(!match) throw std::runtime_error("intent match must be auto, uid or position");
-        c.yield_settings.intent=*use;c.yield_settings.intent_match=*match;
-    }
     const auto tree_file=cfg_.behavior_tree.empty()?std::string(ETS2_BEHAVIOR_TREE):cfg_.behavior_tree;
     if(cfg_.in_process) {
         P.behavior_xml=read_file(tree_file);
@@ -350,7 +340,7 @@ void CitySim::reset() {
         o.out_file=(std::filesystem::path(cfg_.work_dir)/"lane"/"follow-lane.json").string();
         o.log_file=(std::filesystem::path(cfg_.work_dir)/"provider.log").string();
         // The wide turns plan in the provider's scene file (the game's default radius).
-        o.scene_radius_m=drive_ && (cfg_.direct_control || cfg_.junction_paths)?180:0;
+        o.scene_radius_m=drive_ && (cfg_.direct_control || cfg_.junction_paths || cfg_.turn_conflicts)?180:0;
         lanes_=std::make_unique<ProviderLaneSource>(o);
     }
     P.drive.begin(v_);
@@ -427,8 +417,6 @@ void CitySim::reset() {
     else {auto p=cfg_.traffic_params;p.spawn=false;traffic_.reset(&graph_,&signals_,p,cfg_.seed);}
     open_logs();
     // The trace also for the intent's self-check (check_intents).
-    c.trace=cfg_.planner_debug || c.yield_settings.intent!=planning::YieldSettings::Intent::Off;
-    intent_checks_.clear();intent_keys_.clear();
     // 직접 제어는 첫 관측부터 추론을 예약한다. 응답이 도착하기 전에는 같은 게이트가 ACC를 선택한다.
     const bool direct=has_policy() && cfg_.direct_control;
     if(direct) inject_due();
@@ -440,50 +428,8 @@ void CitySim::reset() {
     metrics_.reset_ms=std::chrono::duration<double,std::milli>(wall_start_-reset_start).count();
 }
 
-// The yield's intent verdicts against what the AI then does, each planner tick: every vehicle the
-// trace judged "passes" or "leaves" (not kept near the zone; the on mode drops those), once per vehicle and
-// conflict point (the followed lane's point at the conflict's s), is watched until its box centre comes within
-// 3 m of that point (it passed), it has gone (left the strip) or 60 s have passed.
-void CitySim::check_intents() {
-    const auto& c=planner_->c;const auto& w=c.w;
-    if(c.yield_settings.intent==planning::YieldSettings::Intent::Off || !w.lane || w.lane->points.size()<2) return;
-    for(const auto& j:c.yield_trace.junctions)
-        for(const auto& ct:j.conflicts) {
-            const double ls=ct.s-w.lane->start_s;
-            if(ls<0 || ls>w.lane->points.back().s) continue;
-            const auto p=w.lane->at(ls);
-            for(const auto& f:ct.flows)
-                for(const auto& v:f.vehicles) {
-                    const bool leaves=v.intent=="leaves" && !v.intent_kept,passes=v.intent=="passes";
-                    if(!leaves && !passes) continue;
-                    const auto key=std::to_string(v.id)+":"+std::to_string(std::lround(p.x))+":"+std::to_string(std::lround(p.y))+(leaves?":l":":p");
-                    if(!intent_keys_.insert(key).second) continue;
-                    intent_checks_.push_back({v.id,p.x,p.y,t_,leaves,uid_hex(j.prefab_uid),v.intent_why});
-                    (leaves?metrics_.intent_leaves_checked:metrics_.intent_passes_checked)++;
-                }
-        }
-    for(size_t i=0;i<intent_checks_.size();) {
-        const auto& k=intent_checks_[i];
-        const Vehicle* v=nullptr;
-        for(const auto& a:traffic_.vehicles) if(a.id==k.id) {v=&a;break;}
-        bool done=false,passed=false;
-        if(v) {
-            const auto b=traffic_.box(*v);
-            if(std::hypot(b.x-k.x,b.y-k.y)<=3) done=passed=true;
-        }
-        if(!v || t_-k.t0>60) done=true;
-        if(!done) {++i;continue;}
-        if(k.leaves && passed) {
-            ++metrics_.intent_leaves_passed;
-            if(metrics_.intent_wrong.size()<10) metrics_.intent_wrong.push_back({{"t",round_to(k.t0,.1)},{"vehicle",k.id},{"prefab",k.prefab},{"said","leaves"},{"why",k.why}});
-        }
-        if(!k.leaves && !passed) {
-            ++metrics_.intent_passes_left;
-            if(metrics_.intent_wrong.size()<10) metrics_.intent_wrong.push_back({{"t",round_to(k.t0,.1)},{"vehicle",k.id},{"prefab",k.prefab},{"said","passes"},{"why",k.why}});
-        }
-        intent_checks_.erase(intent_checks_.begin()+ptrdiff_t(i));
-    }
-}
+
+
 
 void CitySim::start_pose() {
     double x=cfg_.start_x,y=cfg_.start_y;
@@ -1063,19 +1009,6 @@ void CitySim::plan_tick() {
     input.objects=objects_;
     input.parked.clear();
     for(const auto& o:objects_) if(o.parked) input.parked.push_back(o.id);
-    // The AI's intent, as the core publishes it: the nearest intent_vehicles vehicles.
-    input.intents.clear();input.intents_known=false;
-    if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off) {
-        std::vector<std::pair<double,size_t>> order;
-        for(size_t i=0;i<traffic_.vehicles.size();++i) {
-            const auto b=traffic_.box(traffic_.vehicles[i]);
-            order.push_back({std::hypot(b.x-x_,b.y-y_),i});
-        }
-        const size_t n=std::min(order.size(),cfg_.intent_vehicles);
-        std::partial_sort(order.begin(),order.begin()+ptrdiff_t(n),order.end());
-        for(size_t k=0;k<n;++k) input.intents.push_back(ai_intent(traffic_.vehicles[order[k].second]));
-        input.intents_known=true;
-    }
     auto& local=input.local_lanes;
     auto& in_use=local.in_use;
     in_use.reset();
@@ -1130,20 +1063,9 @@ void CitySim::plan_tick() {
     input.semaphores=signals_.entries(t_,x_,y_,700);
     input.request_scene=cfg_.direct_control && scene_due();
     input.junction_wait={};
-    if(P.drive.lane && !P.out.junction.creep) input.junction_wait={P.drive.lane->path_id,P.out.junction.wait_line_s};
+    if(P.drive.lane && !P.out.junction.creep) input.junction_wait={P.drive.lane->path_id,P.out.junction.wait_line_s,P.out.junction.prefab_uid};
     auto plan=plan_drive(P.core,input,P.drive,P.wanted);
     P.scene=std::move(plan.scene);
-    if(cfg_.junction_c9) {
-        const auto& y=c.yield_stop;
-        if(y.junction) {
-            ++metrics_.c9_junction_ticks;
-            metrics_.c9_slow_ticks+=y.plan==prediction::Plan::Slow;metrics_.c9_creep_ticks+=y.plan==prediction::Plan::Creep;
-            metrics_.c9_defend_ticks+=y.change=="defend";metrics_.c9_approach_ticks+=y.approach;
-            metrics_.c9_deadlock_ticks+=y.change=="deadlock";
-            if(y.change=="deadlock" && P.last_c9_change!="deadlock") ++metrics_.c9_deadlocks;
-        }
-        P.last_c9_change=y.junction?y.change:std::string();
-    }
     // The AI's planned junction curves for the intent predictor (the nearest intent_vehicles, as the core).
     if(cfg_.turn_predictor.empty() || cfg_.turn_predictor=="intent") {
         std::vector<std::pair<double,size_t>> order;
@@ -1154,11 +1076,6 @@ void CitySim::plan_tick() {
         for(size_t k=0;k<n;++k) plans.push_back(ai_intent(traffic_.vehicles[order[k].second]));
         P.planned=std::make_shared<const prediction::PlannedPaths>(prediction::planned_paths(plans));
     }
-    if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off && (c.yield_stop.junction || c.yield_other.junction)) {
-        ++metrics_.intent_junction_ticks;
-        if(c.yield_stop.stop!=c.yield_other.stop) ++metrics_.intent_differs_ticks;
-    }
-    check_intents();
     if(!drive_) P.lever=(plan.lever.command>0)-(plan.lever.command<0);
     ++metrics_.planner_ticks;
     // Red lights the front bumper crossed since the last tick.
@@ -1180,7 +1097,7 @@ void CitySim::plan_tick() {
     P.last_decision=c.decision;
     // The planner's debug record (planner_debug.hpp) on ticks with a junction watched, a lead below
     // acc_leads::lead_moving_mps or a lane change under way (planner_debug option).
-    const bool debug_tick=c.yield_stop.junction || c.yield_other.junction || (w.lead && w.lead_speed<acc_leads::lead_moving_mps)
+    const bool debug_tick=c.junction_wait.active() || (w.lead && w.lead_speed<acc_leads::lead_moving_mps)
                           || c.fsm.state()!=planning::LaneChangeFsm::Idle;
     if(log_ && log_->planner_debug.is_open() && debug_tick) {
         auto record=planning::debug::planner_debug(c);
@@ -1634,7 +1551,6 @@ void CitySim::watch_ai_for_ego() {
     if(planner_) {
         const auto& P=*planner_;
         if(P.out.lead.valid) waits_for.push_back(P.out.lead.id);
-        if(P.c.yield_stop.stop && P.c.yield_stop.vehicle) waits_for.push_back(P.c.yield_stop.vehicle);
         if(P.out.junction.deciding) waits_for.push_back(P.out.junction.deciding);
     }
     const auto waited=[&](uint64_t id) {return std::find(waits_for.begin(),waits_for.end(),id)!=waits_for.end();};
@@ -2418,18 +2334,9 @@ void CitySim::finish() {
     m["provider_start_ms"]=round_to(metrics_.provider_start_ms,1);
     m["phase_ms"]={{"graph_load",round_to(graph_load_ms_,.1)},{"near",round_to(metrics_.near_ms,.1)},{"reset",round_to(metrics_.reset_ms,.1)},{"scene",round_to(metrics_.scene_ms,.1)},
                    {"policy_first",round_to(metrics_.policy_first_ms,.1)},{"samples",round_to(metrics_.samples_ms,.1)}};
-    m["yield_intent"]={{"mode",cfg_.yield_intent},{"match",cfg_.intent_match},{"uid",cfg_.intent_uid},{"vehicles",cfg_.intent_vehicles},
-                       {"junction_ticks",metrics_.intent_junction_ticks},{"differs_ticks",metrics_.intent_differs_ticks},
-                       {"leaves_checked",metrics_.intent_leaves_checked},{"leaves_passed",metrics_.intent_leaves_passed},
-                       {"passes_checked",metrics_.intent_passes_checked},{"passes_left",metrics_.intent_passes_left},
-                       {"unresolved",intent_checks_.size()},{"wrong",metrics_.intent_wrong}};
-    // The junction entry on C9 (junction_c9) and the turn predictor.
     m["make_room"]={{"on",cfg_.make_room},{"reverses",metrics_.make_room_reverses},{"planned_m",round_to(metrics_.make_room_m,.1)},
                     {"driven_m",round_to(metrics_.make_room_driven_m,.1)},{"stuck",metrics_.make_room_stuck},
                     {"cancelled",metrics_.make_room_cancelled},{"failed",metrics_.make_room_failed}};
-    m["junction_c9"]={{"on",cfg_.junction_c9},{"turn_predictor",cfg_.turn_predictor},{"junction_ticks",metrics_.c9_junction_ticks},
-                      {"slow_ticks",metrics_.c9_slow_ticks},{"creep_ticks",metrics_.c9_creep_ticks},{"defend_ticks",metrics_.c9_defend_ticks},
-                      {"approach_ticks",metrics_.c9_approach_ticks},{"deadlock_ticks",metrics_.c9_deadlock_ticks},{"deadlocks",metrics_.c9_deadlocks}};
     {
         // The lateral measures (CityMetrics::Lateral).
         const auto& l=metrics_.lateral;
@@ -2630,9 +2537,9 @@ void CitySim::write_samples_meta() const {
     m["sample_every_s"]=cfg_.sample_every_s;m["future_step_s"]=cfg_.sample_step_s;m["future_s"]=cfg_.sample_future_s;
     m["past_step_s"]=cfg_.sample_past_step_s;m["past_s"]=cfg_.sample_past_s;
     m["teacher"]={{"behavior_xml_sha256",tree_sha},
-                  {"options",{{"signals",cfg_.signals},{"barriers",cfg_.barriers},{"closed_tolls",cfg_.closed_tolls},{"destination",cfg_.destination},{"yields",cfg_.yields},{"stop_signs",cfg_.stop_signs},
+                  {"options",{{"signals",cfg_.signals},{"barriers",cfg_.barriers},{"closed_tolls",cfg_.closed_tolls},{"destination",cfg_.destination},{"stop_signs",cfg_.stop_signs},
                               {"turn_blinkers",cfg_.turn_blinkers},{"junction_speed_cap",cfg_.junction_cap},{"limit_preview",cfg_.limit_preview},{"junction_paths",cfg_.junction_paths},
-                              {"overtake_policy",c.overtake_policy},{"yield_intent",cfg_.yield_intent},{"intent_match",cfg_.intent_match},{"set_speed_kmh",cfg_.set_speed_kmh},
+                              {"overtake_policy",c.overtake_policy},{"set_speed_kmh",cfg_.set_speed_kmh},
                               {"driver_taps",false},{"traffic",cfg_.traffic}}}};
     m["lateral"]=lateral;
     std::ofstream((std::filesystem::path(cfg_.out_dir)/"samples.meta.json").string(),std::ios::binary)<<m.dump(2)<<"\n";

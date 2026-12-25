@@ -45,17 +45,17 @@ NEURAL_SCRIPT = PROJECT_ROOT / "apps" / "sim" / "python" / "traj_policy.py"
 NEURAL_LOG_DIR = LOG_ROOT / "neural"
 NEURAL_CLOSE_S = 18   # the planner's end while its child closes stdin and finishes its gzip trailer
 # The stop switch's label (the checkbox and the log): the planner's stops (traffic lights, barriers,
-# stop signs, the destination) and junction yields (give way signs too), the turn signals at
+# stop signs, the destination), the turn signals at
 # junctions, paying at a manual toll booth (the game's Enter, pressed only there), and drive_speed's
 # speed limit preview (the lane file's lower limits ahead are reached by their sign) and junction
-# speed cap (slower through junction turns; the planner's yield timing assumes it too).
-STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속)"
+# speed cap (slower through junction turns; shown in the policy scene).
+STOPS_NAME = "교통 규칙(신호·정지·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속)"
 # A separate trial switch: drive_speed's wide junction turns (junction_paths), a path swung out into the
 # junction's free space so the trailer stays off the inner corner.
 JUNCTION_PATHS_NAME = "교차로에서 크게 돌기(시험)"
 # A second trial switch: drive_speed's turn conflicts (turn_conflicts): in a junction turn that needs space
 # outside its lane the truck waits at a wait line, slows or creeps by what the other vehicles will do.
-TURN_CONFLICTS_NAME = "회전할 때 다른 차를 보고 기다리기(시험)"
+TURN_CONFLICTS_NAME = "교차로 양보와 회전 중 대기(시험)"
 # drive_speed's yard mode (S43, autopilot only; on by default): off a lane in a company yard the pad's LB+RT
 # couples the job's trailer and leaves the yard onto a lane (then the autopilot drives on), and at the
 # destination, after the player chose the spot (Enter on the company's marker), it backs the trailer into
@@ -282,8 +282,7 @@ def current_choices(data):
 
 
 def load_assist_choices(path=None):
-    """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, junction
-    yields, destination, with turn signals at junctions, the toll booth's payment, the speed limit
+    """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, destination, with turn signals at junctions, the toll booth's payment, the speed limit
     preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
     shadow, command), the wide junction turns and turn conflicts trials, the yard mode, the engage mode
     (autopilot, cruise), the autopilot's offset (unit and value), who decides the driving and the zone
@@ -398,8 +397,8 @@ def driving_note(choices):
 
 def planner_command(path_file, choices, stop_event=None, policy_model=None, neural_log_dir=None):
     """The planner's command line: the lane file, commanding the turn signal, and the switches
-    (stops: signals, barriers, destination stops, junction yield stops, stop signs, the turn signals
-    at junctions and the manual toll booth's payment on, and the yield timing with drive_speed's
+    (stops: signals, barriers, destination stops, stop signs, the turn signals
+    at junctions and the manual toll booth's payment on, and the scene with drive_speed's
     junction speed cap, which the same switch turns on there; without it the autopilot still gets the
     destination stop, where it parks and hands over: when the choices say engage autopilot, as the
     launcher's always do (load_assist_choices), not for a caller that gives the switches alone such as
@@ -415,8 +414,8 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None, neur
     command += ["--ros-args", "-p", "path_file:=" + str(path_file), "-p", "command:=true", "-p", "yard_library:=" + str(YARD_LIBRARY)]
     if choices.get("stops"):
         command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
-                    "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",
-                    "-p", "stop_signs:=true", "-p", "yield_junction_speed_cap:=true"]
+                    "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",
+                    "-p", "stop_signs:=true", "-p", "scene_junction_speed_cap:=true"]
     elif choices.get("engage") == "autopilot":
         command += ["-p", "destination_stop:=true"]
     if choices.get("overtake_auto"):

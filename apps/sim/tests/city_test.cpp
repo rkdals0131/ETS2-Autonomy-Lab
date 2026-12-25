@@ -3,6 +3,7 @@
 // crossing in the C1 format (no game, no provider: the ego's lane file is written here and served
 // by StaticLaneSource). The crossing: a west-east road through prefab "abc" (curve 0) and a
 // south-north road through it (curve 1), crossing at the origin; roads 290 m long each side.
+#include "planning/junction_intent.hpp"
 #include "city/near_sensor.hpp"
 #include "city/city_sim.hpp"
 #include "city/drive_adapter.hpp"
@@ -738,6 +739,13 @@ void CityInjectedVehicle() {
 city::CityConfig ego_config(const std::filesystem::path& dir,const std::string& graph,const json& events) {
     write(dir/"graph.json",graph);
     write(dir/"lane.json",we_lane_file(events));
+    if(std::any_of(events.begin(),events.end(),[](const auto& e){return e.value("type","")=="conflict";})) {
+        json curves=json::array();
+        const auto data=json::parse(graph);
+        for(const auto& lane:data.at("lanes")) if(lane.at("kind")=="junction")
+            curves.push_back({{"kind","junction"},{"prefab",lane.at("item")},{"curve",lane.at("rank")},{"points",lane.at("points")}});
+        write(dir/"lane.scene.json",json{{"lines",curves}}.dump());
+    }
     city::CityConfig cfg;
     cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
     cfg.start_x=-200;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=30;cfg.set_speed_kmh=50;
@@ -1100,6 +1108,7 @@ void CityEgoYieldsToCrossTraffic() {
         {{"type","conflict"},{"s",300.0},{"prefab",prefab},{"kind","cross"},{"radius_m",6.0},{"own_priority",6},
          {"others",json::array({{{"priority",12},{"curve",1},{"signal",nullptr},{"approach",approach},{"approach_m",80},{"in_prefab_m",10}}})}}});
     auto cfg=ego_config(dir,crossing(false,false),events);
+    cfg.turn_conflicts=true;
     cfg.start_x=-250;cfg.out_dir=(dir/"out").string();
     city::CitySim sim(cfg);
     sim.reset();
@@ -1108,7 +1117,9 @@ void CityEgoYieldsToCrossTraffic() {
     t.vehicles.push_back(car(1,sim.graph().find("r:c:f:0"),35,13.5));
     bool yielded=false;double min_v=1e9;
     for(int i=0;i<60*50 && sim.step();++i) {
-        yielded|=sim.stop_reason()==4;
+        // Slowing without a stop also gives way. The car's rear must clear the truck's path first.
+        if(sim.ego().x+4.658<0)
+            for(const auto& v:t.vehicles) if(v.id==1 && t.box(v).y-v.length/2>2.55/2) yielded=true;
         if(sim.ego().x<-5 && sim.ego().x>-60) min_v=std::min(min_v,sim.ego().v);
     }
     sim.finish();
@@ -1215,34 +1226,25 @@ void CityCompletePrefabs() {
     CHECK(std::find(g.exits.begin(),g.exits.end(),turn)!=g.exits.end());
 }
 
-// Closed loop: the car on the south-north road (12) timed to meet the ego but turning off before the
-// crossing. Without the intent the ego gives way; with it the ego goes on, and nothing hits.
+// 진입 전에 빠지는 차 때문에 정지하지 않고 교차로를 통과한다.
 void CityEgoGoesWhenTheCarTurnsOff() {
-    double yield_s[2]{},crossed[2]{-1,-1};int collisions[2]{};
-    for(int on=0;on<2;++on) {
-        const auto dir=folder(on?"turn_on":"turn_off");
-        write(dir/"dump.json",turn_dump());
-        auto cfg=ego_config(dir,turn_crossing(),turn_events());
-        cfg.junction_dump=(dir/"dump.json").string();cfg.out_dir=(dir/"out").string();cfg.start_x=-250;
-        cfg.yield_intent=on?"on":"off";
-        city::CitySim sim(cfg);
-        sim.reset();
-        auto& t=sim.traffic();
-        const auto& g=sim.graph();
-        auto v=car(1,g.find("r:c:f:0"),35,13.5);v.plan={g.find("r:c:f:0"),g.find("j:abc:3"),g.find("r:f:f:0")};
-        t.vehicles.push_back(v);
-        for(int i=0;i<60*50 && sim.step();++i) {
-            if(sim.stop_reason()==4) yield_s[on]+=.02;
-            if(crossed[on]<0 && sim.ego().x+4.658>0) crossed[on]=sim.time();
-        }
-        sim.finish();
-        collisions[on]=sim.metrics().collisions;
+    const auto dir=folder("turn_on");
+    write(dir/"dump.json",turn_dump());
+    auto cfg=ego_config(dir,turn_crossing(),turn_events());
+    cfg.junction_dump=(dir/"dump.json").string();cfg.out_dir=(dir/"out").string();cfg.start_x=-250;
+    cfg.turn_conflicts=true;
+    city::CitySim sim(cfg);
+    sim.reset();
+    auto& t=sim.traffic();
+    const auto& g=sim.graph();
+    auto v=car(1,g.find("r:c:f:0"),35,13.5);v.plan={g.find("r:c:f:0"),g.find("j:abc:3"),g.find("r:f:f:0")};
+    t.vehicles.push_back(v);
+    for(int i=0;i<60*50 && sim.step();++i) {
+        CHECK(sim.stop_reason()!=4);
     }
-    CHECK(yield_s[0]>1);                 // off: it gives way to a car that never comes
-    CHECK(yield_s[1]==0);                // on: no yield at all
-    CHECK(collisions[0]==0 && collisions[1]==0);
-    CHECK(crossed[1]>0 && (crossed[0]<0 || crossed[1]<crossed[0]));
-    std::printf("yield %.1f s off, %.1f s on; front at the crossing at %.1f s off, %.1f s on\n",yield_s[0],yield_s[1],crossed[0],crossed[1]);
+    sim.finish();
+    CHECK(sim.metrics().collisions==0);
+    CHECK(sim.ego().x>20);
 }
 
 // ---- S36: the ego on drive_speed's lateral chain and the measured plant; samples v2 (contract C7).
@@ -1831,6 +1833,23 @@ void CityPlannerParity() {
         CHECK(a.step(k,false)==left[k]);
         CHECK(b.step(k,false)==right[k]);
     }
+    // 주행 노드가 보낸 같은 차로의 대기선만 정책 입력에 반영하고 해제 시 이전 대기를 지운다.
+    PlanScenario waiting(1);
+    auto& in=waiting.in;
+    in.ego.x=-60;in.ego.speed=0;in.semaphores[0].state=8;
+    const auto path=in.local_lanes.files->at(1).lane->path_id;
+    in.junction_wait={path,250,city::parse_uid(prefab)};
+    const auto stopped=waiting.planner.tick(in);
+    CHECK(stopped.stop && stopped.stop->reason==4 && stopped.stop->s==250);
+    CHECK(stopped.scene["teacher"]["yield_wait"]==true);
+    CHECK(stopped.scene["yield_courtesy"]["decel_mps2"]==1.);
+    in.t=15;
+    CHECK(waiting.planner.tick(in).scene["yield_courtesy"]["decel_mps2"]==2.);
+    ++in.junction_wait.path_id;in.t+=.1;
+    const auto released=waiting.planner.tick(in);
+    CHECK(released.stop && !std::isfinite(released.stop->s));
+    CHECK(released.scene["teacher"]["yield_wait"]==false);
+    CHECK(released.scene["yield_courtesy"]["decel_mps2"]==1.);
 }
 
 // 입체 교차점에서 먼저 만나는 길과 2 km 뒤의 목적지 길을 구분한다.

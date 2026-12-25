@@ -40,7 +40,7 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     w.set_speed=e.armed?e.set_speed:0;
     w.grade=e.armed && std::isfinite(e.grade)?e.grade:0;
     w.brake_factor=rig_brake_factor(e.armed?e.mass_kg:NAN);
-    apply_style(c.yield_settings,driving_style::at_mass(input.style,e.armed?e.mass_kg:NAN));
+    c.junction_cap=driving_style::junction_cap(driving_style::at_mass(input.style,e.armed?e.mass_kg:NAN),c.junction_cap);
     w.lead=e.armed && e.lead_id!=0;
     w.lead_id=w.lead?e.lead_id:0;w.lead_gap=w.lead?e.lead_gap:0;w.lead_speed=w.lead?e.lead_speed:0;
     w.change_interrupted=e.armed?e.change_interrupted:w.change_active;
@@ -50,11 +50,10 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     w.signal_cancelled=e.armed && e.signal_cancelled;
     w.gap_front_m=e.armed && e.front_m>0?e.front_m:6;
     w.gap_rear_m=e.trailer?lane_gap_rear_trailer_m+e.trailer_extension_m:lane_gap_rear_cab_m;
-    w.body_rear_m=body_rear_m(e.trailer)+(e.trailer?e.trailer_extension_m:0);
     w.traffic_age_s=input.traffic_age_s;
     if(w.traffic_age_s<=.5) {
-        w.objects=input.objects;w.parked=input.parked;w.intents=input.intents;w.intents_known=input.intents_known;
-    } else {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
+        w.objects=input.objects;w.parked=input.parked;
+    } else {w.objects.clear();w.parked.clear();}
     w.blocked_m=input.blocked_m;c.near_map=input.near_map;
     w.speed_limit_mps=e.speed_limit;
     if(!input.nav_route || !w.route_goal || input.nav_route->polyline!=w.route_goal->polyline) navigation_.reset();
@@ -101,6 +100,15 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     join_barriers(w.barriers,input.semaphores,w.lane,c.barrier_settings.match_m);
     add_gate_barriers(w.barriers,input.semaphores,w.lane,c.barrier_settings.match_m,c.barrier_settings.gate);
     join_conflict_signals(w.conflicts,input.semaphores);
+    const bool was_waiting=c.junction_wait.active();
+    auto wait=input.junction_wait;
+    wait.distance_m=NAN;
+    if(w.lane && wait.path_id==w.lane->path_id && std::isfinite(wait.s))
+        wait.distance_m=wait.s-w.path_s-w.gap_front_m;
+    if(!wait.active() || wait.distance_m<0) wait={};
+    if(!wait.active() || w.speed>=prediction::InteractionSettings{}.standing_ego_mps) c.wait_since=NAN;
+    else if(!std::isfinite(c.wait_since) || wait.prefab_uid!=c.junction_wait.prefab_uid || wait.path_id!=c.junction_wait.path_id) c.wait_since=w.t;
+    c.junction_wait=wait;
     if(before_tree) before_tree(out);
     {
         std::lock_guard lock(lever_mutex_);
@@ -117,7 +125,7 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     out.speed_cap=c.speed_cap();
     out.stop=stop_output(c);
     // 플래너 재시작 직후 이전 정지 명령이 남지 않게 한다.
-    if(!out.stop && w.t<3) out.stop=StopOutput{};
+    if(!out.stop && (was_waiting || w.t<3)) out.stop=StopOutput{};
 
     if(e.pose_fresh) {
         std::vector<scene::Seen> seen;
@@ -200,10 +208,6 @@ nlohmann::json PlannerCore::make_scene(const PlanningInput& input,std::string& w
     if(!input.graph_samples) settings.past_match_s=.06;
     auto data=scene::build(context,ego,route,route_s,axle_s,front_s,lanes,scene::traffic_objects(w.objects),past_,settings);
     data["ego"]["following_time_s"]=speed.following_time_s;
-    if(const double d=input.junction_wait.s-front_s;input.junction_wait.path_id==route.path_id && d>=0) {
-        const double given=data["stop"].value("distance_m",-1.);
-        if(given<0 || d<given) data["stop"]={{"reason",int(stop_reason::yield)},{"distance_m",d}};
-    }
     scene::exit_requirement(data,w);
     // The followed lane passes the required exit. Its own bends start after the change.
     if(const auto need=data.find("exit_need");need!=data.end() && std::abs(need->at("delta").get<int>())==1) {

@@ -147,7 +147,7 @@ V3와 V4는 아직 바꾸지 않은 [코드](59_v4_architecture.md)와 [동결 �
 | 추월 뒤 우측 차로 복귀 [`KeepRight`](../../ros2/src/ets2_autonomy/src/planning/behavior.hpp) | 정책에는 복귀할 이유가 없어 C++ 판단을 따로 잇는다 | 신경망 차로 선택. 규칙 점수와 함께 끈다 | 4 |
 | 커브 앞 감속 [`request_floor`](../../ros2/src/ets2_autonomy/src/control/curve_lead.hpp) | 정책의 요청을 더 낮춘다 | 횡가속 한계를 실제로 넘길 때만 걸리게 줄인다. 어디서부터 줄일지는 신경망이 정한다 | 5a |
 | 앞차 보호 제동 [`protect_vehicle`](../../ros2/src/ets2_autonomy/src/control/acc_leads.hpp), ACC 비상 제동 | 정책의 제동이 모자라면 더 세게 밟는다 | 한계로 남긴다. 평소 추종에서 걸리면 충돌 직전으로 조건을 좁힌다 | 5b |
-| 교차로와 합류의 양보 [`junction_yield.hpp`](../../ros2/src/ets2_autonomy/src/planning/junction_yield.hpp) | 기다릴 때 정지선을 입력으로 준다 | 우선순위와 표지는 이미 입력에 있다. 틈을 얼마나 받아들일지는 신경망이 정한다 | 5c |
+| 교차로와 합류의 양보 [`junction_turn.cpp`](../../ros2/src/ets2_autonomy/src/control/junction_turn.cpp) | 기다릴 때 정지선을 입력으로 준다 | 우선순위와 표지는 이미 입력에 있다. 틈을 얼마나 받아들일지는 신경망이 정한다 | 5c |
 | 좁은 회전 앞 대기 | 대기선을 입력으로 준다 | 5c까지 그대로 둔다 | 5c |
 | 추월과 경로 차로 변경 | 정책의 차로 선택이 대신한다 | 이어받는 주행에만 남긴다 | 5d |
 | 장애물 정지, 구역 우회, 요금소, 야드 | C++가 운전한다 | 이 설계에서 다루지 않는다 | — |

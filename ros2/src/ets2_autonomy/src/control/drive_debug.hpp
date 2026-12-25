@@ -21,8 +21,6 @@
 //   lane_change_gap the speed that makes a gap behind the vehicle a waiting lane change of the
 //                 assistance has little room left for (lane_change_request.hpp gap_speed, S49)
 //   conflict      turn_conflicts (docs/43, junction_turn.hpp): a junction turn's Slow, or its creep's speed
-//   planner       the planner's speed cap (/ets2/planning/speed_cap: the junction entry's
-//                 Slow, approach cap or creep with junction_c9; a value older than 0.5 s is not applied)
 //   lane_end      PID: the ramp to the lane's end (the MPC: a stopped virtual car, under leads)
 //   stop_line     PID: the ramp to the planner's stop point (the MPC: a virtual car, under leads), or to a
 //                 junction turn's wait line where that is nearer (turn_conflicts; Frame::turn_wait)

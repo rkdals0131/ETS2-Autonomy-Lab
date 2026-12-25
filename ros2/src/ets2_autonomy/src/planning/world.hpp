@@ -117,7 +117,7 @@ struct Junction {
     double stop_s() const {return std::isfinite(stop_line_s)?stop_line_s:std::isfinite(conflict_stop_s)?conflict_stop_s:s;}
 };
 // A junction whose path turns less than this either way goes straight through it. On the game's map
-// motorway merges turn less (junction_yield.hpp's merge rule), and so do the prefabs that hold
+// motorway merges turn less (junction_flow.hpp's merge rule), and so do the prefabs that hold
 // acceleration lanes' lane_end events on the provider's paths.
 inline constexpr double junction_straight_deg=20;
 // A flow of other traffic through a conflict point (one of the conflict event's others): its curve's
@@ -176,10 +176,6 @@ struct World {
     // drive_speed's truck front (AssistState) and 15 m with a trailer, 3 m without; 6 and 15
     // until known.
     double gap_front_m=6,gap_rear_m=15;
-    // C9 (junction_yield.hpp): the body's real rear end behind (x, y), m: junction_geometry::Vehicle's
-    // hitch + trailer rear with a trailer, its cab's rear without, as EgoSweep's rear_m
-    // (junction_yield.hpp's body_rear_m); NaN unknown (the yield then takes gap_rear_m).
-    double body_rear_m=NAN;
     bool acc=false,lcc=false;
     double set_speed=0;
     // The factor on the truck's own stop decelerations for its mass (control/rig_braking.hpp): 1 up to
@@ -238,11 +234,6 @@ struct World {
     // The ids among objects of parked vehicles and trailers (traffic GT kind parked_vehicle,
     // parked_trailer): boxes, not traffic that moves.
     std::vector<uint64_t> parked;
-    // The AI vehicles' intent from the same TrafficState as objects (AiIntent: the nearest 48 with a
-    // path), and whether that message carried the intent arrays at all (ets2_msgs 0.8.0 from core
-    // 0.69.0; false for older recordings and relays, and when the arrays did not line up).
-    std::vector<AiIntent> intents;
-    bool intents_known=false;
     // The game's speed limit now (PowertrainState speed_limit_mps within 1 s: m/s, 0 none; NaN
     // unknown) and the followed lane's speed_limit events (contract C4, s order), for the status's
     // limit ahead (limit_ahead). drive_speed acts on them itself (control/speed_limit_preview.hpp).

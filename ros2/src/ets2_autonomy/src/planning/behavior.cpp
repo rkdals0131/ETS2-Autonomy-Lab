@@ -47,6 +47,7 @@ void Context::end() {
         decision=std::string("lane change ")+(fsm.side()<0?"left":"right")+(want_reason.empty()?"":" ("+want_reason+")")+": "+fsm.note();
     if(!not_made.empty()) decision+="; "+not_made;
     // The light ahead, when there is one (no numbers: the node prints the decision on change).
+    if(junction_wait.active()) decision+="; junction: yield (junction_wait)";
     if(signal_stop.light) decision+=std::string("; traffic light: ")+(signal_stop.stop?"stop":"go")+" ("+signal_stop.reason+")"+(signals?"":" [shown only]");
     if(barrier_stop.barrier) decision+=std::string("; barrier: ")+(barrier_stop.stop?"stop":"go")+" ("+barrier_stop.reason+")"+(barriers?"":" [shown only]");
     if(!toll.status.empty()) decision+="; barrier: "+toll.status+(barriers && toll_activate?"":" [shown only]");
@@ -54,9 +55,6 @@ void Context::end() {
     if(stop_sign.junction) decision+="; stop sign: "+stop_sign.reason+(stop_signs?"":" [shown only]");
     if(obstacle_stop.stop && !obstacle_emergency)
         decision+=std::string("; obstacle: stop")+(!obstacle_stop.acts?" [shown only: "+obstacle_stop.shown_why+"]":obstacles?"":" [shown only]");
-    if(yield_stop.junction) decision+=std::string("; junction: ")+yield_words(yield_stop)+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
-    if(yield_settings.c9 && yield_compare && (yield_stop.junction || yield_plain.junction) && yield_stop.stop!=yield_plain.stop)
-        decision+=std::string("; junction without C9: ")+(yield_plain.stop?"yield":"go")+" ("+yield_plain.reason+")";
     if(const int side=junction_side)
         decision+=std::string("; turn signal ")+(side<0?"left":"right")+" for the junction"+(turn_blinkers?"":" [shown only]");
 }
@@ -70,8 +68,7 @@ std::optional<StopOutput> stop_output(const Context& c) {
         out.s=stop.s;out.reason=stop.reason;out.prefab_uid=stop.prefab_uid;out.number=stop.number;
         const auto lines=stop.reason==stop_reason::traffic_light?side_stop_lines(c.w,c.signal_stop,c.signal_settings):
                          stop.reason==stop_reason::barrier?barrier_side_stop_lines(c.w,c.barrier_stop,c.barrier_settings):
-                         stop.reason==stop_reason::yield?yield_side_stop_lines(c.w,c.yield_stop,c.yield_settings):
-                         stop.reason==stop_reason::stop_sign?stop_sign_side_stop_lines(c.w,c.stop_sign,c.yield_settings):
+                         (stop.reason==stop_reason::yield || stop.reason==stop_reason::stop_sign)?junction_side_stop_lines(c.w,stop.s,stop.prefab_uid,c.flow):
                          stop.reason==stop_reason::destination?destination_side_stop_lines(c.w,c.destination_stop):std::vector<SideStopLine>{};
         for(const auto& line:lines) {out.other_path_id.push_back(line.path_id);out.other_s.push_back(line.s);}
     }
@@ -293,26 +290,8 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         c.destination_stop=destination_stop(c.w,c.destination_settings,c.destination_stop);
         return NodeStatus::SUCCESS;
     });
-    // Stop signs (stop_sign.hpp), every tick, the same way; before JunctionYield, which decides on
-    // going once the stop is made.
     f.registerSimpleAction("StopSign",[&c](BT::TreeNode&) {
         c.stop_sign=stop_sign(c.w,c.stop_sign_settings,c.stop_sign);
-        return NodeStatus::SUCCESS;
-    });
-    // Giving way at the junctions ahead (junction_yield.hpp), every tick, the same way; with the AI's exit
-    // intent looked at, also the decision the other way (Context::yield_other).
-    f.registerSimpleAction("JunctionYield",[&c](BT::TreeNode&) {
-        c.yield_stop=junction_yield(c.w,c.yield_settings,c.yield_stop,c.trace?&c.yield_trace:nullptr);
-        if(c.yield_settings.c9 && c.yield_compare) {
-            auto plain=c.yield_settings;plain.c9=false;
-            c.yield_plain=junction_yield(c.w,plain,c.yield_plain);
-        } else c.yield_plain={};
-        if(c.yield_settings.intent==YieldSettings::Intent::Off) c.yield_other={};
-        else {
-            auto other=c.yield_settings;
-            other.intent=other.intent==YieldSettings::Intent::On?YieldSettings::Intent::Off:YieldSettings::Intent::On;
-            c.yield_other=junction_yield(c.w,other,c.yield_other);
-        }
         return NodeStatus::SUCCESS;
     });
     // No stop the planner acts on (the one in force: the nearest of the enabled kinds) within

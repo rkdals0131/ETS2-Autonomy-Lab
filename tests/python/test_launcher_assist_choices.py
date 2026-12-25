@@ -45,8 +45,8 @@ class PlannerCommandTest(unittest.TestCase):
         off = {"stops": False, "overtake_auto": False, "engage": "cruise"}
         self.assertEqual(launcher.planner_command("lane.json", off, "E"), base)
         stops = ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
-                 "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",
-                 "-p", "stop_signs:=true", "-p", "yield_junction_speed_cap:=true"]
+                 "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",
+                 "-p", "stop_signs:=true", "-p", "scene_junction_speed_cap:=true"]
         self.assertEqual(launcher.planner_command("lane.json", {"stops": True, "overtake_auto": False, "engage": "cruise"}, "E"), base + stops)
         self.assertEqual(launcher.planner_command("lane.json", {"stops": False, "overtake_auto": True, "engage": "cruise"}, "E"),
                          base + ["-p", "overtake_policy:=auto"])
@@ -59,16 +59,15 @@ class PlannerCommandTest(unittest.TestCase):
         self.assertNotIn("--stop-event", both)
         self.assertEqual(both[-2:], ["-p", "overtake_policy:=auto"])
         self.assertIn("destination_stop:=true", both)
-        self.assertIn("yields:=true", both)
         self.assertIn("turn_blinkers:=true", both)
         self.assertIn("toll_activate:=true", both)
         self.assertIn("stop_signs:=true", both)
-        self.assertIn("yield_junction_speed_cap:=true", both)
+        self.assertIn("scene_junction_speed_cap:=true", both)
         # The wide junction turns are drive_speed's alone: the planner's command line does not change.
         self.assertEqual(launcher.planner_command("lane.json", {"stops": True, "overtake_auto": True, "junction_paths": True}), both)
         # Without the stop switch the planner gets none of them (its defaults are off): in particular
         # it never presses the game's Enter at a manual toll booth.
-        self.assertFalse(any(a.startswith(("yields:=", "turn_blinkers:=", "toll_activate:=", "stop_signs:=", "yield_junction_speed_cap:="))
+        self.assertFalse(any(a.startswith(("turn_blinkers:=", "toll_activate:=", "stop_signs:=", "scene_junction_speed_cap:="))
                              for a in launcher.planner_command("lane.json", off, "E")))
         # The speed limit preview and the junction speed cap are drive_speed's, not the planner's.
         self.assertFalse(any(a.startswith(("limit_preview:=", "junction_speed_cap:=", "junction_paths:=")) for a in both))
@@ -433,7 +432,7 @@ class ApplyChoicesTest(unittest.TestCase):
         self.assertEqual(spawned[1][0], launcher.limit_preview_command(True))
         self.assertEqual(spawned[2][0], launcher.drive_speed_parameter_command("junction_speed_cap", True))
         self.assertIn("stop_signs:=true", spawned[0][0])
-        self.assertIn("yield_junction_speed_cap:=true", spawned[0][0])
+        self.assertIn("scene_junction_speed_cap:=true", spawned[0][0])
         self.assertEqual(spawned[5][0], launcher.limit_preview_command(False))
         self.assertEqual(spawned[6][0], launcher.drive_speed_parameter_command("junction_speed_cap", False))
         self.assertEqual(c.param_wanted, {})   # every set ended as done

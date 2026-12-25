@@ -25,7 +25,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
         std::string a=argv[i];
         if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
         static const std::vector<std::string> flags{"--closed-tolls","--no-traffic","--no-near-grid","--no-samples","--no-goal","--no-taps","--no-driver-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
-                                                    "--turn-conflicts","--junction-c9","--make-room","--ets2-parity","--direct-control"};
+                                                    "--turn-conflicts","--make-room","--ets2-parity","--direct-control"};
         if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
         if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
         if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
@@ -130,11 +130,11 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     else cfg.traffic_params.speed_limit_kmh=std::stod(ai_speed);
     cfg.log_radius_m=std::stod(get("--log-radius","160"));
     cfg.virtual_lead_range_m=std::stod(get("--virtual-lead-range","0"));
-    cfg.yield_intent=get("--yield-intent","off");cfg.intent_match=get("--intent-match","auto");cfg.intent_uid=!opt.count("--intent-no-uid");
+    cfg.intent_uid=!opt.count("--intent-no-uid");
     cfg.planner_debug=opt.count("--planner-debug")>0;cfg.complete_prefabs=opt.count("--complete-prefabs")>0;
     cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.turn_conflicts=opt.count("--turn-conflicts")>0;cfg.overtake_policy=get("--overtake","confirm");
     cfg.lane_departure_s=std::stod(get("--lane-departure-s","1"));
-    cfg.turn_predictor=get("--turn-predictor");cfg.junction_c9=opt.count("--junction-c9")>0;cfg.make_room=opt.count("--make-room")>0;if(opt.count("--inside-yield-decel")) cfg.inside_yield_decel=std::stod(opt.at("--inside-yield-decel"));
+    cfg.turn_predictor=get("--turn-predictor");cfg.make_room=opt.count("--make-room")>0;if(opt.count("--inside-yield-decel")) cfg.inside_yield_decel=std::stod(opt.at("--inside-yield-decel"));
     if(opt.count("--first-yield-decel")) cfg.first_yield_decel=std::stod(opt.at("--first-yield-decel"));
     if(!cfg.turn_predictor.empty() && cfg.turn_predictor!="velocity" && cfg.turn_predictor!="line" && cfg.turn_predictor!="intent")
         throw std::runtime_error("--turn-predictor is velocity, line or intent");

@@ -2,9 +2,7 @@
 // Stop signs (P2-8, contract C4: the junction event's stop_sign, docs/32 and docs/39). At a junction
 // with a stop sign facing the path the truck comes to a full stop at the junction's stop position
 // (Junction::stop_s, the yield's: its stop_line_s, else before its first conflict point, world.hpp's
-// junction_conflict_stops, else its s), and then the yield decision
-// (junction_yield.hpp, stop reason 4) decides when to go: at once when no flow it watches overlaps.
-// A function of the world model, the settings and the previous tick's decision, as junction_yield.hpp.
+// junction_conflict_stops, else its s).
 // No ROS here.
 //
 // Which junction: the nearest by stop position with a stop sign whose stop position the front bumper
@@ -26,7 +24,7 @@
 // passes the stop position. A done junction (by prefab uid: a new path from the provider moves s) is
 // kept while a junction of that prefab is not passed_m behind the front bumper, and forget_s (5 s)
 // after (a lane file read that fails for a moment does not ask for a second stop).
-#include "planning/junction_yield.hpp"
+#include "planning/junction_flow.hpp"
 #include "planning/world.hpp"
 #include <algorithm>
 #include <cmath>
@@ -61,14 +59,5 @@ struct StopSignDecision {
 };
 
 StopSignDecision stop_sign(const World& w,const StopSignSettings& s,const StopSignDecision& previous);
-
-// The stop sign's stop on the lane files beside the followed one: the yield's rule
-// (yield_side_stop_lines: the same prefab's junction whose stop position is the nearest to this one,
-// within side_match_m). Empty without a stop.
-inline std::vector<SideStopLine> stop_sign_side_stop_lines(const World& w,const StopSignDecision& d,const YieldSettings& settings) {
-    YieldDecision as_yield;
-    as_yield.stop=d.stop;as_yield.s=d.s;as_yield.prefab_uid=d.prefab_uid;
-    return yield_side_stop_lines(w,as_yield,settings);
-}
 
 } // namespace planning

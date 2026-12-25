@@ -1,4 +1,5 @@
 #pragma once
+#include "prediction/st_plan.hpp"
 // The scene the trajectory policies read (the samples' scene without "future", apps/sim/python/traj_policy.py,
 // apps/learn/mppi): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
 // calls and the planner's neural policy child build it here from the planner's Context and the caller's ego, lanes,
@@ -280,9 +281,9 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     }
     // The junctions on the followed path within junction_m (the one the truck is in too): the entry's
     // distance from the drive axle, the turn (30 degrees either way), the signs and the conflict points
-    // (the highest priority of their other flows; none of a motorway merge, yield_detail::on_ramp_merge, which the yield
+    // (the highest priority of their other flows; none of a motorway merge, junction_flow::on_ramp_merge, which the yield
     // passes too). end_m: the exit's distance from the drive axle. cap_mps: with the yield's junction_speed_cap (drive_speed's junction_speed_cap) the junction cap on the followed lane's radius
-    // over the span (control/junction_speed.hpp at the style's settings, junction_yield.hpp's passing_speed), left
+    // over the span (control/junction_speed.hpp at the style's settings, junction_flow.hpp's passing_speed), left
     // out without a cap.
     auto junctions=nlohmann::json::array();
     if(w.lane) {
@@ -291,7 +292,7 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
             auto conflicts=nlohmann::json::array();
             for(const auto& k:w.conflicts) {
                 if(k.prefab_uid!=j.prefab_uid || !(k.s>=j.s-5 && k.s<=j.s_end+5)) continue;
-                if(yield_detail::on_ramp_merge(*w.lane,j,k,c.yield_settings)) continue;
+                if(junction_flow::on_ramp_merge(*w.lane,j,k,c.flow)) continue;
                 const double ls=std::clamp(k.s-w.lane->start_s,0.0,w.lane->points.back().s);
                 const auto p=w.lane->at(ls);const auto q=local(p.x,p.y);
                 if(!finite_point(q)) continue;
@@ -300,23 +301,18 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
             }
             nlohmann::json row={{"d_m",round_to(j.s-axle_s,.1)},{"end_m",round_to(j.s_end-axle_s,.1)},{"turn",j.turn_deg>30?"left":j.turn_deg<-30?"right":"straight"},
                                 {"stop_sign",j.stop_sign},{"give_way_sign",j.give_way_sign},{"conflicts",std::move(conflicts)}};
-            if(c.yield_settings.junction_speed_cap) {
-                const double cap=::junction_cap(::junction_radius(*w.lane,j.s-w.lane->start_s,j.s_end-w.lane->start_s),c.yield_settings.junction_cap);
+            if(c.junction_speed_cap) {
+                const double cap=::junction_cap(::junction_radius(*w.lane,j.s-w.lane->start_s,j.s_end-w.lane->start_s),c.junction_cap);
                 if(std::isfinite(cap)) row["cap_mps"]=round_to(cap,.001);
             }
             junctions.push_back(std::move(row));
         }
     }
     scene["junctions"]=std::move(junctions);
-    // The yield's courtesy (junction_yield.hpp's merge rule at crossings): the deceleration asked of a priority
-    // vehicle now (rising with the truck's wait at the yield held), the gap and time gap it keeps to the zone and
-    // how much further on it is taken to be.
-    {
-        const auto& ys=c.yield_settings;
-        const double waited=c.yield_stop.stop && std::isfinite(c.yield_stop.waiting_since)?w.t-c.yield_stop.waiting_since:NAN;
-        scene["yield_courtesy"]={{"on",ys.cross_follow},{"decel_mps2",round_to(yield_detail::courtesy_decel(ys,waited),.001)},{"gap_m",ys.follow_gap_m},
-                                 {"headway_s",ys.follow_headway_s},{"lead_s",ys.margin_s},{"margin_max_s",ys.margin_max_s}};
-    }
+    const double waited=std::isfinite(c.wait_since)?w.t-c.wait_since:0;
+    const prediction::PredictSettings predict;
+    scene["yield_courtesy"]={{"on",true},{"decel_mps2",round_to(prediction::SpeedSettings{}.courtesy_mps2(waited),.001)},{"gap_m",3.0},
+                             {"headway_s",1.0},{"lead_s",predict.margin_s},{"margin_max_s",predict.margin_max_s}};
     // 정지 판단이 사용한 GPS 구간에서 목적지까지 남은 거리.
     scene["goal"]=nullptr;
     if(w.route_goal && w.route_goal->polyline.size()>=2) {
@@ -325,7 +321,7 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
         if(std::isfinite(d_m) && finite_point(g)) scene["goal"]={{"d_m",round_to(d_m,.1)},{"x",g[0]},{"y",g[1]}};
     }
     scene["decision"]=c.decision;
-    scene["teacher"]={{"want_side",c.want_side},{"yield_wait",c.yield_stop.stop}};
+    scene["teacher"]={{"want_side",c.want_side},{"yield_wait",c.junction_wait.active()}};
     return scene;
 }
 

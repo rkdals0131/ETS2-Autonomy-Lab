@@ -294,6 +294,8 @@ V3 Stage 5와 V4 도로 앵커의 [주행용 제안과 선호도](../apps/learn/
 
 [신호에 따른 정지와 재출발](learning/56_interactive_policy.md#req-ets-stop)과 [신호 위반 집계](learning/56_interactive_policy.md#req-ets-red)를 따로 확인한다.
 
+교차로 양보 기능을 켜면 [주행 노드](../ros2/src/ets2_autonomy/src/control/junction_turn.cpp)가 지도에 표시된 교차 지점과 회전 중 차체가 차로를 벗어나는 구간을 함께 살핀다. 상대가 비킨 뒤에 도착하며 그때까지 교차 지점 앞에서 멈출 수 있으면 교차로 입구를 먼저 지나도 된다. 진입 뒤에도 해당 차량이 길을 막으면 다시 멈춘다.
+
 넓게 돌며 다른 차로를 지날 때는 [다른 차들의 앞날](../ros2/src/ets2_autonomy/src/prediction/predict.hpp)을 예측해 먼저 갈지 기다릴지 정한다. 같은 길에서 앞에 있는 차를 지나쳐 오는 차는 없다고 본다. 따라서 양보하려고 선 차 뒤로 새 차가 다가와도 그 차 때문에 더 기다리지 않는다.
 
 #### REQ-ETS-MAKE-ROOM

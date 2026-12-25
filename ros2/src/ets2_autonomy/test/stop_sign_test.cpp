@@ -1,11 +1,6 @@
 /// 검증 수준: 구성요소 시험
 /// @covers ../src/planning/stop_sign.hpp
 /// @covers ../src/planning/behavior.hpp
-// Stop and give way signs (P2-8, contract C4) in the planner without ROS: the junction event's flags
-// (planning/world.hpp), the stop sign's full stop (planning/stop_sign.hpp), the give way sign in the
-// junction yield (junction_yield.hpp), the stop sign among the stops (behavior.hpp's stop_output, reason
-// 5) with the behavior tree (config/behavior.xml), and the limit ahead the status shows (world.hpp's
-// limit_ahead).
 #include "planning/behavior.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
@@ -275,54 +270,17 @@ TEST(StopSign,TheApproachsAngleCounts) {
 }
 
 // The stop sign and the yield at such a junction both stop there.
-/// @brief 일시정지와 양보 모두 첫 충돌 지점 전에 수행
-TEST(StopSign,TheStopSignAndTheYieldStopBeforeTheFirstConflict) {
+/// @brief 첫 충돌 지점 앞의 정지 위치에서 일시정지 완료
+TEST(StopSign,StopsBeforeTheFirstConflict) {
     auto w=world();
     w.junctions[0].stop_line_s=NAN;w.junctions[0].s_end=170;
     w.conflicts={crossing(165,12)};w.conflicts[0].radius_m=7;
     planning::junction_conflict_stops(w.junctions,w.conflicts,*w.lane);
     auto d=decide(w);
     ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,155);EXPECT_DOUBLE_EQ(d.distance_m,149);
-    // The yield: a vehicle on that flow 15 m out, standing: the same stop position.
-    w.objects={crosser(7,165,15,0)};w.path_s=w.x=100;
-    const auto y=planning::junction_yield(w,planning::YieldSettings{},{});
-    ASSERT_TRUE(y.stop);EXPECT_DOUBLE_EQ(y.s,155);
     // The stop sign's stop is made there (the front bumper 2 m before it), not at the prefab entry.
     w.objects.clear();w.path_s=w.x=147;w.speed=0;w.t=1;d=decide(w,d);w.t=2;d=decide(w,d);
     EXPECT_FALSE(d.stop);EXPECT_TRUE(d.made(junction_uid));
-}
-
-/// @brief 양보 표지에서 동순위 교통에도 우선권 부여
-TEST(GiveWaySign,AnEqualFlowHasPriority) {
-    // The truck 60 m on (its zone interval 4.6 to 7.3 s), an equal-priority flow (5) whose vehicle
-    // arrives after the truck (in at 11.8 s): first come, the truck goes.
-    auto w=world(60);w.junctions[0].stop_sign=false;w.conflicts={crossing(115,5)};
-    w.objects={crosser(7,115,70,5.5)};
-    const planning::YieldSettings s;
-    auto d=planning::junction_yield(w,s,{});
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
-    // A give way sign: that flow has priority over the truck, which gives way when the intervals
-    // overlap with the 2 s margin, whoever arrives first. This one comes after the truck is through
-    // with the margin (11.8 s against 7.3 + 2 s): go.
-    w.junctions[0].give_way_sign=true;
-    d=planning::junction_yield(w,s,{});
-    EXPECT_FALSE(d.stop);
-    w.objects={crosser(7,115,45,5.5)};                                 // in at 7.2 s, after the truck's 4.6 s
-    w.junctions[0].give_way_sign=false;
-    d=planning::junction_yield(w,s,{});
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");                   // equal, the truck first: go
-    w.junctions[0].give_way_sign=true;
-    d=planning::junction_yield(w,s,{});
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"a vehicle with equal priority 5 (give way sign)");EXPECT_EQ(d.vehicle,7u);
-    // Its stopped vehicles near the zone count too (it may go now); without the sign they wait for us.
-    w.objects={crosser(7,115,15,0)};
-    EXPECT_TRUE(planning::junction_yield(w,s,{}).stop);
-    w.junctions[0].give_way_sign=false;
-    EXPECT_FALSE(planning::junction_yield(w,s,{}).stop);
-    // A lower flow stays below ours with the sign.
-    w.junctions[0].give_way_sign=true;w.conflicts={crossing(115,4)};w.objects={crosser(7,115,45,5.5)};
-    d=planning::junction_yield(w,s,{});
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"our priority");
 }
 
 namespace {
@@ -344,37 +302,34 @@ struct Planner {
 /// @brief 표지 제어가 꺼져 있으면 정보만 표시
 TEST(BehaviorTree,StopSignShownOnlyWhenOff) {
     Planner p;
-    EXPECT_EQ(p.tick(0),"keep lane; stop sign: stopping [shown only]; junction: go (clear) [shown only]");
+    EXPECT_EQ(p.tick(0),"keep lane; stop sign: stopping [shown only]");
     EXPECT_FALSE(planning::stop_output(p.c));
     // Seen too late to stop: said so.
     Planner q;q.c.w.path_s=q.c.w.x=62;q.c.w.speed=20;
-    EXPECT_EQ(q.tick(0),"keep lane; stop sign: too close to stop [shown only]; junction: go (clear) [shown only]");
+    EXPECT_EQ(q.tick(0),"keep lane; stop sign: too close to stop [shown only]");
 }
 
 /// @brief 일시정지 완료 후 양보 판단으로 제어 전환
 TEST(BehaviorTree,StopSignStopsThenTheYieldDecides) {
-    Planner p;p.c.stop_signs=p.c.yields=true;
-    EXPECT_EQ(p.tick(0),"keep lane; stop sign: stopping; junction: go (clear)");
+    Planner p;p.c.stop_signs=true;
+    EXPECT_EQ(p.tick(0),"keep lane; stop sign: stopping");
     auto out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,5);EXPECT_DOUBLE_EQ(out->s,98);EXPECT_EQ(out->prefab_uid,junction_uid);EXPECT_EQ(out->number,0u);
-    // A vehicle coming that the yield gives way to: the stop sign's stop is in force at the same line.
-    // (40 m out at 7 m/s: in 4.96 to 7.18 s; the truck from the line, standing, in at 7.5 s.)
-    p.c.w.objects={crosser(7,115,40,7)};
-    EXPECT_EQ(p.tick(.1),"keep lane; stop sign: stopping; junction: yield (a vehicle with priority 12 over our 5)");
+    p.c.junction_wait={1,98,junction_uid,92};
+    p.tick(.1);
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,5);EXPECT_DOUBLE_EQ(out->s,98);
     // At the line for 1 s: the stop is made, the yield holds the truck there.
     at_the_line(p.c.w,1);p.tick(1);
     p.tick(2);
-    EXPECT_EQ(p.c.decision,"keep lane; stop sign: stopped, checking the junction; junction: yield (a vehicle with priority 12 over our 5)");
+    EXPECT_FALSE(p.c.stop_sign.stop);
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,98);
-    // The vehicle gone: clearing for 0.5 s, then the stop is cancelled.
-    p.c.w.objects.clear();
     p.tick(2.1);
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);
-    EXPECT_EQ(p.tick(2.7),"keep lane; stop sign: stopped, checking the junction; junction: go (clear)");
+    p.c.junction_wait={};
+    EXPECT_EQ(p.tick(2.7),"keep lane; stop sign: stopped, checking the junction");
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);
     // Moving off, standing again before the line: no second stop sign stop.
@@ -385,20 +340,14 @@ TEST(BehaviorTree,StopSignStopsThenTheYieldDecides) {
 
 /// @brief 접근 차량이 없으면 완전히 멈춘 직후 진행
 TEST(BehaviorTree,StopSignWithNothingComingGoesAtOnce) {
-    Planner p;p.c.stop_signs=p.c.yields=true;
+    Planner p;p.c.stop_signs=true;
     at_the_line(p.c.w,0);p.tick(0);
     auto out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,5);
     // The stop made: the yield finds nothing, the stop is cancelled in the same tick.
-    EXPECT_EQ(p.tick(1),"keep lane; stop sign: stopped, checking the junction; junction: go (clear)");
+    EXPECT_EQ(p.tick(1),"keep lane; stop sign: stopped, checking the junction");
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));
-    // Without the yield on: the same (nothing decides against going).
-    Planner q;q.c.stop_signs=true;
-    at_the_line(q.c.w,0);q.tick(0);
-    ASSERT_EQ(planning::stop_output(q.c)->reason,5);
-    q.tick(1);
-    EXPECT_TRUE(std::isnan(planning::stop_output(q.c)->s));
 }
 
 /// @brief 여러 정지 사유 중 가장 가까운 목표 선택
@@ -413,18 +362,14 @@ TEST(BehaviorTree,TheNearestStopWinsWithTheStopSign) {
     // A route lane change waits for the stop sign as for the light.
     p.c.w.lights.clear();p.c.signal_stop={};
     p.c.w.right=straight(-3.5,2);p.c.w.route={{500,{1},0}};
-    EXPECT_EQ(p.tick(.1),"route lane change held: stopping at a stop sign; stop sign: stopping; junction: go (clear) [shown only]");
+    EXPECT_EQ(p.tick(.1),"route lane change held: stopping at a stop sign; stop sign: stopping");
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,5);EXPECT_DOUBLE_EQ(out->s,98);
     // The same stop on the lane beside (the yield's rule).
     p.c.w.right_junctions={stop_junction(junction_uid,100,97.5)};
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);ASSERT_EQ(out->other_path_id.size(),1u);EXPECT_EQ(out->other_path_id[0],2u);EXPECT_DOUBLE_EQ(out->other_s[0],97.5);
-    // A yield at a nearer junction without a sign wins over the stop sign farther on.
-    p.c.yields=true;
-    auto near=stop_junction(0x77,60,NAN);near.stop_sign=false;
-    p.c.w.path_s=p.c.w.x=20;p.c.w.junctions.push_back(near);p.c.w.conflicts.push_back(crossing(75,12,5,0x77));
-    p.c.w.objects={crosser(9,75,15,0)};
+    p.c.junction_wait={1,60,0x77,34};
     p.tick(.2);
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,60);EXPECT_EQ(out->prefab_uid,0x77u);

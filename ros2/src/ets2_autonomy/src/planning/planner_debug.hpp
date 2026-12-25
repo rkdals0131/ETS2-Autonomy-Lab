@@ -1,17 +1,4 @@
 #pragma once
-// The planner's reasons for recordings (P1-10): per tick every stop kind's decision and why the stop
-// in force is the one it is (the others: no stop wanted, the kind off, farther), every traffic light
-// on the followed lane within range with the game's state (listed or not, time remaining), what the
-// junction yield looked at (junction_yield.hpp's YieldTrace: per junction its conflicts, flows and the
-// vehicles timed, with when they enter and leave the zone), the barrier and the toll booth, the
-// destination, the lane change wishes (the tree's, the route's, the gaps beside) and the policy's
-// last decision; with the AI's exit intent looked at (P1-17), each timed vehicle's intent and the yield
-// decision the other way ("yield_intent"); with C9 on the junction entry (junction_yield.hpp), the
-// junction decided as a "prediction" object (its cells, the interaction) and, with
-// junction_c9_compare, the decision without C9 ("yield_plain"). The node publishes one JSON object per tick (10 Hz) on /ets2/planning/debug
-// (std_msgs/String). Not repeated: the decision words, the tree's node states and the state machine's
-// note (BehaviorStatus on /ets2/planning/behavior) and the policy's own record (/ets2/planning/policy).
-// No ROS here.
 #include "planning/behavior.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
@@ -60,14 +47,6 @@ inline std::string verdict(const Candidate& k,const Context::Stop& chosen) {
     return std::string(std::isfinite(chosen.s) && k.s==chosen.s?"same line as ":"farther than ")+stop_kind(chosen.reason);
 }
 
-// The junctions the yield looked at, but not those without any conflict of theirs (no conflict event in
-// their span: nothing to give way to there, "not watched"); their count goes to *quiet.
-nlohmann::json yield_json(const YieldTrace& trace,size_t* quiet=nullptr);
-
-// The "prediction" object for the junction entry (junction_yield.hpp's C9 rules): the junction decided;
-// null without C9 or a junction. With every cell (its slack to the truck going now, the front of
-// its vehicle to the zone's start), what C9 changed, the approach cap.
-nlohmann::json yield_prediction_json(const YieldDecision& y,const YieldSettings& s,double t);
 
 nlohmann::json planner_debug(const Context& c);
 

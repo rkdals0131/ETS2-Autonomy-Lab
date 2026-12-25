@@ -6,7 +6,7 @@
 #include "control/road_grade.hpp"
 #include "control/speed_pid.hpp"
 #include "control/stale_hold.hpp"
-#include "planning/junction_yield.hpp"
+#include "planning/junction_flow.hpp"
 #include <sstream>
 
 namespace control {
@@ -751,8 +751,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         dbg.caps.set(drive_debug::Conflict,junction.conflict_cap);
         speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
     }
-    // The planner's cap: the junction entry's Slow, approach cap or creep (junction_c9) and the low-speed
-    // zone speed; a value older than 0.5 s is none, said once.
+    // The planner's low-speed zone cap expires after 0.5 s.
     const double planner_cap_now=planner_cap.update(std::chrono::duration<double>(now.time_since_epoch()).count());
     if(planner_cap.lapse) log<<"Planner speed cap: no value for "<<planner_cap.fresh_s<<" s, not applied"<<'\n';
     if(acc && lane_frame && std::isfinite(planner_cap_now)) {
@@ -1120,21 +1119,13 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const bool creeping=!zone_holding && !neural_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
                         && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                         && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
-    // The planner's creep (C9 junction entry, junction_yield.hpp): its yield line (reason 4) moved
-    // creep_max_m on with the creep's speed as its cap (at most 1.05 m/s) and the truck within 6 m of it: the
-    // same pedals, to the line given (the same exceptions).
-    const double planner_creep_end=planner_line && stop_points.active() && stop_points.stop().reason==4 && planner_cap_now<=1.05 && std::isfinite(line_ahead_m)
-                                   ?line_ahead_m-front_offset-settings->stop_margin_m:NAN;
-    const bool planner_creeping=!zone_holding && !neural_now && !creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
-                                && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
-                                && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,planner_creep_end)+5);
-    if(creeping || planner_creeping) {
-        const double to_end=creeping?creep_end:planner_creep_end;
-        const double creep=creeping?(std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0):planner_cap_now;
+    if(creeping) {
+        const double to_end=creep_end;
+        const double creep=std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0;
         const auto pedals=turn_crawl.update(to_end>.05?std::min(creep,std::sqrt(2*.5*std::max(0.0,to_end))):0.0,0.0,frame.speed,dt);
         command.throttle=float(pedals.throttle);command.brake=float(pedals.brake);command.retarder_step=0;command.engine_brake=false;
     } else if(turn_crawling) turn_crawl.reset();
-    turn_crawling=creeping || planner_creeping;
+    turn_crawling=creeping;
     // Autopilot: the start holds the brake (the ACC is off until it is done and LCC steers); nobody steering
     // cuts the throttle, then brakes to a stop (the ACC off) and parks: the session ends once the parking
     // brake is on (autopilot_no_lane). The start's, the arrival's and the park's game control presses
