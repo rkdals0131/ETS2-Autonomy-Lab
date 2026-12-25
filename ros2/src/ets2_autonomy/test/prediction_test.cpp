@@ -763,6 +763,57 @@ TEST(SpeedDecision,BrakingBeforeTheCellIsNotAStop) {
     EXPECT_EQ(pr::decide(w,pr::predict(stopped,{},{}),in,set).plan,pr::Plan::Go);
 }
 
+/// @brief 같은 차라도 두 지점의 우선권이 다르며 둘을 덮는 칸은 상대가 먼저인 쪽을 따른다.
+TEST(SpeedDecision,PriorityAtEachCrossing) {
+    const pr::PointRights rights{
+        {42,{39,45,pr::Right::Theirs,{{77,pr::Right::Theirs}}}},
+        {58,{55,61,pr::Right::Theirs,{{77,pr::Right::Ours}}}}
+    };
+    const Case c;
+    pr::SweepOptions opts;
+    opts.zones={{55,61,false}};
+    const auto w=pr::ego_sweep(c.lane,junction_geometry::Vehicle{},0,&c.scene,0,150,.5,opts);
+    EXPECT_EQ(pr::right_at(rights,77,62,63,w),pr::Right::Ours);
+    EXPECT_EQ(pr::right_at(rights,77,62,63,c.sweep()),pr::Right::Theirs);
+    EXPECT_EQ(pr::right_at(rights,77,50,65,w),pr::Right::Ours);
+    EXPECT_EQ(pr::right_at(rights,77,44,60,w),pr::Right::Theirs);
+    EXPECT_EQ(pr::right_at(rights,78,50,65,w),pr::Right::Theirs);
+    // 1217-023144, 18721: 다른 흐름의 기본 우선권은 확인된 상대의 우선권을 덮지 않는다.
+    auto adjacent=rights;
+    adjacent.at(42).actors.clear();
+    EXPECT_EQ(pr::right_at(adjacent,77,44,60,w),pr::Right::Ours);
+    // 18636: 다른 합류로에 예측 여유만 걸쳤다. 차체가 직접 걸린 경우와 구분한다.
+    EXPECT_EQ(pr::right_at(adjacent,77,40,43,w,true),pr::Right::Ours);
+    EXPECT_EQ(pr::right_at(adjacent,77,40,43,w,false),pr::Right::Theirs);
+}
+
+/// @brief 두 길 사이 10 m에는 트레일러까지 들어가지 않는다. 54 m이면 먼저 건넌 뒤 다음 길 앞에서 양보한다.
+TEST(SpeedDecision,WaitBetweenCrossingsOnlyIfTheRigFits) {
+    const Case c;
+    const auto crossing=[&](double x,double s,double speed,double y) {
+        pr::SweepOptions opts;
+        opts.trailer=true;
+        opts.zones={{39,45,true},{x-3,x+3,true}};
+        const auto w=pr::ego_sweep(c.lane,junction_geometry::Vehicle{},0,&c.scene,0,150,.5,opts);
+        const pr::PointRights rights{{42,{39,45,pr::Right::Theirs,{}}},{x,{x-3,x+3,pr::Right::Theirs,{}}}};
+        pr::SpeedInputs in;
+        in.s_now=s;in.speed=speed;in.caps={{0,8}};in.rights=&rights;
+        const auto p=pr::predict(pr::actors_from({car(77,x,y,-pi/2,5)},nullptr,0),{},{});
+        return pr::decide(w,p,in,{});
+    };
+    const auto joined=crossing(58,30,0,35);
+    EXPECT_EQ(joined.plan,pr::Plan::Wait)<<joined.text;
+    const auto split=crossing(102,30,0,65);
+    EXPECT_EQ(split.plan,pr::Plan::Go)<<split.text;
+    const auto inside=crossing(102,40,3,50);
+    EXPECT_TRUE(inside.inside);
+    EXPECT_NE(inside.plan,pr::Plan::Go)<<inside.text;
+    const auto gap=crossing(102,92,0,20);
+    ASSERT_EQ(gap.plan,pr::Plan::Wait)<<gap.text;
+    EXPECT_GE(gap.wait_s,92);
+    EXPECT_LT(gap.wait_s,99);
+}
+
 /// @brief 같은 지도 구역의 먼 교차 차량이 먼저 빠지면 출발하고 진입 뒤 실제로 시간이 겹치면 그 앞에서 멈춘다.
 TEST(SpeedDecision,StopsForTheCrossingRatherThanTheStartOfTheMapZone) {
     const Case c;

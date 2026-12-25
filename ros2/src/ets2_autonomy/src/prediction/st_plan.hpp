@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@ struct StConflict {
     double s_lo=0,s_hi=0;        // the truck's reference point s range overlapping the box (EgoSweep::s)
     double t_in=0,t_out=0;       // the first and last time that range is taken (s from now), without the margin
     double margin_s=0;
+    double arrival_mps=NAN;
     double first_by=-INFINITY;   // a profile in [s_lo, s_hi] by this time (from now) goes first (decide fills it)
     std::uint64_t front=0;       // the vehicle's combination front (the interaction's other)
     bool clearing=false;
@@ -51,9 +53,23 @@ struct SpeedDecision {
     std::string key,text;
     double wait_s=NAN;           // the reference point's s at the wait (Wait, Creep's end, Blocked)
     bool inside=false;
+    double entry_s=NAN;
     double go_ego_in=NAN,go_ego_out=NAN;   // Go's time in and out of the deciding cell (the log's "the truck there")
     bool approach=false;
 };
+
+inline Right stronger(Right a,Right b) {
+    if(a==Right::Theirs || b==Right::Theirs) return Right::Theirs;
+    return a==Right::Equal || b==Right::Equal?Right::Equal:Right::Ours;
+}
+
+struct PointRight {
+    double from=0,to=0;
+    Right unmatched=Right::Theirs;
+    std::map<std::uint64_t,Right> actors;
+};
+using PointRights=std::map<double,PointRight>;
+Right right_at(const PointRights& rights,std::uint64_t front,double lo,double hi,const EgoSweep& sweep,bool buffer_only=false);
 
 struct SpeedInputs {
     double t=0,speed=0,accel=0;
@@ -61,9 +77,7 @@ struct SpeedInputs {
     double stop_line_s=NAN;
     std::vector<std::array<float,2>> caps;   // (s, v): from s on at most v (until the next); empty: max(speed, 30 km/h)
     std::string what;
-    // The fronts of the vehicles that give way to the truck (cells Ours) and of those that go in the order of arrival
-    // (Equal); the others Theirs.
-    std::vector<std::uint64_t> below,equal;
+    const PointRights* rights=nullptr;
     double waited_s=NAN;         // the truck stands waiting this long
     double stop_margin_m=2;      // StopPoint meaning: the front bumper stops this far before a line
     bool must_stop=false;        // a stop the truck keeps on its side (red light, stop sign before its stop, barrier): no creep
@@ -223,7 +237,7 @@ inline EgoNow ego_now(const EgoSweep& w,double s_now) {
     return out;
 }
 
-std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below={},const std::vector<std::uint64_t>& equal={},double contact_margin_m=.3,
+std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const PointRights* rights=nullptr,double contact_margin_m=.3,
                                             const EgoNow* now=nullptr,double follower_cos=.5);
 
 SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,const SpeedSettings& set);

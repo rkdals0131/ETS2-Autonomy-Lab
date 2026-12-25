@@ -137,12 +137,12 @@ SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const SpeedInputs
     const auto& is=set.interaction;
     InteractionInputs ii;
     ii.t=in.t;ii.ego_speed=std::max(0.0,std::isfinite(in.speed)?in.speed:0.0);ii.s_now=in.s_now;ii.must_stop=in.must_stop;
-    if(std::isfinite(w.leave_s)) {
+    if(std::isfinite(d.entry_s)) {
         const double from=std::isfinite(ia.wait_s)?ia.wait_s:d.wait_s;
-        ii.creep_to_s=std::min(from+is.creep_max_m,w.leave_s-is.creep_leave_m);
+        ii.creep_to_s=std::min(from+is.creep_max_m,d.entry_s-is.creep_leave_m);
     }
     const std::uint64_t waited_for=ia.phase!=Interaction::None?ia.other:0;
-    if(waited_for && std::isfinite(w.leave_s) && !(ii.creep_to_s>in.s_now+is.creep_room_m) && !(in.s_now>=w.back_s)) {
+    if(waited_for && std::isfinite(d.entry_s) && !(ii.creep_to_s>in.s_now+is.creep_room_m) && !(in.s_now>=w.back_s)) {
         bool only_other=!d.live.empty();
         for(const int i:d.live) only_other&=d.conflicts[std::size_t(i)].front==waited_for;
         if(only_other) ii.creep_to_s=in.s_now+is.creep_max_m;
