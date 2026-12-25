@@ -151,7 +151,7 @@ struct YardPlan {
 namespace yard_detail {
 
 constexpr double kPi=std::numbers::pi;
-inline double wrap(double a) {return std::remainder(a,2*kPi);}
+inline double wrap(double a) {return std::abs(a)<=kPi?a:std::remainder(a,2*kPi);}
 
 struct Circles {std::vector<double> off;double r=0;};
 inline Circles cover(double from,double to,double half,int n) {
@@ -237,8 +237,7 @@ struct Guide2d {
 Guide2d guide_2d(const YardGrid& f,double gx,double gy,double min_clear);
 
 // Heading-aware guide: the lead body as a car on (x, y, yaw) cells of 1 m and 36 headings, moving straight
-// or on arcs of the given radius, forward or reverse at equal cost, passable where its rectangle clears
-// the yard with 0.25 m overlap allowed; searched once from the goal pose up to `cap` metres.
+// or on arcs of the given radius, forward or reverse at equal cost in free space.
 struct GuidePose {
     double cell=1.0,x0=0,y0=0;int nx=0,ny=0,nth=36;std::vector<float> h;
     double cap=90;
@@ -250,7 +249,7 @@ struct GuidePose {
         return h[id(int(fi),int(fj),k)];
     }
 };
-GuidePose guide_pose(const YardGrid& f,double gx,double gy,double gth,double radius,double ahead,double behind,double half,double cap);
+GuidePose guide_pose(const YardGrid& f,double gx,double gy,double gth,double radius,double cap);
 
 // The far goals' waypoint (the header): down the 2D guide from (x, y) (8 neighbours, the lowest each
 // step; a start cell off the guide: the lowest guide cell within 3 m) to the first cell within `back` of
@@ -259,7 +258,7 @@ bool guide_waypoint(const Guide2d& H,double x,double y,double back,double& wx,do
 
 // Shortest CSC Dubins path (LSL, RSR, LSR, RSL; Shkel and Lumelsky 2001) of radius R, sampled every ds
 // as {x, y, heading, curvature}; false if none or the sampled end misses the goal by over 2 cm.
-bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double ds,std::vector<std::array<double,4>>& out);
+bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double ds,double pre,double limit,std::vector<std::array<double,4>>& out);
 
 struct PathPoint {control::RigState s;double front=0;int dir=0;};
 using Segment=std::vector<PathPoint>;

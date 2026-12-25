@@ -69,6 +69,8 @@ struct Search {
         const std::array<double,7> full{-1,-.66,-.33,0,.33,.66,1};
         const std::array<double,5> ramps{-1,-.5,0,.5,1};
         const int subs=int(std::lround(p.step_m/p.sub_m));
+        std::vector<control::RigState> samples;
+        std::vector<double> ends;
         while(!open.empty()) {
             const auto [f,i]=open.top();open.pop();
             if(f>nodes[std::size_t(i)].f+1e-9) continue;
@@ -81,10 +83,11 @@ struct Search {
                 if(d<0 && (forward_only || (trailer && n.s.max_articulation(m)>reverse_hitch_lim))) continue;
                 const bool cusp=n.dir!=d;
                 const double rate=(d>0?p.rate_forward_per_m:reverse_rate)*p.step_m;
-                std::vector<double> ends;
+                ends.clear();
                 if(cusp) for(const double a:full) ends.push_back(a*amax);
                 else for(const double a:ramps) {const double e=std::clamp(n.front+a*rate,-amax,amax);if(ends.empty() || std::abs(ends.back()-e)>1e-6) ends.push_back(e);}
                 for(const double a1:ends) {
+                    samples.clear();
                     const double a0=cusp?a1:n.front;
                     control::RigState s=n.s;bool ok=true;double hitch_cost=0,turn=n.rev_turn,extra=0;
                     for(int k=1;k<=subs;++k) {
@@ -94,7 +97,7 @@ struct Search {
                         if(trailer && angle>(d<0?reverse_hitch_lim:hitch_lim)) {ok=false;break;}
                         if(d<0 && (turn+=std::abs(wrap(s.yaw-yaw)))>turn_max) {ok=false;break;}
                         hitch_cost+=angle*p.sub_m;
-                        if((k%2==0 || k==subs) && !yard_detail::collision_free(s,m,body,trailer,world,margin)) {ok=false;break;}
+                        if(k%2==0 || k==subs) samples.push_back(s);
                         extra+=extra_cost(s);
                     }
                     if(!ok) continue;
@@ -103,6 +106,9 @@ struct Search {
                     const auto k=key(s,d);
                     const auto it=best.find(k);
                     if(it!=best.end() && nodes[std::size_t(it->second)].g<=g) continue;
+                    if(!std::all_of(samples.begin(),samples.end(),[&](const auto& pose) {
+                        return yard_detail::collision_free(pose,m,body,trailer,world,margin);
+                    })) continue;
                     const double fwd=d>0?(n.dir>0?n.fwd:0)+p.step_m:0;
                     nodes.push_back({s,a1,a0,d,g,g+p.h_weight*heur(s),i,fwd>=reset?0:turn,fwd});
                     best[k]=int(nodes.size()-1);

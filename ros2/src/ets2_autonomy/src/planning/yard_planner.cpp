@@ -29,37 +29,41 @@ Guide2d guide_2d(const YardGrid& f,double gx,double gy,double min_clear) {
     return H;
 }
 
-GuidePose guide_pose(const YardGrid& f,double gx,double gy,double gth,double radius,double ahead,double behind,double half,double cap) {
+GuidePose guide_pose(const YardGrid& f,double gx,double gy,double gth,double radius,double cap) {
     GuidePose H;H.x0=f.x0;H.y0=f.y0;H.cap=cap;
     H.nx=int(std::ceil(f.nx*f.res/H.cell));H.ny=int(std::ceil(f.ny*f.res/H.cell));
     const std::size_t n=std::size_t(H.nx)*std::size_t(H.ny)*std::size_t(H.nth);
     H.h.assign(n,1e6f);
-    std::vector<std::int8_t> pass(n,-1);
     const double dth=2*kPi/H.nth;
-    const auto ok=[&](int i,int j,int k) {
-        auto& p=pass[H.id(i,j,k)];
-        if(p<0) p=rect_clear(f,H.x0+(i+.5)*H.cell,H.y0+(j+.5)*H.cell,-kPi+k*dth,ahead,behind,half,-.25,.5)?1:0;
-        return p==1;
-    };
     const int gi=int(std::floor((gx-H.x0)/H.cell)),gj=int(std::floor((gy-H.y0)/H.cell)),gk=int(std::lround((wrap(gth)+kPi)/dth))%H.nth;
     if(gi<0 || gj<0 || gi>=H.nx || gj>=H.ny) return H;
-    using Q=std::pair<float,std::size_t>;std::priority_queue<Q,std::vector<Q>,std::greater<>> q;
-    H.h[H.id(gi,gj,gk)]=0;q.push({0.f,H.id(gi,gj,gk)});
+    std::queue<std::size_t> q;
+    const auto root=H.id(gi,gj,gk);
+    H.h[root]=0;q.push(root);
     const double ds=std::max(1.6,radius*10*kPi/180);   // one 10 deg heading bin per arc step
-    while(!q.empty()) {
-        const auto [d,id]=q.top();q.pop();
-        if(d>H.h[id]) continue;
-        if(d>H.cap) break;
-        const int i=int(id%std::size_t(H.nx)),j=int(id/std::size_t(H.nx)%std::size_t(H.ny)),k=int(id/(std::size_t(H.nx)*std::size_t(H.ny)));
-        const double x=H.x0+(i+.5)*H.cell,y=H.y0+(j+.5)*H.cell,th=-kPi+k*dth;
+    struct Move {double x,y;int heading;};
+    std::vector<std::array<Move,6>> moves(std::size_t(H.nth));
+    for(int k=0;k<H.nth;++k) {
+        const double th=-kPi+k*dth;
+        std::size_t index=0;
         for(const int dir:{1,-1}) for(const double c:{-1/radius,0.0,1/radius}) {
-            double nx_,ny_,nth_=th;
-            if(c==0) {nx_=x+dir*ds*std::cos(th);ny_=y+dir*ds*std::sin(th);}
-            else {nth_=th+dir*c*ds;nx_=x+(std::sin(nth_)-std::sin(th))/c;ny_=y-(std::cos(nth_)-std::cos(th))/c;}
-            const int a=int(std::floor((nx_-H.x0)/H.cell)),b=int(std::floor((ny_-H.y0)/H.cell)),kk=int(std::lround((wrap(nth_)+kPi)/dth))%H.nth;
-            if(a<0 || b<0 || a>=H.nx || b>=H.ny || !ok(a,b,kk)) continue;
-            const float nd=d+float(ds);
-            if(nd<H.h[H.id(a,b,kk)]) {H.h[H.id(a,b,kk)]=nd;q.push({nd,H.id(a,b,kk)});}
+            const double h=th+dir*c*ds;
+            moves[k][index++]={c==0?dir*ds*std::cos(th):(std::sin(h)-std::sin(th))/c,
+                               c==0?dir*ds*std::sin(th):-(std::cos(h)-std::cos(th))/c,
+                               int(std::lround((wrap(h)+kPi)/dth))%H.nth};
+        }
+    }
+    while(!q.empty()) {
+        const auto id=q.front();q.pop();
+        const float d=H.h[id];
+        if(d>H.cap) break;
+        const int i=int(id%H.nx),j=int(id/H.nx%H.ny),k=int(id/H.nx/H.ny);
+        const double x=H.x0+(i+.5)*H.cell,y=H.y0+(j+.5)*H.cell;
+        for(const auto& step:moves[k]) {
+            const int a=int(std::floor((x+step.x-H.x0)/H.cell)),b=int(std::floor((y+step.y-H.y0)/H.cell));
+            if(a<0 || b<0 || a>=H.nx || b>=H.ny) continue;
+            const auto next=H.id(a,b,step.heading);
+            if(H.h[next]>d+float(ds)) {H.h[next]=d+float(ds);q.push(next);}
         }
     }
     return H;
@@ -92,7 +96,7 @@ bool guide_waypoint(const Guide2d& H,double x,double y,double back,double& wx,do
     return true;
 }
 
-bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double ds,std::vector<std::array<double,4>>& out) {
+bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double ds,double pre,double limit,std::vector<std::array<double,4>>& out) {
     const auto m2=[](double x) {x=std::fmod(x,2*kPi);return x<0?x+2*kPi:x;};
     const double dx=b.x-a.x,dy=b.y-a.y,d=std::hypot(dx,dy)/R,th=std::atan2(dy,dx);
     const double al=m2(a.yaw-th),be=m2(b.yaw-th);
@@ -106,6 +110,9 @@ bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double 
     for(const auto& w:words) {
         out.clear();double x=a.x,y=a.y,h=a.yaw;
         const std::array<double,3> len{w.t*R,w.p*R,w.q*R};
+        const double count=1+std::ceil(len[0]/ds)+std::ceil(len[1]/ds)+std::ceil(len[2]/ds);
+        if(count*ds+pre>limit) return false;
+        out.reserve(std::size_t(count));
         std::size_t first=0;while(first<2 && len[first]<ds/2) ++first;
         out.push_back({x,y,h,w.k[first]/R});
         for(std::size_t s=0;s<3;++s) {
@@ -138,8 +145,7 @@ bool Search::entry_ref(const control::RigPose& from,const LeadGoal& goal,double 
     const double ux=std::cos(goal.th),uy=std::sin(goal.th);
     const double heading_shift=d<0?kPi:0;
     if(std::hypot(from.x-goal.x+d*pre*ux,from.y-goal.y+d*pre*uy)>max_len) return false;
-    if(!dubins({from.x,from.y,from.yaw+heading_shift},{goal.x-d*pre*ux,goal.y-d*pre*uy,goal.th+heading_shift},R,p_.sub_m,path)) return false;
-    if(double(path.size())*p_.sub_m+pre>max_len) return false;
+    if(!dubins({from.x,from.y,from.yaw+heading_shift},{goal.x-d*pre*ux,goal.y-d*pre*uy,goal.th+heading_shift},R,p_.sub_m,pre,max_len,path)) return false;
     for(double s=p_.sub_m;s<=pre+1e-9;s+=p_.sub_m) path.push_back({goal.x-d*(pre-s)*ux,goal.y-d*(pre-s)*uy,goal.th+heading_shift,0.0});
     const long half=std::lround(p_.smooth_m/2/p_.sub_m);
     const long n=long(path.size());
@@ -372,10 +378,8 @@ void YardPlanner::prepare(std::shared_ptr<const YardWorld> world,const YardGoal&
         return;
     }
     guide2d_=yard_detail::guide_2d(world_->grid,lead_.x,lead_.y,p_.guide_clearance_m);
-    const double o=m_.rear_point_behind_base_m;
-    if(trailer_) guide_pose_=yard_detail::guide_pose(world_->grid,lead_.x,lead_.y,lead_.th,p_.pose_radius_trailer_m,last.wheelbase_m+last.front_m,
-                                                     last.rear_m-last.wheelbase_m,last.half_width_m,p_.guide_cap_m);
-    else guide_pose_=yard_detail::guide_pose(world_->grid,lead_.x,lead_.y,lead_.th,p_.pose_radius_tractor_m,m_.front_m+o,m_.rear_m-o,m_.half_width_m,p_.guide_cap_m);
+    guide_pose_=yard_detail::guide_pose(world_->grid,lead_.x,lead_.y,lead_.th,
+                                       trailer_?p_.pose_radius_trailer_m:p_.pose_radius_tractor_m,p_.guide_cap_m);
     prepare_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
 

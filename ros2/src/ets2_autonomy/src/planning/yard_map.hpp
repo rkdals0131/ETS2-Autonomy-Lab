@@ -98,9 +98,9 @@ struct YardGrid {
     std::vector<float> clear,depth;        // m from a cell centre to the nearest blocked / free cell edge (compute_fields)
 
     long long index(double x,double y) const {
-        const double fi=std::floor((x-x0)/res),fj=std::floor((y-y0)/res);
-        if(!(fi>=0) || !(fj>=0) || fi>=nx || fj>=ny) return -1;
-        return (long long)(fj)*nx+(long long)(fi);
+        const double fi=(x-x0)/res,fj=(y-y0)/res;
+        if(!(fi>=0 && fi<nx && fj>=0 && fj<ny)) return -1;
+        return static_cast<long long>(int(fj))*nx+int(fi);
     }
     double clearance(double x,double y) const {const auto k=index(x,y);return k<0?0.0:double(clear[std::size_t(k)]);}
     double penetration(double x,double y) const {const auto k=index(x,y);return k<0?5.0:double(depth[std::size_t(k)]);}
