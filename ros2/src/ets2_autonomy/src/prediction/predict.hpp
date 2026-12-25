@@ -45,7 +45,7 @@ struct Actor {                   // TrafficObject with its acceleration and kind
     std::uint8_t kind=VehicleKind;   // ParkedKind: one Standing hypothesis
     double stopped_s=0;          // beyond docs/43: how long it has been below stopped_mps (StandingTracker), s
 };
-struct BoxAt {float t=0,x=0,y=0,yaw=0;};   // the box's size is the Actor's
+struct BoxAt {float t=0,x=0,y=0,yaw=0;double speed=NAN;};   // the box's size is the Actor's
 struct Hypothesis {
     std::uint64_t actor=0;Source source=Source::Velocity;
     bool yields=false;           // "this vehicle yields to the truck" (made by the interaction rules only)

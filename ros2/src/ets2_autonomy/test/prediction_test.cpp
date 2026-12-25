@@ -306,6 +306,8 @@ TEST(Predict,BrakingEasesWithoutReversing) {
     ASSERT_EQ(p.hypotheses.size(),2u);
     EXPECT_NEAR(p.hypotheses[0].boxes[10].x,80,1e-3);
     const auto& b=p.hypotheses[1].boxes;
+    // 2.25~2.5초 동안 8 m/s에서 시작한 차의 평균 속도. 가속도는 -2 × 2^(-t/2.5)이다.
+    EXPECT_NEAR(b[10].speed,4.5212,1e-4);
     EXPECT_GT(b[10].x,80);
     EXPECT_LT(b[10].x,86.25);
     EXPECT_LT(b.back().x,b[16].x);
@@ -316,6 +318,7 @@ TEST(Predict,BrakingEasesWithoutReversing) {
     const auto& path=stopped.hypotheses.at(1).boxes;
     EXPECT_NEAR(path[16].x,path.back().x,1e-3);
     EXPECT_LT(path.back().x,92);
+    EXPECT_DOUBLE_EQ(path.back().speed,0);
 }
 
 // 43-1b: a standing car queued behind another standing one cannot start first: no launch (the head's is the

@@ -146,10 +146,13 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
     const auto yields=[&](const Actor& a) {return std::find(c.yielding.begin(),c.yielding.end(),front_of(a))!=c.yielding.end();};
     const auto boxes=[&](const detail::Route& r,auto&& distance,const std::vector<double>* limit=nullptr,double room=0) {
         std::vector<BoxAt> b;b.reserve(std::size_t(steps)+1);
+        double prior=0;
         for(int k=0;k<=steps;++k) {
-            const double t=k*out.dt_s;const double d=distance(t);
-            const auto q=r.at(limit?std::min(d,room+(*limit)[std::size_t(k)]):d);
-            b.push_back({float(t),float(q[0]),float(q[1]),float(q[2])});
+            const double t=k*out.dt_s,free=distance(t);
+            const double along=limit?std::min(free,room+(*limit)[std::size_t(k)]):free;
+            const auto q=r.at(along);
+            b.push_back({float(t),float(q[0]),float(q[1]),float(q[2]),k?std::max(0.,(along-prior)/out.dt_s):NAN});
+            prior=along;
         }
         return b;
     };
