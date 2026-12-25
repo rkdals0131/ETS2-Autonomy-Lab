@@ -1,4 +1,5 @@
 #include "control/maneuver.hpp"
+#include "control/stop_point.hpp"
 
 namespace control {
 
@@ -263,7 +264,7 @@ void Maneuver::follow(const ManeuverInput& in,bool standing,ManeuverOutput& o) {
        f.remaining_m<=s_.attach_watch_m) {
         geo_=couple_geometry(in);
         const double v=std::abs(in.speed_mps);
-        if(std::isfinite(geo_.ahead) && std::abs(geo_.lateral)<=s_.attach_press_m && geo_.ahead-v*s_.attach_stop_lead_s-v*v/(2*s_.attach_decel_mps2)<=s_.attach_aim_m) {
+        if(std::isfinite(geo_.ahead) && std::abs(geo_.lateral)<=s_.attach_press_m && geo_.ahead-v*s_.attach_stop_lead_s-braking_distance_m(v,s_.attach_decel_mps2)<=s_.attach_aim_m) {
             state_=ManeuverState::AttachStop;o.throttle=0;o.brake=s_.stop_brake;
             log_.push_back("Maneuver: fifth wheel "+fmt(geo_.ahead)+" m ahead of the kingpin: stopping to couple");
         }
@@ -401,7 +402,7 @@ void Maneuver::creep(const ManeuverInput& in,ManeuverOutput& o) {
     o.front_rad=in.steer_applied*m_.front_per_unit;   // the wheel held
     if(!in.gear_known || in.gear_displayed>=0) {o.brake=s_.stop_brake;fail("not in reverse while creeping to the kingpin");return;}
     const double v=std::abs(in.speed_mps);
-    if(!std::isfinite(geo_.ahead) || geo_.ahead-v*s_.attach_stop_lead_s-v*v/(2*s_.attach_decel_mps2)<=s_.attach_aim_m ||
+    if(!std::isfinite(geo_.ahead) || geo_.ahead-v*s_.attach_stop_lead_s-braking_distance_m(v,s_.attach_decel_mps2)<=s_.attach_aim_m ||
        geo_.distance()-v*s_.attach_stop_lead_s<=s_.attach_target_m || geo_.ahead<-s_.attach_overshoot_m) {
         state_=ManeuverState::AttachStop;o.throttle=0;o.brake=s_.stop_brake;return;
     }

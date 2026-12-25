@@ -1,4 +1,5 @@
 #include "planning/behavior.hpp"
+#include "control/stop_point.hpp"
 #include "control/acc_leads.hpp"
 #include "control/defaults.hpp"
 #include "prediction/predict.hpp"
@@ -172,7 +173,7 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     // the stop ends.
     f.registerSimpleCondition("ObstacleAhead",[&c,ok](BT::TreeNode& n) {
         const double decel=n.getInput<double>("decel_mps2").value_or(4)*rig_brake_share(c.w.brake_factor),margin=n.getInput<double>("margin_m").value_or(8);
-        const double v=std::max(0.0,c.w.speed),stop=v+v*v/(2*decel)+margin;
+        const double v=std::max(0.0,c.w.speed),stop=v+braking_distance_m(v,decel)+margin;
         const auto& o=c.obstacle_stop;
         c.obstacle_emergency=c.obstacle_acts() && (c.obstacle_emergency || o.obstacle_m<=stop);
         if(c.obstacle_emergency) c.decision=std::string("emergency: obstacle on the lane")+(c.obstacles?"":" [shown only]");

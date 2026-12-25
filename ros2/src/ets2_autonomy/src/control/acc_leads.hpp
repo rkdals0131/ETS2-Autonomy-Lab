@@ -91,10 +91,10 @@ inline double stopped_lead_range(double v,uint8_t mode,double th,bool followed=f
 inline double protect_vehicle(double request,double gap,double lead_speed,double ego_speed,
                               double brake_limit=AccMpc::comfort_decel_mps2) {
     const double closing=std::max(0.,ego_speed-std::max(0.,lead_speed));
-    if(lead_speed<lead_stopped_mps && gap<=acc_standstill_gap_m+closing*closing/(2*approach_mps2))
+    if(lead_speed<lead_stopped_mps && gap<=acc_standstill_gap_m+braking_distance_m(closing,approach_mps2))
         return std::min(request,-approach_mps2);
     if(lead_speed>=lead_stopped_mps && ego_speed>=lead_speed && brake_limit>0 &&
-       gap<=acc_standstill_gap_m+closing*stop_reaction_s+closing*closing/(2*brake_limit))
+       gap<=acc_standstill_gap_m+closing*stop_reaction_s+braking_distance_m(closing,brake_limit))
         return std::min(request,-std::min(brake_limit,std::max(approach_mps2,closing/stop_reaction_s)));
     return request;
 }
@@ -124,7 +124,7 @@ inline double profile_speed(double gap,double lead_speed,double lead_accel,doubl
     };
     const double vl=std::max(0.0,lead_speed);
     double v=at(gap,vl);
-    if(std::isfinite(lead_accel) && lead_accel<-.1 && vl>0) v=std::min(v,at(gap+vl*vl/(2*-lead_accel),0));
+    if(std::isfinite(lead_accel) && lead_accel<-.1 && vl>0) v=std::min(v,at(gap+braking_distance_m(vl,-lead_accel),0));
     return v;
 }
 

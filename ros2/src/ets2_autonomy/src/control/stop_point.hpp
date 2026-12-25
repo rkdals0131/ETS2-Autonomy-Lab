@@ -134,6 +134,11 @@ private:
 // Below this speed the ACC stops within centimetres of a stop point (planning/signal_stop.hpp's stop_decel_mps2).
 inline constexpr double stop_line_precise_mps=1;
 
+// Constant braking from speed_mps to rest. Reaction and actuation delays belong to the caller.
+inline constexpr double braking_distance_m(double speed_mps,double decel_mps2) {
+    return speed_mps*speed_mps/(2*decel_mps2);
+}
+
 // The deceleration a stop line asks for (planning/signal_stop.hpp's stop_decel_mps2 has why): v^2 / (2 room),
 // room the front bumper's distance to the line less margin from stop_line_precise_mps up, to the line itself
 // below; past it while moving infinite, standing (below 0.1 m/s) 0.

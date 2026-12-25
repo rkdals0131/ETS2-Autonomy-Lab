@@ -1,4 +1,5 @@
 #include "prediction/st_plan.hpp"
+#include "control/stop_point.hpp"
 #include <cstring>
 
 namespace prediction::detail {
@@ -152,7 +153,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     char text[320];
     const double v0=std::max(0.0,std::isfinite(in.speed)?in.speed:0.0);
     const auto line_of=[&](double s){return w.path_s_at(s+w.front_m+in.stop_margin_m);};
-    const double stopping=v0*v0/(2*set.wait_max_decel_mps2);   // the hardest stop a Wait asks for
+    const double stopping=braking_distance_m(v0,set.wait_max_decel_mps2);   // the hardest stop a Wait asks for
     // Which cells count: not those of poses the truck has passed (a sweep that starts behind it), Ours
     // only where its vehicle could not stop for it. A vehicle staying where it stands (its Standing box) counts
     // only where its own box touches the path (contact_s): where it stands is known, the prediction's growth is
@@ -167,7 +168,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
         const Actor* a=p.actor(c.actor);
         if(!a || c.source==Source::Standing || !(p.braking_mps2>0) || c.hypothesis<0 || std::size_t(c.hypothesis)>=p.hypotheses.size()) return false;
         if(!(std::isfinite(a->accel) && a->accel<-p.braking_mps2 && a->speed>0)) return false;
-        const double stop=a->speed*a->speed/(2*-a->accel);
+        const double stop=braking_distance_m(a->speed,-a->accel);
         const auto& boxes=p.hypotheses[std::size_t(c.hypothesis)].boxes;
         double along=0;
         for(std::size_t k=1;k<boxes.size() && boxes[k].t<=c.t_in+1e-6;++k) along+=std::hypot(boxes[k].x-boxes[k-1].x,boxes[k].y-boxes[k-1].y);
@@ -360,7 +361,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             const double enter=pr.reach(latest);
             for(std::size_t k=0;k<pr.s.size();++k) {
                 const double v=pr.v[k];
-                if(pr.s[k]+v*v/(2*set.wait_max_decel_mps2)<limit) continue;
+                if(pr.s[k]+braking_distance_m(v,set.wait_max_decel_mps2)<limit) continue;
                 commit=std::min(tin,crossing_entry?std::max(enter,double(pr.t[k?k-1:0])):enter);
                 break;
             }
@@ -469,7 +470,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     const double line_ahead=wait+in.stop_margin_m-in.s_now;
     const bool line_passed=new_wait && line_ahead<=0;
     if(new_wait && !line_passed) {
-        const double gentle=in.s_now+v0*v0/(2*set.approach_decel_mps2);
+        const double gentle=in.s_now+braking_distance_m(v0,set.approach_decel_mps2);
         if(gentle>wait && gentle<=latest) wait=gentle;
     }
     if(wait<in.s_now+stopping) wait=std::min(latest,in.s_now+stopping);

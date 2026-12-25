@@ -1,4 +1,5 @@
 #include "prediction/interaction.hpp"
+#include "control/stop_point.hpp"
 
 namespace prediction {
 
@@ -168,7 +169,7 @@ SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const SpeedInputs
     if(waits(before) && waits(ia.phase) && (d.plan==Plan::Wait || d.plan==Plan::Blocked) && !d.inside
        && std::isfinite(held_wait) && std::isfinite(d.wait_s) && d.wait_s>held_wait) {
         const double v=ii.ego_speed;
-        d.wait_s=std::max(held_wait,std::min(d.wait_s,in.s_now+v*v/(2*set.wait_max_decel_mps2)));
+        d.wait_s=std::max(held_wait,std::min(d.wait_s,in.s_now+braking_distance_m(v,set.wait_max_decel_mps2)));
         d.wait_line_s=line_of(d.wait_s);ia.wait_s=d.wait_s;
     }
     char text[240];
@@ -186,7 +187,7 @@ SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const SpeedInputs
     case Interaction::Deadlock:
         if(before==Interaction::Creeping || before==Interaction::Confirming || before==Interaction::Going) {
             // The interaction stopped the truck: where it is, as soon as it can.
-            const double v=ii.ego_speed,stop=in.s_now+v*v/(2*set.wait_max_decel_mps2);
+            const double v=ii.ego_speed,stop=in.s_now+braking_distance_m(v,set.wait_max_decel_mps2);
             ia.wait_s=std::max(ia.wait_s,stop);
             d.plan=Plan::Wait;d.cap_mps=INFINITY;d.wait_s=ia.wait_s;d.wait_line_s=line_of(ia.wait_s);d.go_in_s=NAN;
             d.key="again "+std::to_string(ia.other)+" "+std::to_string(ia.creeps);

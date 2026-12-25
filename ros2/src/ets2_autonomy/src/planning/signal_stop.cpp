@@ -1,4 +1,5 @@
 #include "planning/signal_stop.hpp"
+#include "control/stop_point.hpp"
 
 namespace planning {
 
@@ -56,7 +57,7 @@ SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s,const 
         // Require the same longitudinal clearance on either side of the line.
         const double elapsed=w.t-previous.green_at_s;
         const double slowing=std::isfinite(w.accel)?std::max(0.,-w.accel):0.;
-        const auto travel=[&](double t) {return slowing*t>v?v*v/(2*slowing):v*t-slowing*t*t/2;};
+        const auto travel=[&](double t) {return slowing*t>v?braking_distance_m(v,slowing):v*t-slowing*t*t/2;};
         const double reach=travel(light.amber_s-elapsed);
         const double braking=stop_line_decel(std::max(0.,v-slowing*s.reaction_s),out.distance_m-travel(s.reaction_s),s.stop_margin_m);
         if(same && elapsed>0 && elapsed<=s.stale_s && light.amber_s>0 &&

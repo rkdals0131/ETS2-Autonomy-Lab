@@ -141,7 +141,7 @@ public:
         // 접촉점은 차체를 따라 훑은 결과이므로 앞 범퍼 길이를 다시 빼지 않는다.
         const double limit=std::max(0.,contact-in.margin_m);
         const double room=std::max(0.,contact-s_.hold_before_m);
-        const double braking=stop_reaction_m(in.speed_mps,stop_reaction_s)+in.speed_mps*in.speed_mps/(2*in.decel_mps2);
+        const double braking=stop_reaction_m(in.speed_mps,stop_reaction_s)+braking_distance_m(in.speed_mps,in.decel_mps2);
         if(in.barrier_stop && in.planner_hold_m<=limit) {hold_s_=NAN;return d;}   // the planner's line at the barrier comes first
         // 제동 중 속도가 줄어도 최초 정지선을 매 프레임 다시 앞당기지 않는다.
         if(!std::isfinite(hold_s_)) {

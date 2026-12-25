@@ -1,4 +1,5 @@
 #include "planning/yard_session.hpp"
+#include "control/stop_point.hpp"
 
 namespace planning {
 
@@ -994,7 +995,7 @@ void YardSession::watch_path(const YardSessionInput& in,YardSessionOutput& out) 
             // The segment's end is as far as a plan can start: the direction is chosen there.
             std::size_t end=now;while(end+1<pts.size() && pts[end+1].direction==pts[now].direction) ++end;
             const double v=std::abs(in.speed_mps),reach=pts[std::min(stop,end)].s_m-pts[now].s_m;
-            const double need=v*v/(2*s_.planner.a_stop_mps2)+control::YardFollowSettings{}.stop_lead_s*v+.2;
+            const double need=braking_distance_m(v,s_.planner.a_stop_mps2)+control::YardFollowSettings{}.stop_lead_s*v+.2;
             if(stop>now && reach>=need) plan_around(in,out,std::min({stop,end,on_from(now,v*s_.plan_ahead_s+s_.stop_gap_m)}));
             else if(standing(in)) plan_around(in,out,std::nullopt);
             else out.stop_point=now;

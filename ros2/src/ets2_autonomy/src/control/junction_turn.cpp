@@ -1,4 +1,5 @@
 #include "control/junction_turn.hpp"
+#include "control/stop_point.hpp"
 #include "planning/junction_flow.hpp"
 
 namespace junction_turn {
@@ -344,7 +345,7 @@ void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,c
         out.conflict_cap=std::min(out.conflict_cap,std::max(s_.speed.interaction.creep_mps,std::min(v,s_.crawl_mps)));
         const bool fast=v>std::max(s_.speed.interaction.creep_mps,std::sqrt(2*s_.crawl_profile_mps2*std::max(0.0,to)));
         if(v<s_.crawl_still_mps) c->crawl_s=INFINITY;
-        else if(fast) c->crawl_s=std::min(c->crawl_s,std::max(x,d.wait_s-(v*v/(2*s_.crawl_hold_mps2)+v*s_.crawl_lag_s)));
+        else if(fast) c->crawl_s=std::min(c->crawl_s,std::max(x,d.wait_s-(braking_distance_m(v,s_.crawl_hold_mps2)+v*s_.crawl_lag_s)));
         if(std::isfinite(c->crawl_s)) out.wait_line_s=c->sweep.path_s_at(std::min(d.wait_s,c->crawl_s)+c->sweep.front_m+s_.stop_margin_m);
     }
     if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) out.deciding=d.conflicts[size_t(d.deciding)].front;
