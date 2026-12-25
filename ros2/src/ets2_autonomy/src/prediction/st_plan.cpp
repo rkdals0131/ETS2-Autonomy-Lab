@@ -265,7 +265,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     }
     const double end=w.stations.empty()?here:w.stations.back().s+w.step_m;
     const auto env=detail::envelope(in,end,set.cap_decel_mps2,line,set.stop_decel_mps2);
-    const auto path=detail::drive(here,v,p.horizon_s,set.dt_s,end,set.accel_mps2,in.speed_down_mps2,
+    const auto path=detail::drive(here,v,p.horizon_s,set.dt_s,end,set.accel_mps2,in.speed_down_mps2,in.accel_now_mps2,
                                   [&](double,double s){return env.at(s);});
     for(const auto& place:places) {
         if(place.end<=here) continue;

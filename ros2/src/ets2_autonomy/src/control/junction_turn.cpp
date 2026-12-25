@@ -421,6 +421,7 @@ void Turns::decide_conflict(const LanePath& lane,Conflict& c,double la,double en
     ctx.zone=&zone;
     const auto pred=prediction::predict(actors,ctx,*ps);
     prediction::SpeedInputs si;
+    si.accel_now_mps2=std::isfinite(in.accel)?in.accel:0;
     si.speed=in.speed;si.speed_down_mps2=in.speed_down_mps2;si.s_now=x;si.stop_line_s=in.stop_s;
     si.what=what;si.stop_margin_m=s_.stop_margin_m;
     update_rights(lane,c,in);

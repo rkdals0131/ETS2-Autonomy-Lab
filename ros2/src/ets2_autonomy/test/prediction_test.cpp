@@ -263,6 +263,17 @@ TEST(SpeedDecision,BrakingUsesSpeedAtOccupation) {
     EXPECT_TRUE(t.yields(cell,{}));
 }
 
+/// @brief 한 시정수 뒤 가속도 오차는 처음의 1/e다. 구르기 전후 같은 응답을 쓰고 제동은 바로 적용한다.
+TEST(SpeedDecision,AccelerationRisesFromTheMeasuredValue) {
+    const auto next=[](double v,double a,double target) {
+        return pr::detail::drive(0,v,.42,.42,10,.7,1,a,
+                                 [target](double,double){return target;}).v.back();
+    };
+    const double gain=1-std::exp(-1.);
+    for(double v:{0.,.09,.11}) EXPECT_NEAR(next(v,.2,8),v+.42*(.2+.5*gain),1e-6);
+    EXPECT_NEAR(next(3,.7,0),3-.42,1e-6);
+}
+
 /// @brief 4 m/s로 4초 뒤 12 m에 닿는 감속은 0.5 m/s²다. 8 m에서는 정지 제동과 같다.
 TEST(SpeedDecision,TimedArrivalAndStopUseTheSameAccelerationLimit) {
     EXPECT_DOUBLE_EQ(pr::yield_accel(12,4,4),-.5);

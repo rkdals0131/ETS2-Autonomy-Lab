@@ -62,6 +62,7 @@ using PointRights=std::map<double,PointRight>;
 Right right_at(const PointRights& rights,std::uint64_t front,double lo,double hi,const EgoSweep& sweep,bool buffer_only=false);
 
 struct SpeedInputs {
+    double accel_now_mps2=0;
     double speed=0,speed_down_mps2=driving_style::relaxed.set_speed_down_mps2;
     double s_now=0;
     double stop_line_s=NAN;
@@ -139,13 +140,19 @@ struct Envelope {
 Envelope envelope(const SpeedInputs& in,double s1,double decel,double stop_s,double stop_decel);
 // Drives a profile from (s, v) for horizon seconds: target(t, s) the speed wanted, up at accel, down at
 // most at down (INFINITY: at once). Stops early once past s_end or standing where the target is 0.
-template<class Target> Profile drive(double s,double v,double horizon,double dt,double s_end,double accel,double down,Target&& target) {
+template<class Target> Profile drive(double s,double v,double horizon,double dt,double s_end,double accel,double down,double current_accel,Target&& target) {
     Profile p;v=std::max(0.0,std::isfinite(v)?v:0.0);
+    // 게임 녹화 네 편에서 14 m까지 ACC 앞차 표시가 없던 출발 3건의 브레이크 해제부터
+    // 구르기까지 중앙값 0.419초를 가속 응답의 시정수로 근사한다.
+    constexpr double response_s=.42;
+    const double gain=-std::expm1(-dt/response_s);
     double t=0;
     p.t.push_back(0);p.s.push_back(float(s));p.v.push_back(float(v));
     while(t<horizon-1e-9 && s<s_end) {
         const double want=std::max(0.0,target(t,s));
-        double next=want>v?std::min(want,v+accel*dt):std::max(want,v-down*dt);
+        const double ask=std::clamp((want-v)/dt,-down,accel);
+        current_accel=ask>current_accel?current_accel+gain*(ask-current_accel):ask;
+        const double next=std::max(0.,v+current_accel*dt);
         const double ds=(v+next)/2*dt;
         s+=ds;v=next;t+=dt;
         p.t.push_back(float(t));p.s.push_back(float(s));p.v.push_back(float(v));
