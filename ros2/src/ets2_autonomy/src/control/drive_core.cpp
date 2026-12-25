@@ -4,7 +4,6 @@
 #include "control/lane_source.hpp"
 #include "control/lead_selection.hpp"
 #include "control/road_grade.hpp"
-#include "control/speed_pid.hpp"
 #include "control/stale_hold.hpp"
 #include "planning/junction_flow.hpp"
 #include <sstream>
@@ -30,7 +29,6 @@ std::pair<std::unique_ptr<LanePath>,int> DriveMap::find(double x,double y,double
 
 // 세션을 해제하면 폐기하는 상태. 매 프레임 전달받는 관측과 시각만 사용한다.
 struct DriveEpoch {
-    SpeedPid speed_pid;
     VirtualEps eps;
     LeadTracker vehicle_tracker;
     AccMpc acc_mpc;
@@ -105,11 +103,10 @@ DriveCore::DriveCore(const DriveCore& src):
     epoch_(std::make_unique<DriveEpoch>(*src.epoch_)) {}
 DriveCore::~DriveCore()=default;
 
-void DriveCore::begin(double speed,double trailer_extension_m) {
+void DriveCore::begin(double trailer_extension_m) {
     auto next=std::make_unique<DriveEpoch>();
     if(epoch_) next->acc_mpc.keep_learnt(epoch_->acc_mpc);
     epoch_=std::move(next);
-    epoch_->speed_pid.previous_speed=speed;
     MakeRoomSettings room_settings;
     room_settings.rear_m=planning::body_rear_m(true)+trailer_extension_m;
     epoch_->make_room=MakeRoom(room_settings);
@@ -455,7 +452,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const double session_t=frame.t,dt=frame.dt;
     const bool resident=frame.resident,pilot_mode=frame.pilot_mode,cruise_engage=frame.cruise_engage,ground_truth=frame.ground_truth;
     const bool acc=frame.axes&2,lcc=frame.axes&1;
-    const bool mpc=settings->longitudinal=="mpc",lateral_mpc=settings->lateral=="mpc";
+    const bool lateral_mpc=settings->lateral=="mpc";
     const auto& axles=frame.axles;
     const double mass_prior_kg=frame.mass_prior_kg;
     const double set_speed=frame.set_speed;
@@ -474,7 +471,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         }
     };
     const double stopping_mps2=settings->stopping_deceleration_mps2*rig_brake_factor(mass_prior_kg);
-    const auto style=driving_style::at_mass(style_values(*settings),driving_style::rig_mass_kg(mass_prior_kg,mpc?acc_mpc.output().mass_kg:NAN));
+    const auto style=driving_style::at_mass(style_values(*settings),driving_style::rig_mass_kg(mass_prior_kg,acc_mpc.output().mass_kg));
     const double style_lateral=driving_style::curve_lateral(style,frame.trailer);
     // The driver's steering overrides LCC (the loader passes it alone); LCC resumes 0.5 s
     // after the stick is let go and ACC keeps running. Steering for steering_takeover_s
@@ -483,7 +480,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         log<<"The driver steered for "<<settings->steering_takeover_s<<" s: ACC and LCC off"<<'\n';return ending("driver_steering");
     }
     const bool driver_steering=driver_stick.yields(lcc,now);
-    if(!acc) speed_pid.integral=0;
     const int signal=frame.lever && std::abs(*frame.lever)==1?*frame.lever:0;
     const auto wanted_signal=frame.wanted_signal;
     const bool neural_ref_on=update_lane(owner,frame,result,log,rear,signal,driver_steering);
@@ -518,7 +514,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     std::optional<uint64_t> lead_id;double lead_speed=0;uint64_t lead_combination=0;
     curve_lead::Lead clead{};bool clead_active=false;
     // MPC lead: bumper-to-bumper gap; front_offset is the gap reference point to the front bumper.
-    double front_offset=frame.axles.front_x+settings->front_overhang_m,cruise_target=speed_target;
+    double front_offset=frame.axles.front_x+settings->front_overhang_m;
     // ---- Lateral, LCC: the lane errors, LCC's state, the merge and the steering target
     // (with ACC: the curve speed and the lane end).
     // Lane errors (against the smoothed lane, at the rear point) and the LCC state. LCC
@@ -682,8 +678,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
                     }
                     speed_target=junction.cap;
                 }
-                cruise_target=speed_target;
-                if(mpc) {
+                {
                     std::vector<curve_lead::Point> cpoints;
                     curve_lead::lane_points(*lane,goal.s,a_lat,cpoints);
                     if(cap_on && std::isfinite(junction.cap_span_mps) && std::isfinite(junction.cap_distance_m))
@@ -693,15 +688,10 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
                     if(clead_active) {dbg.curve_lead_gap=clead.gap;dbg.curve_lead_speed=clead.speed;}
                 }
                 const bool entry=lane_end_is_entry(lane->end_reason);
-                if(mpc && frame.virtual_lead_range_m>0 && remaining>frame.virtual_lead_range_m) result.dropped_far=true;
-                else if(mpc) {
+                if(frame.virtual_lead_range_m>0 && remaining>frame.virtual_lead_range_m) result.dropped_far=true;
+                else {
                     const auto end=entry?stop_line_lead(remaining,front_offset,settings->stop_margin_m):lane_end_lead(remaining);
                     lead_gap=end.gap;lead_id=lane_end_id;lead_speed=0;lead_ahead=end.ahead;dbg.lane_end_gap=end.gap;
-                } else {
-                    const double end=entry?stop_line_speed(remaining,front_offset,settings->stop_margin_m,stopping_mps2)
-                                          :std::sqrt(2*stopping_mps2*std::max(0.0,remaining-1));
-                    dbg.caps.set(drive_debug::LaneEnd,end);
-                    speed_target=std::min(speed_target,end);
                 }
             }
         }
@@ -734,7 +724,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
                 limit_said_s=preview.s;limit_said_mps=preview.limit_mps;
             }
         }
-        speed_target=std::min(speed_target,preview.cap);cruise_target=std::min(cruise_target,preview.cap);
+        speed_target=std::min(speed_target,preview.cap);
     }
     // A waiting lane change of the assistance with little room left slows the truck to go behind
     // the vehicle in the way (lane_change_request.hpp gap_speed; its wait text says so).
@@ -742,25 +732,25 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         const double gap_cap=lane_change.gap_speed();
         if(std::isfinite(gap_cap)) {
             dbg.caps.set(drive_debug::LaneChangeGap,gap_cap);
-            speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);
+            speed_target=std::min(speed_target,gap_cap);
         }
     }
     // Turn conflicts' cap (junction_turn.hpp): a junction turn's Slow, and its creep's speed (CrawlSpeed's
     // pedals drive the creep below).
     if(acc && lane_frame && std::isfinite(junction.conflict_cap)) {
         dbg.caps.set(drive_debug::Conflict,junction.conflict_cap);
-        speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
+        speed_target=std::min(speed_target,junction.conflict_cap);
     }
     // The planner's low-speed zone cap expires after 0.5 s.
     const double planner_cap_now=planner_cap.update(std::chrono::duration<double>(now.time_since_epoch()).count());
     if(planner_cap.lapse) log<<"Planner speed cap: no value for "<<planner_cap.fresh_s<<" s, not applied"<<'\n';
     if(acc && lane_frame && std::isfinite(planner_cap_now)) {
         dbg.caps.set(drive_debug::Planner,planner_cap_now);
-        speed_target=std::min(speed_target,planner_cap_now);cruise_target=std::min(cruise_target,planner_cap_now);
+        speed_target=std::min(speed_target,planner_cap_now);
     }
     // The planner's stop point (stop_point.hpp) on the followed path while the truck is on the
     // lane: the MPC sees a stopped car placed so the front bumper stops stop_margin_m before
-    // the line (the nearer of it and the lane end); the PID stops there on a speed ramp.
+    // the line (the nearer of it and the lane end).
     // The entry for the followed path (the main one or a lane beside); none matching right
     // after a lane change: the last distance, counted down, for up to 3 s.
     // The reference point's provider arc length, as the stop's s.
@@ -786,30 +776,22 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         if(planner_line) {line_ahead_m=lane->lane_s(last_stop_s)-lane->progress;dbg.stop_line_m=line_ahead_m;}
         const double line_ahead=turn_wait?lane->lane_s(junction.wait_line_s)-lane->progress:line_ahead_m;
         if(turn_wait) {dbg.turn_wait=true;dbg.turn_line_m=line_ahead;}
-        if(mpc) {
-            const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
-            dbg.stop_line_gap=line.gap;
-            if(frame.virtual_lead_range_m>0 && line_ahead>frame.virtual_lead_range_m) result.dropped_far=true;
-            else if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
-        } else {
-            const double line=stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,stopping_mps2);
-            dbg.caps.set(drive_debug::StopLine,line);
-            speed_target=std::min(speed_target,line);
-        }
+        const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
+        dbg.stop_line_gap=line.gap;
+        if(frame.virtual_lead_range_m>0 && line_ahead>frame.virtual_lead_range_m) result.dropped_far=true;
+        else if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
     }
     const bool zone_holding=lane_frame && acc && std::isfinite(zone_hold_s);
     bool zone_override=false;
     if(zone_holding) {
         const double hold_remaining=std::max(0.,zone_hold_s-lane->progress);
         const double line_ahead=hold_remaining+front_offset+settings->stop_margin_m;
-        if(mpc) {
-            const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
-            dbg.zone_hold_m=hold_remaining;
-            if(line.gap<lead_gap) {
-                dbg.previous_stop_gap=dbg.stop_line_gap;dbg.stop_line_gap=line.gap;zone_override=true;dbg.zone_override=true;
-                lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;
-            }
-        } else speed_target=std::min(speed_target,stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2));
+        const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
+        dbg.zone_hold_m=hold_remaining;
+        if(line.gap<lead_gap) {
+            dbg.previous_stop_gap=dbg.stop_line_gap;dbg.stop_line_gap=line.gap;zone_override=true;dbg.zone_override=true;
+            lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;
+        }
     }
     if(stop_points.active()) {
         const auto& point=stop_points.stop();
@@ -891,7 +873,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // below 1 m/s the 8 m creep limit): the virtual cars (the nearer of the lane end and the stop
     // line) here, a stopped vehicle below.
     const uint8_t acc_mode_last=acc_mpc.output().mode;
-    if(mpc) {
+    {
         const double range=acc_leads::stopped_lead_range(frame.speed,acc_mode_last,settings->following_time_s);
         dbg.stopped_lead_range_m=range;
         dbg.lane_end_withheld=std::isfinite(dbg.lane_end_gap) && dbg.lane_end_gap>range;
@@ -901,35 +883,27 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         }
     }
     // The lead from the traffic (lead_selection.hpp): along the lane when on it, else along
-    // the heading; the PID's target lowered per vehicle ahead.
+    // the heading.
     LeadTracker::Lead vehicle;
     if(!ground_truth || !acc) vehicle_tracker.reset();
     else {
-        const LeadFollowing follow{mpc,front_offset,frame.speed,frame.axles.front_x,settings->standstill_gap_m,settings->following_time_s,settings->following_gain};
-        // From an infinite target, then the lower of it and the target so far (the same as from the
-        // target so far): the PID's lead cap on its own for the record. The nearest vehicle alone;
-        // the virtual car is weighed against it below.
         traffic_history.update(frame.t,frame.actors);
         // 차로 안에서 비켜 도는 거리는 앞차를 고르는 폭을 옮기지 않는다.
         const double swing=lane?ref_at(goal.s).offset-decided(owner,goal.s,neural_ref_on).offset:0;
-        auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset-swing,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade,merge.has_value(),&traffic_history,frame.t},follow,
-                               {std::numeric_limits<double>::infinity(),std::nullopt,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),0});
-        if(!mpc && std::isfinite(found.speed_target)) dbg.caps.set(drive_debug::Lead,found.speed_target);
-        speed_target=std::min(speed_target,found.speed_target);
+        auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset-swing,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade,merge.has_value(),&traffic_history,frame.t},front_offset);
         dbg.vehicle_id=found.vehicle_id;dbg.vehicle_gap=found.vehicle_gap;dbg.vehicle_speed=found.vehicle_speed;
         const bool followed=found.id && last_lead.valid && last_lead.id==*found.id;
         // The nearest vehicle's acceleration also while a stop line is the lead: one braking to a stop counts where it stops.
         vehicle=vehicle_tracker.update(found.id,found.gap,found.speed,session_t,{},found.combination);
-        if(mpc && found.id && !acc_leads::lead_given(found.gap,found.speed,frame.speed,acc_mode_last,settings->following_time_s,followed)) {
+        if(found.id && !acc_leads::lead_given(found.gap,found.speed,frame.speed,acc_mode_last,settings->following_time_s,followed)) {
             dbg.vehicle_withheld=true;found.id.reset();found.gap=found.ahead=std::numeric_limits<double>::infinity();found.combination=0;
         }
         // The vehicle or the virtual car, whichever asks for the lower speed on the MPC's own
-        // approach profile (a moving vehicle can hide a stop line it drives past); the PID has
-        // no virtual car.
-        if(mpc && lead_choice.update(found.id?found.gap:std::numeric_limits<double>::infinity(),found.speed,vehicle.accel_mps2,
+        // approach profile (a moving vehicle can hide a stop line it drives past).
+        if(lead_choice.update(found.id?found.gap:std::numeric_limits<double>::infinity(),found.speed,vehicle.accel_mps2,
                                      lead_id?lead_gap:std::numeric_limits<double>::infinity(),settings->following_time_s)) lead_combination=0;
         else {lead_id=found.id;lead_gap=found.gap;lead_ahead=found.ahead;lead_speed=found.speed;lead_combination=found.combination;}
-        if(mpc && clead_active) {
+        if(clead_active) {
             const double cur_accel=(lead_id && found.id && *lead_id==*found.id)?vehicle.accel_mps2:0.0;
             if(!lead_id || clead.aim<acc_leads::profile_speed(lead_gap,lead_speed,cur_accel,settings->following_time_s)) {
                 lead_id=curve_lead_id;lead_gap=clead.gap;lead_speed=clead.speed;lead_ahead=clead.distance;lead_combination=0;
@@ -938,13 +912,13 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     }
     if(!steering || !acc_run) curve_lead_gate.on=false;
     if(lane) {
-        const bool lane_end_hold=mpc && acc && lead_id==lane_end_id && acc_mpc.output().mode==AccMpc::Hold;
+        const bool lane_end_hold=acc && lead_id==lane_end_id && acc_mpc.output().mode==AccMpc::Hold;
         // Autopilot: standing at the lane's end is the arrival below (the parking brake first; the route's
         // end is the destination). The lane's end reached: the reference point at it, or at an entry
         // where the truck stops for it (the front bumper stop_margin_m short).
         const bool pilot_arrival=pilot_mode && lane_end_hold;
         const double end_short=lane_end_is_entry(lane->end_reason)?front_offset+settings->stop_margin_m:0;
-        if(steering && !pilot_arrival && (lane_end_hold || (remaining-end_short<=1 && (!acc || (!mpc && std::abs(frame.speed)<0.1))))) {log<<"Lane reference ended; releasing control"<<'\n';return ending("lane_end",lane_end_hold?"stopped at the lane end":"lane end");}
+        if(steering && !pilot_arrival && (lane_end_hold || (remaining-end_short<=1 && !acc))) {log<<"Lane reference ended; releasing control"<<'\n';return ending("lane_end",lane_end_hold?"stopped at the lane end":"lane end");}
     }
     LeadTracker::Lead lead;
     if(lead_id && std::isfinite(lead_gap) && std::isfinite(lead_speed))
@@ -965,7 +939,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         f.no_lane=lost_policy_road;
         f.drive=true;f.make_room=room && room->controlling();
         f.zone_detour=zone_drive && zone_drive->controlling();
-        f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;
+        f.acc_run=acc_run;f.acc_emergency=acc_mpc.output().mode==AccMpc::Emergency;
         f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.steering_applied);
         const auto why=direct.select(f,neural_state,now_ns,neural_settings,zone_holding);
         const std::string branch=f.answer?neural_state.answer->branch:std::string();
@@ -987,7 +961,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     }
     neural_driving=neural_now.has_value();
     // The message's float32 inputs and int8 retarder step take values already clamped to
-    // their range (steering [-1, 1], pedals [0, 1], step 0..5: virtual_eps, speed_pid, acc_mpc).
+    // their range (steering [-1, 1], pedals [0, 1], step 0..5: virtual_eps, acc_mpc).
     // The relative steering's commands (LCC, the neural policy, a maneuver below) step VirtualEps once, after the maneuvers.
     SteerCycle steer_cycle;
     command.steering=steering?float(steering_target):0.f;
@@ -1000,13 +974,9 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(steering && neural_ref_on) direct.release();
     else if(const auto held=direct.steer(steer_cycle,neural_state,frame.speed,frame.steering_applied,style.accel_mps2))
         dbg.neural["held"]=*held;
-    // The PID (speed_pid.hpp); the MPC below replaces its pedals.
-    const auto effort=speed_pid.update(speed_target,frame.speed,dt,
-        {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});
-    command.throttle=acc_run?float(std::max(0.0,effort)):0.f;command.brake=acc_run?float(std::max(0.0,-effort)):0.f;
-    if(mpc) {
+    {
         AccMpc::Input in;
-        in.enable=acc_run;in.set_speed_mps=cruise_target;in.time_gap_s=settings->following_time_s;
+        in.enable=acc_run;in.set_speed_mps=speed_target;in.time_gap_s=settings->following_time_s;
         in.ego_speed_mps=frame.speed;in.ego_accel_mps2=frame.acceleration;
         in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.accel_mps2;
         // Resume from HOLD: the driver taps the accelerator.
@@ -1117,7 +1087,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     const double creep_end=lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
                            ?lane->lane_s(junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
     const bool creeping=!zone_holding && !neural_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
-                        && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
+                        && acc_mpc.output().mode!=AccMpc::Emergency
                         && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
     if(creeping) {
         const double to_end=creep_end;
@@ -1179,10 +1149,10 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // activate input; the relay presses each count it has not seen in this epoch.
     if(activate_presses.update(frame.activate_requests,true)) log<<"Activate press "<<activate_presses.presses<<" (the planner: a manual toll booth)"<<'\n';
     command.activate_presses=activate_presses.presses;
-    dbg.acc=acc;dbg.mpc=mpc;dbg.speed=frame.speed;dbg.target=mpc?cruise_target:speed_target;dbg.speed_limit_mps=speed_limit;
-    if(mpc) dbg.acc_mode=acc_mpc.output().mode;
+    dbg.acc=acc;dbg.speed=frame.speed;dbg.target=speed_target;dbg.speed_limit_mps=speed_limit;
+    dbg.acc_mode=acc_mpc.output().mode;
     dbg.lead=acc?drive_debug::lead_kind(lead_id):drive_debug::LeadKind::None;
-    dbg.winner=drive_debug::winner(dbg.caps,acc,mpc,dbg.acc_mode,dbg.lead);
+    dbg.winner=drive_debug::winner(dbg.caps,acc,dbg.acc_mode,dbg.lead);
     dbg.lcc=lcc;dbg.on_lane=fit.on_lane;dbg.settled=fit.settled;dbg.driver_steering=driver_steering;
     if(steering) dbg.wheel_rad=wheel_angle;
     if(lane && rig_path.at(goal.s,*lane,1)) {dbg.rig_over_m=rig_path.over_m();dbg.rig_path_ms=rig_path_ms;}
@@ -1208,7 +1178,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(neural_driving) result.direct_target=direct.join.target().steer;
     result.acc=acc_mpc.output();result.lead=lead;result.lead_ahead=lead_ahead;
     result.front_offset=front_offset;result.grade=grade.grade;
-    result.speed_target=speed_target;result.cruise_target=cruise_target;result.preview_cap=preview_cap;
+    result.speed_target=speed_target;result.preview_cap=preview_cap;
     result.steering_target=steering_target;result.wheel_angle=wheel_angle;result.wheel_rate=wheel_rate;
     result.style=style;result.style_lateral=style_lateral;result.pilot=pilot;
     result.lcc=lcc_state;result.steering=steering;result.lane_frame=lane_frame;result.creeping=creeping;

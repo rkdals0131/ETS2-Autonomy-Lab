@@ -14,9 +14,6 @@ LanePath straight(double y,double width=3.5) {
     for(double x=-100;x<=600;x+=5) xy.push_back({x,y});
     return LanePath(xy,width);
 }
-// The default PID following: front axle 3.7 m, 5 m standstill, 1.8 s, gain 0.3.
-LeadFollowing pid(double speed) {return {false,0,speed,3.7,5,1.8,.3};}
-LeadFollowing mpc(double speed,double front_offset) {return {true,front_offset,speed,3.7,5,1.8,.3};}
 // The truck at base_link (x, y) heading yaw, on lane (tracked from its rear point 0.5 m behind).
 LeadView on_lane(LanePath& lane,double x,double y,double yaw=0) {
     const auto p=lane.track(x-.5*std::cos(yaw),y-.5*std::sin(yaw));
@@ -32,7 +29,7 @@ TEST(LeadSelection,StoppedCarInOccupiedLane) {
     for(const auto [x,side,speed]:{std::array{28.7,21.3,8.77},std::array{12.77,9.,1.48},
                                    std::array{9.8,6.1,1.48},std::array{6.8,3.2,1.48}}) {
         const auto lead=select_lead({{6,x,-.2,0,0,4.27,1.78},{7,side,-4.6,0,3.2,12.1,2.7}},
-                                    view,mpc(speed,4.658),{15.14});
+                                    view,4.658);
         EXPECT_EQ(lead.id,6u);
         EXPECT_NEAR(lead.gap,x-4.658-4.27/2,.01);
     }
@@ -83,7 +80,7 @@ TEST(LeadSelection,VehicleTurningIntoTheLane) {
         auto before=now;before.yaw=(angle-.25*rate)*deg;before.x-=2.45;before.y-=1.5;
         cut_in::History history;history.update(0,{before});history.update(.25,{now});
         view.history=&history;view.t=.25;
-        return select_lead({now},view,mpc(15.8,5.7),{25});
+        return select_lead({now},view,5.7);
     };
     // Turning 9.7 deg/s back towards the lane: 8.2 m to the left in 2 s.
     const auto joins=lead(-9.4,30.8,-9.7);
@@ -153,9 +150,9 @@ TEST(LeadSelection,LeadInTheLaneBeingEntered) {
     auto lane=straight(-4.5,4.5);
     auto view=on_lane(lane,0,0);
     const std::vector<TrafficObject> actors{{3,40,-4.5,0,15,5,2},{4,1,-4.5,0,15,5,2}};
-    EXPECT_FALSE(select_lead(actors,view,mpc(24,5.7),{25}).id);
+    EXPECT_FALSE(select_lead(actors,view,5.7).id);
     view.entering=true;
-    EXPECT_EQ(select_lead(actors,view,mpc(24,5.7),{25}).id,3u);
+    EXPECT_EQ(select_lead(actors,view,5.7).id,3u);
 }
 
 /// @brief 같은 차로에서 가장 가까운 앞차의 후미를 기준으로 거리 계산
@@ -164,17 +161,12 @@ TEST(LeadSelection,LeadInTheLaneAndTheNearestWins) {
     const auto view=on_lane(lane,0,0);
     const std::vector<TrafficObject> actors{{1,80,0,0,20,12,2.5},{2,40,.3,0,18,4.5,1.8},{3,-20,0,0,25,4.5,1.8}};
     // From the rear point (x -0.5): car 2's rear bumper 40 - 2.25 + 0.5 ahead. The one behind does not count.
-    const auto out=select_lead(actors,view,mpc(20,5.7),{25});
+    const auto out=select_lead(actors,view,5.7);
     ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,2u);
     EXPECT_DOUBLE_EQ(out.ahead,38.25);EXPECT_DOUBLE_EQ(out.gap,38.25-5.7);EXPECT_EQ(out.speed,18);
-    EXPECT_EQ(out.speed_target,25);                                  // the MPC does not lower it
-    // The PID: the gap from the reference point, its target lowered for each vehicle ahead
-    // (car 2: 18 + 0.3 (38.25 - 3.7 - 5 - 36) = 16.065; car 1: 20 + 0.3 (74.5 - 44.7) = 28.94).
-    const auto p=select_lead(actors,view,pid(20),{25});
-    EXPECT_EQ(*p.id,2u);EXPECT_DOUBLE_EQ(p.gap,38.25);EXPECT_NEAR(p.speed_target,16.065,1e-9);
     // A lane end placed nearer (MPC) stays the lead; a farther one is replaced.
-    EXPECT_EQ(*select_lead(actors,view,mpc(20,5.7),{25,std::numeric_limits<uint64_t>::max(),20,16,0}).id,std::numeric_limits<uint64_t>::max());
-    EXPECT_EQ(*select_lead(actors,view,mpc(20,5.7),{25,std::numeric_limits<uint64_t>::max(),60,56,0}).id,2u);
+    EXPECT_EQ(*select_lead(actors,view,5.7,{std::numeric_limits<uint64_t>::max(),20,16,0}).id,std::numeric_limits<uint64_t>::max());
+    EXPECT_EQ(*select_lead(actors,view,5.7,{std::numeric_limits<uint64_t>::max(),60,56,0}).id,2u);
 }
 
 /// 차로 경계에 걸친 차량과 반대 방향 차량 구분
@@ -185,19 +177,19 @@ TEST(LeadSelection,CutInCountsOnceItsSideReachesTheLane) {
     // A car 2 m wide in the next lane moving over: it counts once its centre is within
     // (3.5 + 2) / 2 = 2.75 m of the lane centre.
     std::vector<TrafficObject> cut{{7,30,2.8,-.1,15,4.5,2}};
-    EXPECT_FALSE(select_lead(cut,view,mpc(20,5.7),{25}).id);
+    EXPECT_FALSE(select_lead(cut,view,5.7).id);
     cut[0].y=2.75;
-    EXPECT_EQ(select_lead(cut,view,mpc(20,5.7),{25}).id,7u);
+    EXPECT_EQ(select_lead(cut,view,5.7).id,7u);
     cut[0].y=2.7;
-    EXPECT_EQ(*select_lead(cut,view,mpc(20,5.7),{25}).id,7u);
+    EXPECT_EQ(*select_lead(cut,view,5.7).id,7u);
     // Merging 1.5 m left of the centre: within 2.75 m of the truck counts too (4.2 m left of the centre).
     cut[0].y=4.2;
     auto merging=view;merging.lane_offset=1.5;
-    EXPECT_EQ(*select_lead(cut,merging,mpc(20,5.7),{25}).id,7u);
-    EXPECT_FALSE(select_lead(cut,view,mpc(20,5.7),{25}).id);
+    EXPECT_EQ(*select_lead(cut,merging,5.7).id,7u);
+    EXPECT_FALSE(select_lead(cut,view,5.7).id);
     // Oncoming in the lane: never.
     const std::vector<TrafficObject> oncoming{{8,30,0,std::numbers::pi,15,4.5,2}};
-    EXPECT_FALSE(select_lead(oncoming,view,mpc(20,5.7),{25}).id);
+    EXPECT_FALSE(select_lead(oncoming,view,5.7).id);
 }
 
 /// @brief 높이가 다른 도로의 차량을 추종 대상에서 제외
@@ -205,13 +197,13 @@ TEST(LeadSelection,VehicleOnAnotherLevelIsNoLead) {
     auto lane=straight(0);
     auto view=on_lane(lane,0,0);
     std::vector<TrafficObject> bridge{{9,60,0,0,0,4.5,1.8,9,1.6}};   // underside 8.2 m up: an overpass
-    EXPECT_FALSE(select_lead(bridge,view,mpc(20,5.7),{25}).id);
+    EXPECT_FALSE(select_lead(bridge,view,5.7).id);
     bridge[0].z=.8;                                                  // on the road
-    EXPECT_EQ(*select_lead(bridge,view,mpc(20,5.7),{25}).id,9u);
+    EXPECT_EQ(*select_lead(bridge,view,5.7).id,9u);
     bridge[0].z=9;view.grade=.1;                                     // uphill: the road is 6 m up 60 m on
-    EXPECT_EQ(*select_lead(bridge,view,mpc(20,5.7),{25}).id,9u);
+    EXPECT_EQ(*select_lead(bridge,view,5.7).id,9u);
     bridge[0].z=bridge[0].height=NAN;view.grade=0;                   // without heights: on the road
-    EXPECT_EQ(*select_lead(bridge,view,mpc(20,5.7),{25}).id,9u);
+    EXPECT_EQ(*select_lead(bridge,view,5.7).id,9u);
 }
 
 /// @brief 차로 정보가 없을 때 자차 진행 방향으로 앞차 탐색
@@ -220,12 +212,12 @@ TEST(LeadSelection,WithoutTheLaneAlongTheHeading) {
     const LeadView view{nullptr,false,0,10,5,std::numbers::pi/2,0,NAN};
     const std::vector<TrafficObject> actors{{1,12.6,45,std::numbers::pi/2,10,4.5,1.8},{2,12.7,45,std::numbers::pi/2,10,4.5,1.8}};
     // 2.6 m to the side: within (3.5 + 1.8) / 2 = 2.65 m; 2.7 m: not.
-    const auto out=select_lead(actors,view,mpc(15,5.2),{25});
+    const auto out=select_lead(actors,view,5.2);
     ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,1u);EXPECT_DOUBLE_EQ(out.ahead,40-2.25);EXPECT_DOUBLE_EQ(out.gap,40-2.25-5.2);
     // Off a lane that exists (the driver changed lanes): along the heading with the lane's width.
     auto wide=straight(0,4.5);
     const LeadView off{&wide,false,0,10,5,std::numbers::pi/2,0,NAN};
-    EXPECT_EQ(*select_lead({actors[1]},off,mpc(15,5.2),{25}).id,2u);
+    EXPECT_EQ(*select_lead({actors[1]},off,5.2).id,2u);
 }
 
 /// @brief 트레일러 진입에 따라 추종 기준을 트랙터에서 후미로 전환
@@ -236,7 +228,7 @@ TEST(LeadSelection,LeadMovesFromTractorToItsTrailerAsTheTrailerEntersTheLane) {
     auto lane=straight(0);
     auto view=on_lane(lane,0,0);
     std::vector<TrafficObject> semi{{1,60,0,0,20,6,2.5},{2,50.2,3.2,0,20,13.6,2.5,NAN,NAN,1}};
-    auto out=select_lead(semi,view,mpc(20,5.7),{25});
+    auto out=select_lead(semi,view,5.7);
     ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,1u);EXPECT_EQ(out.combination,1u);
     LeadTracker tracker;const LeadTracker::Settings s;
     LeadTracker::Lead lead;double t=0;
@@ -244,7 +236,7 @@ TEST(LeadSelection,LeadMovesFromTractorToItsTrailerAsTheTrailerEntersTheLane) {
     for(int i=0;i<=150;++i,t+=.02) lead=tracker.update(out.id,out.gap,20-t,t,s,out.combination);
     EXPECT_EQ(lead.id,1u);EXPECT_NEAR(lead.accel_mps2,-1,.1);
     semi[1].y=2.9;semi[0].speed=semi[1].speed=20-t;                  // the trailer's side reaches the lane
-    out=select_lead(semi,view,mpc(20,5.7),{25});
+    out=select_lead(semi,view,5.7);
     ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,2u);EXPECT_EQ(out.combination,1u);
     EXPECT_NEAR(out.ahead,50.7-6.8,.05);                             // the trailer's rear (from the rear point, 0.5 m back): 13.6 m nearer than the tractor's
     lead=tracker.update(out.id,out.gap,semi[1].speed,t,s,out.combination);
@@ -261,7 +253,7 @@ TEST(LeadSelection,FollowingASemiTheLeadIsItsTrailer) {
     auto lane=straight(0);
     auto view=on_lane(lane,0,0);
     const std::vector<TrafficObject> semi{{1,60,0,0,20,6,2.5},{2,50.2,0,0,20,13.6,2.5,NAN,NAN,1}};
-    const auto out=select_lead(semi,view,pid(20),{25});
+    const auto out=select_lead(semi,view,5.7);
     ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,2u);EXPECT_NEAR(out.ahead,50.7-6.8,.05);EXPECT_EQ(out.combination,1u);
     EXPECT_EQ(combination_of(semi,2),1u);EXPECT_EQ(combination_of(semi,1),1u);EXPECT_EQ(combination_of(semi,77),77u);
 }

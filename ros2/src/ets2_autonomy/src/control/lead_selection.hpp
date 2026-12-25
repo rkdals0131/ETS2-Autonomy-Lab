@@ -6,9 +6,7 @@
 // truck, which is off the centre while merging), else the straight line of the truck's heading
 // from base_link with the lane's width (3.5 m without a lane): human steering owns the direction,
 // so ACC does not brake because the LCC path ends or the driver changes lanes.
-// The PID also lowers its speed target for every such vehicle (speed + gain * gap error, the
-// desired gap from the reference point: front axle + standstill gap + time gap); the MPC gets the
-// nearest one's bumper-to-bumper gap. The planner reads this lead from AssistState and has no lead
+// The planner reads the nearest bumper gap from AssistState and has no lead
 // logic of its own. An AI trailer is a box of its own in the traffic (core 0.65.0): following a
 // semi, the lead is the trailer, whose rear is 11-14 m nearer than the tractor's. No ROS here.
 #include "cut_in.hpp"
@@ -30,16 +28,7 @@ struct LeadView {
     const cut_in::History* history=nullptr;double t=0;  // vehicles about to enter the lane count (cut_in.hpp); none: not
 };
 
-struct LeadFollowing {
-    bool mpc=false;
-    double front_offset=0;         // MPC: the reference point to the front bumper
-    double speed=0;                // the truck's, m/s
-    // PID: desired gap front_axle + standstill_gap + max(0, speed) * time_gap; speed + gain * error.
-    double front_axle=0,standstill_gap=0,following_time=0,following_gain=0;
-};
-
 struct LeadSelection {
-    double speed_target=0;                                     // the PID's, lowered per vehicle
     std::optional<uint64_t> id;                                // the lead, none
     double gap=std::numeric_limits<double>::infinity();         // the ACC's gap (MPC: bumper to bumper)
     double ahead=std::numeric_limits<double>::infinity();       // its rear bumper from the reference point
@@ -53,13 +42,11 @@ struct LeadSelection {
     double vehicle_gap=std::numeric_limits<double>::infinity(),vehicle_speed=0;
 };
 
-// from: the speed target so far and a lead already chosen (the lane end's stopped car), if any;
-// a vehicle replaces it only with a smaller gap.
-inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const LeadView& view,const LeadFollowing& follow,LeadSelection from) {
+inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const LeadView& view,double front_offset,LeadSelection from={}) {
     auto out=from;
     // A retained path can be a whole lane away. Its traffic must not mask the
     // vehicle in the truck's swept width while the lane reference catches up.
-    const bool displaced=follow.mpc && view.along_lane && std::abs(view.lane_offset)>view.lane->width/2;
+    const bool displaced=view.along_lane && std::abs(view.lane_offset)>view.lane->width/2;
     for(const auto& actor:actors) {
         double ahead=0,heading=view.yaw,speed=actor.speed;
         bool in_path=false;
@@ -80,7 +67,7 @@ inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const 
             // the polyline, lane_offset from the smoothed lane: they differ by under 2 cm on 1.5 m
             // points down to a 15 m radius, against the (width + actor width)/2 bound.
             // A vehicle beside the truck in the lane it is changing into is not one to follow.
-            const bool in_front=ahead-actor.length/2>follow.front_offset,lane_counts=!displaced || (view.entering && in_front);
+            const bool in_front=ahead-actor.length/2>front_offset,lane_counts=!displaced || (view.entering && in_front);
             in_path=std::abs(p.offset-view.lane_offset)<=swept || (lane_counts && p.d<=(lane.width+actor.width)/2);
             if(!in_path && lane_counts && in_front && view.history && cut_in::entering(lane,p,actor,*view.history,view.t)) {
                 in_path=true;speed*=std::cos(actor.yaw-heading);
@@ -88,11 +75,7 @@ inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const 
         }
         if(ahead<=0 || !in_path || std::cos(actor.yaw-heading)<=0 || other_level(actor,view.z,view.grade,ahead)) continue;
         const auto gap=ahead-actor.length/2;
-        if(!follow.mpc) {
-            const auto desired=follow.front_axle+follow.standstill_gap+std::max(0.0,follow.speed)*follow.following_time;
-            out.speed_target=std::min(out.speed_target,std::max(0.0,speed+follow.following_gain*(gap-desired)));
-        }
-        const auto bumper_gap=follow.mpc?gap-follow.front_offset:gap;
+        const auto bumper_gap=gap-front_offset;
         if(bumper_gap<out.gap) {out.gap=bumper_gap;out.id=actor.id;out.speed=speed;out.ahead=gap;out.combination=combination_of(actors,actor.id);}
         if(bumper_gap<out.vehicle_gap) {out.vehicle_gap=bumper_gap;out.vehicle_id=actor.id;out.vehicle_speed=speed;}
     }

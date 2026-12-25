@@ -1,8 +1,4 @@
 /// 검증 수준: 구성요소 시험
-// drive_speed's debug record (control/drive_debug.hpp, P1-10): which cap wins with the PID and with the
-// MPC, the JSON's fields (applied caps only, rounded, the leads, the lane against its file, the stop
-// point), the log's held changes and words, the lead selection's nearest vehicle beside the lead, the
-// PID's lead cap taken from an infinite target, the disengage log's new fields, and the record's cost.
 #include "control/drive_debug.hpp"
 #include "control/disengage_log.hpp"
 #include "control/lead_selection.hpp"
@@ -23,7 +19,7 @@ LanePath straight_lane(double y,double width=3.5) {
 Frame full_frame() {
     Frame f;
     f.t=123.456;f.sequence=98765;f.stamp_ns=1796090899055508700LL;f.axes=7;f.cruise_mps=25.27;
-    f.acc=true;f.mpc=true;f.speed=21.3456;f.target=19.444;f.acc_mode=AccMpc::Cruise;
+    f.acc=true;f.speed=21.3456;f.target=19.444;f.acc_mode=AccMpc::Cruise;
     f.caps.set(Set,25.27);f.caps.set(RoadLimit,24.31);f.caps.set(Curve,19.444);f.caps.set(Junction,8.1);f.caps.set(LimitPreview,22.2);
     f.junction_prefab="40c8c8047a4f20f4";f.junction_radius_m=25.04;f.junction_distance_m=120.3;
     f.preview_limit_mps=16.67;f.preview_s=1234.5;f.preview_distance_m=180.2;
@@ -41,34 +37,20 @@ Frame full_frame() {
 }
 } // namespace
 
-/// @brief PID 제어에서는 가장 낮은 속도 상한을 제한 사유로 선택
-TEST(DriveDebug,WinnerWithThePidIsTheLowestCap) {
-    SpeedCaps caps;
-    caps.set(Set,25);caps.set(RoadLimit,22);caps.set(Curve,18);caps.set(Lead,15);
-    EXPECT_EQ(winner(caps,true,false,0,LeadKind::Vehicle),"lead");
-    caps.set(StopLine,12);
-    EXPECT_EQ(winner(caps,true,false,0,LeadKind::Vehicle),"stop_line");
-    caps.set(LaneEnd,12);   // equal: the one applied first
-    EXPECT_EQ(winner(caps,true,false,0,LeadKind::None),"lane_end");
-    EXPECT_EQ(winner(caps,false,false,0,LeadKind::None),"");   // ACC off: no winner
-    SpeedCaps none;
-    EXPECT_EQ(none.lowest(),-1);EXPECT_EQ(winner(none,true,false,0,LeadKind::None),"");
-}
-
 /// @brief MPC 동작 모드와 선행차 종류에 따른 제한 사유 선택
 TEST(DriveDebug,WinnerWithTheMpcFollowsItsMode) {
     SpeedCaps caps;
     caps.set(Set,25);caps.set(RoadLimit,22);caps.set(Curve,18);caps.set(LimitPreview,20);
     // Cruise: the lowest speed cap (leads are no speed caps for the MPC).
-    EXPECT_EQ(winner(caps,true,true,AccMpc::Cruise,LeadKind::Vehicle),"curve");
+    EXPECT_EQ(winner(caps,true,AccMpc::Cruise,LeadKind::Vehicle),"curve");
     // Following a vehicle, stopping behind the lane end's or the stop point's car.
-    EXPECT_EQ(winner(caps,true,true,AccMpc::Follow,LeadKind::Vehicle),"lead");
-    EXPECT_EQ(winner(caps,true,true,AccMpc::Stop,LeadKind::LaneEnd),"lane_end");
-    EXPECT_EQ(winner(caps,true,true,AccMpc::Hold,LeadKind::StopLine),"stop_line");
-    EXPECT_EQ(winner(caps,true,true,AccMpc::Go,LeadKind::Vehicle),"lead");
-    EXPECT_EQ(winner(caps,true,true,AccMpc::Emergency,LeadKind::Vehicle),"emergency");
+    EXPECT_EQ(winner(caps,true,AccMpc::Follow,LeadKind::Vehicle),"lead");
+    EXPECT_EQ(winner(caps,true,AccMpc::Stop,LeadKind::LaneEnd),"lane_end");
+    EXPECT_EQ(winner(caps,true,AccMpc::Hold,LeadKind::StopLine),"stop_line");
+    EXPECT_EQ(winner(caps,true,AccMpc::Go,LeadKind::Vehicle),"lead");
+    EXPECT_EQ(winner(caps,true,AccMpc::Emergency,LeadKind::Vehicle),"emergency");
     // Following without a lead (it went this frame): the caps.
-    EXPECT_EQ(winner(caps,true,true,AccMpc::Follow,LeadKind::None),"curve");
+    EXPECT_EQ(winner(caps,true,AccMpc::Follow,LeadKind::None),"curve");
     EXPECT_EQ(lead_kind(std::nullopt),LeadKind::None);
     EXPECT_EQ(lead_kind(lane_end_lead_id),LeadKind::LaneEnd);EXPECT_EQ(lead_kind(stop_point_lead_id),LeadKind::StopLine);
     EXPECT_EQ(lead_kind(uint64_t(42)),LeadKind::Vehicle);
@@ -89,7 +71,7 @@ TEST(DriveDebug,ZoneHoldReplacesPlannerGap) {
 /// @brief 현재 적용 중인 제어 사유와 수치만 기록
 TEST(DriveDebug,JsonCarriesTheReasonsRoundedAndOnlyWhatApplies) {
     auto f=full_frame();
-    f.winner=winner(f.caps,f.acc,f.mpc,f.acc_mode,f.lead);
+    f.winner=winner(f.caps,f.acc,f.acc_mode,f.lead);
     const auto text=to_json(f).dump();
     const auto j=nlohmann::json::parse(text);
     EXPECT_EQ(j["seq"],98765);EXPECT_EQ(j["armed"],true);EXPECT_DOUBLE_EQ(j["t"].get<double>(),123.46);
@@ -174,37 +156,14 @@ TEST(DriveDebug,LeadSelectionKeepsTheNearestVehicleBesideAVirtualLead) {
     lane.track(-.5,0);
     const LeadView view{&lane,true,0,0,0,0,0,0};
     const std::vector<TrafficObject> actors{{1,80,0,0,20,12,2.5},{2,40,.3,0,18,4.5,1.8}};
-    const LeadFollowing mpc{true,5.7,20,3.7,5,1.8,.3};
     // A stop line's car nearer than car 2 stays the lead; car 2 is still the nearest vehicle.
-    const auto near=select_lead(actors,view,mpc,{25,stop_point_lead_id,10,15.7,0});
+    const auto near=select_lead(actors,view,5.7,{stop_point_lead_id,10,15.7,0});
     ASSERT_TRUE(near.id && near.vehicle_id);EXPECT_EQ(*near.id,stop_point_lead_id);EXPECT_EQ(*near.vehicle_id,2u);
     EXPECT_DOUBLE_EQ(near.vehicle_gap,38.25-5.7);EXPECT_EQ(near.vehicle_speed,18);
     // Farther: car 2 is both.
-    const auto far=select_lead(actors,view,mpc,{25,stop_point_lead_id,90,95.7,0});
+    const auto far=select_lead(actors,view,5.7,{stop_point_lead_id,90,95.7,0});
     EXPECT_EQ(*far.id,2u);EXPECT_EQ(*far.vehicle_id,2u);EXPECT_DOUBLE_EQ(far.vehicle_gap,far.gap);
-    EXPECT_FALSE(select_lead({},view,mpc,{25}).vehicle_id);
-}
-
-/// @brief 기준 속도가 무한대여도 기존 PID 추종 목표와 일치
-TEST(DriveDebug,PidLeadCapFromAnInfiniteTargetGivesTheSameTarget) {
-    // drive_speed now asks select_lead from an infinite target and takes the lower of it and the target so
-    // far (the lead cap for the record): the same target and lead as asking from the target so far.
-    std::mt19937 random(7);
-    std::uniform_real_distribution<double> x(-20,300),y(-3,3),speed(0,35),target(0,30);
-    auto lane=straight_lane(0);
-    lane.track(-.5,0);
-    const LeadView view{&lane,true,0,0,0,0,0,0};
-    const LeadFollowing pid{false,0,20,3.7,5,1.3,.5};
-    for(int trial=0;trial<2000;++trial) {
-        std::vector<TrafficObject> actors;
-        const int n=int(random()%6);
-        for(int i=0;i<n;++i) actors.push_back({uint64_t(i+1),x(random),y(random),0,speed(random),4.5,1.8});
-        const double so_far=target(random);
-        const auto before=select_lead(actors,view,pid,{so_far});
-        const auto now=select_lead(actors,view,pid,{std::numeric_limits<double>::infinity()});
-        ASSERT_EQ(std::min(so_far,now.speed_target),before.speed_target);
-        ASSERT_EQ(now.id,before.id);ASSERT_EQ(now.gap,before.gap);
-    }
+    EXPECT_FALSE(select_lead({},view,5.7).vehicle_id);
 }
 
 /// @brief 제어 해제 시점의 실제 판단 사유 보존
@@ -237,7 +196,7 @@ TEST(DriveDebug,DisengageLogKeepsTheReasons) {
 TEST(DriveDebug,BuildingAndWritingARecordIsCheap) {
     // The 50 Hz loop builds and writes one record every 50 ms: its cost per record.
     auto f=full_frame();
-    f.winner=winner(f.caps,f.acc,f.mpc,f.acc_mode,f.lead);
+    f.winner=winner(f.caps,f.acc,f.acc_mode,f.lead);
     size_t bytes=0;
     constexpr int n=5000;
     const auto start=std::chrono::steady_clock::now();

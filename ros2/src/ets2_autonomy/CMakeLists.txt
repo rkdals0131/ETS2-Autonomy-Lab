@@ -126,7 +126,7 @@ if(BUILD_TESTING)
   ament_target_dependencies(drive_rules_test rclcpp ets2_msgs std_msgs)
   # drive_speed's frame logic without ROS (the pieces moved out of gt_drive_node.cpp's session).
   ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
-    test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
+    test/engagement_test.cpp test/lane_source_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
     test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp test/yard_drive_test.cpp test/hud_input_test.cpp
     test/prediction_test.cpp test/intent_predictor_test.cpp test/make_room_test.cpp test/lane_keep_test.cpp test/curve_lead_test.cpp
     test/lane_change_files_test.cpp test/neural_drive_test.cpp test/rig_path_test.cpp src/planner/neural_child.cpp

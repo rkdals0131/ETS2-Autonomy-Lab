@@ -148,7 +148,7 @@ struct Replay {
             const auto pose=r.value("engage",std::array<double,3>{in.ego_x,in.ego_y,in.ego_yaw});
             std::tie(core.lane,core.lane_side)=lanes.find(pose[0]+in.axles.rear_x*std::cos(pose[2]),
                 pose[1]+in.axles.rear_x*std::sin(pose[2]),pose[2],core.lane_problem);
-            core.begin(in.speed);
+            core.begin();
         }
         in.now=control::DriveInput::Clock::time_point(std::chrono::duration_cast<control::DriveInput::Clock::duration>(std::chrono::nanoseconds(ns)));
         // 당시 drive_speed는 주기 시작 시각으로 ACC를 호출하고 송신 직전에 정책 나이를 계산했다.

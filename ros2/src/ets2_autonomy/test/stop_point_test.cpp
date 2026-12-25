@@ -24,10 +24,6 @@ TEST(StopPoint,VirtualLeadPlacement) {
     EXPECT_DOUBLE_EQ(line.gap-acc_standstill_gap_m,50-7.5-2);
     // Past the stopping place the gap is under 5 m (the ACC brakes).
     EXPECT_LT(stop_line_lead(8,7.5,2).gap,acc_standstill_gap_m);
-    // The PID's ramp: 0 at the stopping place, sqrt(2 a d) before it.
-    EXPECT_DOUBLE_EQ(stop_line_speed(9.5,7.5,2,1.5),0);
-    EXPECT_DOUBLE_EQ(stop_line_speed(5,7.5,2,1.5),0);
-    EXPECT_DOUBLE_EQ(stop_line_speed(59.5,7.5,2,1.5),std::sqrt(2*1.5*50));
     EXPECT_NE(lane_end_lead_id,stop_point_lead_id);
 }
 

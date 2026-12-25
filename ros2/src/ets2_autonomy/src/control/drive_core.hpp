@@ -103,7 +103,7 @@ struct DriveOutput {
     AccMpc::Output acc;
     LeadTracker::Lead lead;
     double lead_ahead=INFINITY,front_offset=0,grade=NAN;
-    double speed_target=0,cruise_target=0,preview_cap=INFINITY;
+    double speed_target=0,preview_cap=INFINITY;
     double steering_target=0,wheel_angle=0,wheel_rate=0;
     driving_style::Values style{};
     double style_lateral=0;
@@ -135,7 +135,7 @@ public:
     DriveCore();
     DriveCore(const DriveCore& src);
     ~DriveCore();
-    void begin(double speed,double trailer_extension_m=0);
+    void begin(double trailer_extension_m=0);
     DriveOutput tick(const DriveInput& frame);
     // 조향이 따라가는 선이 차로 중심에서 떨어진 거리.
     double path_offset(double s) const;

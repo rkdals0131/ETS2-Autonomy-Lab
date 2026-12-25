@@ -60,7 +60,7 @@ inline std::optional<Answer> answer_from(const nlohmann::json& m,std::string& wh
     } catch(const std::exception& e) {why=std::string("unreadable: ")+e.what();return std::nullopt;}
 }
 
-enum class Why {Drives,Off,MakeRoom,ZoneDetour,NotDriveMode,ChildExit,NoAnswer,Invalid,Stale,AccOff,AccNotMpc,AccEmergency,LccOff,DriverSteering,AbsoluteSteering,NoSteeringFeedback,NoLane,TollPlaza};
+enum class Why {Drives,Off,MakeRoom,ZoneDetour,NotDriveMode,ChildExit,NoAnswer,Invalid,Stale,AccOff,AccEmergency,LccOff,DriverSteering,AbsoluteSteering,NoSteeringFeedback,NoLane,TollPlaza};
 inline const char* why_name(Why w) {
     switch(w) {
         case Why::TollPlaza: return "toll_plaza";
@@ -75,7 +75,6 @@ inline const char* why_name(Why w) {
         case Why::Invalid: return "invalid";
         case Why::Stale: return "stale";
         case Why::AccOff: return "acc_off";
-        case Why::AccNotMpc: return "acc_not_mpc";
         case Why::AccEmergency: return "acc_emergency";
         case Why::LccOff: return "lcc_off";
         case Why::DriverSteering: return "driver_steering";
@@ -93,7 +92,7 @@ inline const char* why_name(Why w) {
 // lane, which the neural policy's forward lane branches do not).
 struct Frame {
     bool drive=false;bool make_room=false,zone_detour=false;bool answer=false;bool planner_drive=false;bool invalid=false;bool child_alive=true;double answer_age_s=INFINITY;
-    bool acc_run=false,acc_mpc=false,acc_emergency=false,toll_plaza=false;
+    bool acc_run=false,acc_emergency=false,toll_plaza=false;
     bool lcc=false,driver_steering=false,relative_steering=false,steering_feedback=false,no_lane=false;
 };
 struct Settings {double max_age_s=.3;};
@@ -112,7 +111,6 @@ inline Why gate(const Frame& f,const Settings& s,bool zone_hold=false) {
     if(!f.planner_drive) return Why::NotDriveMode;
     if(!(f.answer_age_s<=s.max_age_s) || f.answer_age_s<-s.max_age_s) return Why::Stale;
     if(!f.acc_run) return Why::AccOff;
-    if(!f.acc_mpc) return Why::AccNotMpc;
     if(f.acc_emergency) return Why::AccEmergency;
     if(!f.lcc) return Why::LccOff;
     if(f.driver_steering) return Why::DriverSteering;

@@ -50,7 +50,7 @@ struct DriveSession : virtual DriveNode {
         return acc_mass_prior(since_trailer_s,acc_cargo,acc_truck_mass_kg(control::axle_count(live.axle_wheels)),trailer);
     }
     control::FollowingHitches following_hitches{};   // the trailers behind the first
-    bool mpc=false,lateral_mpc=false;
+    bool lateral_mpc=false;
     // HUD inputs: LCC's path while it steers (empty otherwise, and at release) at 20 Hz; the
     // ACC mark rides on AssistState. hud_node turns them into the decal and Foxglove markers.
     std::shared_ptr<const drive_io::Publisher<nav_msgs::msg::Path>> plan_path;

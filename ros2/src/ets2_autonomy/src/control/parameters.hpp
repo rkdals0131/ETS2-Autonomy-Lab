@@ -22,18 +22,12 @@ inline constexpr std::array driving_double_parameters{
     DrivingDoubleParameter{"steering_rate_limit",&DrivingParameters::steering_rate_limit},
     DrivingDoubleParameter{"curvature_preview_s",&DrivingParameters::curvature_preview_s},
     DrivingDoubleParameter{"curvature_window_m",&DrivingParameters::curvature_window_m,DrivingDoubleParameter::Positive},
-    DrivingDoubleParameter{"throttle_gain",&DrivingParameters::throttle_gain},
-    DrivingDoubleParameter{"brake_gain",&DrivingParameters::brake_gain},
-    DrivingDoubleParameter{"speed_integral_gain",&DrivingParameters::speed_integral_gain},
-    DrivingDoubleParameter{"speed_derivative_gain",&DrivingParameters::speed_derivative_gain},
     DrivingDoubleParameter{"lookahead_m",&DrivingParameters::lookahead_m,DrivingDoubleParameter::Positive},
     DrivingDoubleParameter{"lookahead_time_s",&DrivingParameters::lookahead_time_s},
     DrivingDoubleParameter{"steering_angle_per_unit_rad",&DrivingParameters::steering_angle_per_unit_rad,DrivingDoubleParameter::Positive},
     DrivingDoubleParameter{"curve_early_s",&DrivingParameters::curve_early_s},
     DrivingDoubleParameter{"stopping_deceleration_mps2",&DrivingParameters::stopping_deceleration_mps2,DrivingDoubleParameter::Positive},
     DrivingDoubleParameter{"following_time_s",&DrivingParameters::following_time_s},
-    DrivingDoubleParameter{"standstill_gap_m",&DrivingParameters::standstill_gap_m},
-    DrivingDoubleParameter{"following_gain",&DrivingParameters::following_gain},
     DrivingDoubleParameter{"front_overhang_m",&DrivingParameters::front_overhang_m},
     DrivingDoubleParameter{"lane_change_lateral_acceleration_mps2",&DrivingParameters::lane_change_lateral_acceleration_mps2,DrivingDoubleParameter::Positive},
     DrivingDoubleParameter{"lane_change_min_s",&DrivingParameters::lane_change_min_s},
@@ -53,7 +47,6 @@ inline DrivingParameters declare_driving_parameters(rclcpp::Node& node) {
     result.lcc_enabled=node.declare_parameter("lcc_enabled",result.lcc_enabled);
     result.relative_steering=node.declare_parameter("relative_steering",result.relative_steering);
     result.path_file=node.declare_parameter("path_file",result.path_file);
-    result.longitudinal=node.declare_parameter("longitudinal",result.longitudinal);
     result.lateral=node.declare_parameter("lateral",result.lateral);
     result.engage=node.declare_parameter("engage",result.engage);
     result.engage_buttons=node.declare_parameter("engage_buttons",result.engage_buttons);
@@ -74,7 +67,6 @@ inline std::string generated_lateral_conflict(const DrivingParameters& values) {
     return {};
 }
 inline bool valid_driving_parameters(const DrivingParameters& values) {
-    if(values.longitudinal!="mpc" && values.longitudinal!="pid") return false;
     if(values.lateral!="mpc" && values.lateral!="pp") return false;
     if(values.engage!="start" && values.engage!="cruise" && values.engage!="autopilot") return false;
     if(!driving_style::named(values.driving_style)) return false;
@@ -87,7 +79,7 @@ inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(
     rcl_interfaces::msg::SetParametersResult result;result.successful=true;
     for(const auto& p:changes) {
         const auto& name=p.get_name();
-        if(name=="arm" || name=="relative_steering" || name=="path_file" || name=="longitudinal" || name=="lateral" || name=="engage" || name=="engage_buttons") {
+        if(name=="arm" || name=="relative_steering" || name=="path_file" || name=="lateral" || name=="engage" || name=="engage_buttons") {
             result.successful=false;result.reason="Input mode and arm are startup options; restart explicitly";break;
         }
         if(name=="driving_style" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_STRING || !driving_style::named(p.as_string()))) {

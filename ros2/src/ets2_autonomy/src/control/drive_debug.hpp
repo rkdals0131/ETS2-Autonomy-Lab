@@ -21,11 +21,7 @@
 //   lane_change_gap the speed that makes a gap behind the vehicle a waiting lane change of the
 //                 assistance has little room left for (lane_change_request.hpp gap_speed, S49)
 //   conflict      turn_conflicts (docs/43, junction_turn.hpp): a junction turn's Slow, or its creep's speed
-//   lane_end      PID: the ramp to the lane's end (the MPC: a stopped virtual car, under leads)
-//   stop_line     PID: the ramp to the planner's stop point (the MPC: a virtual car, under leads), or to a
-//                 junction turn's wait line where that is nearer (turn_conflicts; Frame::turn_wait)
-//   lead          PID: the target lowered for vehicles ahead (lead_selection.hpp)
-// The winner: with the PID the lowest cap. With the MPC the ACC's mode decides: following (Follow,
+// The ACC's mode decides: following (Follow,
 // Stop, Hold, Go) the lead it follows wins ("lead" a vehicle, "lane_end", "stop_line" the virtual
 // cars), Emergency is "emergency", Cruise the lowest cap of set to planner. ACC off: "".
 // The lead it follows is the one given to it (P1-12, acc_leads.hpp): a stopped one only within
@@ -47,8 +43,8 @@
 
 namespace drive_debug {
 
-enum Cap : int {Set,RoadLimit,Curve,Junction,LimitPreview,LaneChangeGap,Conflict,Planner,LaneEnd,StopLine,Lead,cap_count};
-inline constexpr std::array<const char*,cap_count> cap_names{"set","road_limit","curve","junction","limit_preview","lane_change_gap","conflict","planner","lane_end","stop_line","lead"};
+enum Cap : int {Set,RoadLimit,Curve,Junction,LimitPreview,LaneChangeGap,Conflict,Planner,cap_count};
+inline constexpr std::array<const char*,cap_count> cap_names{"set","road_limit","curve","junction","limit_preview","lane_change_gap","conflict","planner"};
 
 struct SpeedCaps {
     std::array<double,cap_count> mps;
@@ -56,9 +52,9 @@ struct SpeedCaps {
     void set(Cap c,double v) {mps[c]=v;}
     bool applied(int c) const {return c>=0 && c<cap_count && std::isfinite(mps[c]);}
     // The lowest applied cap among the first count (the first of equal ones), -1 none.
-    int lowest(int count=cap_count) const {
+    int lowest() const {
         int best=-1;
-        for(int c=0;c<count && c<cap_count;++c) if(applied(c) && (best<0 || mps[c]<mps[best])) best=c;
+        for(int c=0;c<cap_count;++c) if(applied(c) && (best<0 || mps[c]<mps[best])) best=c;
         return best;
     }
 };
@@ -90,15 +86,11 @@ inline const char* stop_reason_name(int reason) {return stop_reason::key(reason)
 inline const char* side_name(int side) {return side<0?"left":side>0?"right":"main";}
 
 // The header's rule.
-inline std::string winner(const SpeedCaps& caps,bool acc,bool mpc,uint8_t acc_mode,LeadKind lead) {
+inline std::string winner(const SpeedCaps& caps,bool acc,uint8_t acc_mode,LeadKind lead) {
     if(!acc) return "";
-    if(mpc) {
-        if(acc_mode==AccMpc::Emergency) return "emergency";
-        const bool following=acc_mode==AccMpc::Follow || acc_mode==AccMpc::Stop || acc_mode==AccMpc::Hold || acc_mode==AccMpc::Go;
-        if(following && lead!=LeadKind::None) return lead_name(lead);
-        const int c=caps.lowest(LaneEnd);
-        return c<0?"":cap_names[size_t(c)];
-    }
+    if(acc_mode==AccMpc::Emergency) return "emergency";
+    const bool following=acc_mode==AccMpc::Follow || acc_mode==AccMpc::Stop || acc_mode==AccMpc::Hold || acc_mode==AccMpc::Go;
+    if(following && lead!=LeadKind::None) return lead_name(lead);
     const int c=caps.lowest();
     return c<0?"":cap_names[size_t(c)];
 }
@@ -108,7 +100,7 @@ struct Frame {
     double t=0;uint64_t sequence=0;int64_t stamp_ns=0;
     unsigned axes=0,taken=0;double cruise_mps=NAN;
     // Longitudinal.
-    bool acc=false,mpc=false;double speed=NAN,target=NAN;
+    bool acc=false;double speed=NAN,target=NAN;
     SpeedCaps caps;std::string winner;uint8_t acc_mode=0;
     LeadKind lead=LeadKind::None;
     std::optional<uint64_t> vehicle_id;double vehicle_gap=NAN,vehicle_speed=NAN;  // the nearest vehicle ahead (lead or not)

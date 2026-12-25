@@ -27,7 +27,7 @@ nlohmann::json answer(const std::string& mode="drive") {
 neural::Frame driving() {
     neural::Frame f;
     f.drive=f.answer=f.planner_drive=f.child_alive=true;f.answer_age_s=.1;
-    f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
+    f.acc_run=f.lcc=f.relative_steering=f.steering_feedback=true;
     return f;
 }
 } // namespace
@@ -87,7 +87,6 @@ TEST(NeuralDrive,GateOrder) {
     f=driving();f.answer=false;EXPECT_EQ(neural::gate(f,s),W::NoAnswer);
     f=driving();f.planner_drive=false;EXPECT_EQ(neural::gate(f,s),W::NotDriveMode);
     f=driving();f.acc_run=false;EXPECT_EQ(neural::gate(f,s),W::AccOff);
-    f=driving();f.acc_mpc=false;EXPECT_EQ(neural::gate(f,s),W::AccNotMpc);
     f=driving();f.acc_emergency=true;EXPECT_EQ(neural::gate(f,s),W::AccEmergency);
     f=driving();f.lcc=false;EXPECT_EQ(neural::gate(f,s),W::LccOff);
     f=driving();f.driver_steering=true;EXPECT_EQ(neural::gate(f,s),W::DriverSteering);

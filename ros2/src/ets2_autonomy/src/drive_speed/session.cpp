@@ -84,7 +84,7 @@ End DriveSession::session(double set_speed) {
     std::cout<<std::endl;
     auto report=Clock::now(),previous=report;
     const auto started=previous;
-    road.begin(live.vehicle->speed_mps,geometry.trailer_extension_m());
+    road.begin(geometry.trailer_extension_m());
     const auto& lane=road.lane;
     const auto& lane_side=road.lane_side;
     const auto& lane_change=road.lane_change;
@@ -241,7 +241,7 @@ End DriveSession::session(double set_speed) {
         const auto lcc_state=out.lcc;
         const bool steering=out.steering,lane_frame=out.lane_frame,driver_steering=dbg.driver_steering;
         const double session_t=input.t,lead_ahead=out.lead_ahead,front_offset=out.front_offset,remaining=goal.remaining;
-        const double speed_target=out.speed_target,cruise_target=out.cruise_target,steering_target=out.steering_target;
+        const double speed_target=out.speed_target,steering_target=out.steering_target;
         if(enabled_axes&2) pedal_sequence=command.sequence;
         publisher->publish(command);last_command=command;last_steered=steering;
         // ---- Publish: HUD inputs, AssistState, the lane in use, the disengage log, the 1 Hz line.
@@ -296,8 +296,8 @@ End DriveSession::session(double set_speed) {
             state.lcc_status=lane && lateral_mpc?uint8_t(dbg.mpc_status):0;
             state.wheel_angle_target_rad=out.wheel_angle;state.wheel_rate_target_rad_s=out.wheel_rate;
             state.steering_target=steering_target;state.steering_input=command.steering;state.steering_applied=frame.drive->steering_applied;
-            state.set_speed_mps=pilot_mode?pilot.mps:cruise_engage?set_speed:settings->target_speed_mps;state.target_speed_mps=mpc?cruise_target:speed_target;
-            if(mpc) {state.acc_mode=out.acc.mode;state.accel_target_mps2=out.acc.a_des_mps2;state.mass_kg=out.acc.mass_kg;}
+            state.set_speed_mps=pilot_mode?pilot.mps:cruise_engage?set_speed:settings->target_speed_mps;state.target_speed_mps=speed_target;
+            state.acc_mode=out.acc.mode;state.accel_target_mps2=out.acc.a_des_mps2;state.mass_kg=out.acc.mass_kg;
             state.lead_valid=lead.valid;state.lead_gap_m=lead.gap_m;state.lead_speed_mps=lead.speed_mps;state.grade=out.grade;
             state.acc_mark=mark && ground_truth?(lead_marked?2:1):0;
             state.acc_mark_x=mark_pose[0];state.acc_mark_y=mark_pose[1];state.acc_mark_heading=mark_pose[2];
@@ -349,8 +349,8 @@ End DriveSession::session(double set_speed) {
         }
         {
             DisengageSample e;
-            e.t=std::chrono::duration<double>(now-started).count();e.speed=frame.vehicle->speed_mps;e.set_speed=pilot_mode?pilot.mps:set_speed;e.target_speed=mpc?cruise_target:speed_target;
-            if(mpc) {e.accel_target=out.acc.a_des_mps2;e.acc_mode=out.acc.mode;}
+            e.t=std::chrono::duration<double>(now-started).count();e.speed=frame.vehicle->speed_mps;e.set_speed=pilot_mode?pilot.mps:set_speed;e.target_speed=speed_target;
+            e.accel_target=out.acc.a_des_mps2;e.acc_mode=out.acc.mode;
             e.throttle=command.throttle;e.brake=command.brake;e.steering=command.steering;e.steering_applied=frame.drive->steering_applied;
             e.driver_throttle=frame.drive->throttle_manual;e.driver_brake=frame.drive->brake_manual;e.driver_steering=frame.drive->steering_manual;
             e.lcc=int(lcc_state);e.lane_change=lane_change.changing;
@@ -380,7 +380,7 @@ End DriveSession::session(double set_speed) {
             if(input.conflicts_on && !junction.plan.empty()) std::cout<<" turn="<<junction.turn<<":"<<junction.plan<<(out.creeping?"(creeping)":"");
             if(lane && lateral_mpc) std::cout<<" lcc_status="<<unsigned(dbg.mpc_status)<<" trailer="<<(now-frame.trailer_time<=200ms)
                 <<" hitch="<<std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
-            if(mpc) std::cout<<" acc_mode="<<unsigned(out.acc.mode)<<" a_des="<<out.acc.a_des_mps2
+            std::cout<<" acc_mode="<<unsigned(out.acc.mode)<<" a_des="<<out.acc.a_des_mps2
                 <<" retarder="<<int(command.retarder_step)<<" engine_brake="<<command.engine_brake
                 <<" mass_t="<<out.acc.mass_kg/1000<<(out.acc.mass_valid?"":"(learning)")<<" brake_k="<<out.acc.brake_scale<<" grade="<<out.grade<<" lead="<<(!lead.valid?"none":lead.id==lane_end_id?"lane_end":lead.id==stop_point_id?"stop_point":std::to_string(lead.id));
             std::cout<<std::endl;

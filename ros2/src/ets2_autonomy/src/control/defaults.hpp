@@ -10,9 +10,6 @@
 struct DrivingParameters {
     bool arm=false,acc_enabled=true,lcc_enabled=true,relative_steering=true;
     std::string path_file;
-    // "mpc": generated model-predictive ACC (acc_mpc.hpp) with the retarder; "pid": the
-    // speed PID with a gap-to-speed lead rule.
-    std::string longitudinal="mpc";
     // "mpc": generated model-predictive lane centering (lcc_mpc.hpp) with the trailer;
     // "pp": the linearized pure pursuit with curvature feedforward (lateral_controller.hpp).
     std::string lateral="mpc";
@@ -30,13 +27,12 @@ struct DrivingParameters {
     double target_speed_mps=0,steering_target=0;
     double steering_bandwidth=6.5,steering_rate_limit=0;
     double curvature_preview_s=0,curvature_window_m=6;
-    double throttle_gain=.2,brake_gain=.2,speed_integral_gain=.08,speed_derivative_gain=0;
     // Measured front wheel angle per applied steering unit: 0.698-0.700 rad at 20-80 km/h (0.7087 at standstill).
     double lookahead_m=6,lookahead_time_s=.7,steering_angle_per_unit_rad=.70;
     std::string driving_style="brisk";
     double curve_early_s=2;
     double stopping_deceleration_mps2=1.5;
-    double following_time_s=1.3,standstill_gap_m=5,following_gain=.5;
+    double following_time_s=1.3;
     double front_overhang_m=1.5;
     double lane_change_lateral_acceleration_mps2=.9,lane_change_min_s=4;
     double steering_takeover_s=3;

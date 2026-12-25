@@ -14,7 +14,7 @@ nlohmann::json to_json(const Frame& f) {
     for(int c=0;c<cap_count;++c) if(f.caps.applied(c)) caps[cap_names[size_t(c)]]=num(f.caps.mps[size_t(c)],2);
     speed["caps"]=std::move(caps);
     put(speed,"winner",f.winner);
-    if(f.mpc) speed["acc_mode"]=acc_mode_name(f.acc_mode);
+    speed["acc_mode"]=acc_mode_name(f.acc_mode);
     if(f.lead!=LeadKind::None) speed["lead"]=lead_name(f.lead);
     nlohmann::json leads=nlohmann::json::object();
     if(f.vehicle_id) {
@@ -118,11 +118,7 @@ std::string winner_text(const Frame& f) {
         std::snprintf(text,sizeof text,"lead %llu %.0f m ahead at %d km/h",static_cast<unsigned long long>(*f.vehicle_id),f.vehicle_gap,kmh(f.vehicle_speed));
         return std::string(text);
     };
-    if(f.winner=="lead") {
-        auto what=vehicle();
-        if(!f.mpc && f.caps.applied(Lead)) what+=", target "+std::to_string(kmh(f.caps.mps[Lead]))+" km/h";
-        return what;
-    }
+    if(f.winner=="lead") return vehicle();
     if(f.winner=="emergency")
         return "emergency ("+(f.lead==LeadKind::Vehicle?vehicle():f.lead==LeadKind::None?std::string("no lead"):std::string(lead_name(f.lead)))+")";
     if(f.winner=="lane_end") {

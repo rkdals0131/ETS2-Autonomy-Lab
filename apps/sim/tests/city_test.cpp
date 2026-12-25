@@ -2298,7 +2298,7 @@ void approach_zone(double planner_stop_m) {
         CHECK(decision.hold_m>=0 && x+decision.hold_m<=38.6-z.margin_m);
         const int64_t ns=1000000000LL+i*20000000LL;
         neural::receive_policy(state,answer,{0,0,0},ns);
-        neural::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
+        neural::Frame f;f.drive=f.acc_run=f.lcc=f.relative_steering=f.steering_feedback=true;
         if(!i) {
             CHECK(direct.select(f,state,ns,{})==neural::Why::Drives);
             CHECK_NEAR(direct.now->accel,.73,1e-6);
@@ -2362,7 +2362,7 @@ void CityPolicyClock() {
             const int64_t ns=t*1000000LL;
             clock.advance(ns,solve,deliver);
             if(t%100==0) {clock.offer(scene(t));clock.advance(ns,solve,deliver);}
-            neural::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
+            neural::Frame f;f.drive=f.acc_run=f.lcc=f.relative_steering=f.steering_feedback=true;
             const auto why=direct.select(f,state,ns,{});
             if(!state.answer) CHECK(why==neural::Why::NoAnswer);
             else if(latency==350 || (recorded && t==320)) CHECK(why==neural::Why::Stale && !direct.now);

@@ -343,7 +343,7 @@ void CitySim::reset() {
         o.scene_radius_m=drive_ && (cfg_.direct_control || cfg_.junction_paths || cfg_.turn_conflicts)?180:0;
         lanes_=std::make_unique<ProviderLaneSource>(o);
     }
-    P.drive.begin(v_);
+    P.drive.begin();
     P.drive.junction_turns=junction_turn::Turns(turn_settings(cfg_));
     if(drive_ && !live_) P.files=std::make_unique<control::DriveFiles>(lanes_->path_file());
     P.map=live_?static_cast<control::DriveMap*>(live_.get()):P.files.get();
@@ -1286,7 +1286,7 @@ void CitySim::control() {
         const double reach=std::max(25.,v_+v_*v_/(2*input.settings.stopping_deceleration_mps2));
         const bool clear=(!stop.reason || stop.distance_m>reach) &&
                          (!P.out.lead.valid || P.out.lead.gap_m>25);
-        q.sample(control_dt,v_,P.out.cruise_target,clear,corner);
+        q.sample(control_dt,v_,P.out.speed_target,clear,corner);
         q.launch(t_,v_,powertrain_.applied.throttle);
         const auto& change=P.out.change;
         const auto& lc=P.drive.lane_change;

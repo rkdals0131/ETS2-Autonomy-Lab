@@ -220,7 +220,7 @@ int GtDrive::run() {
     auto acs=drive_io::subscribe<std_msgs::msg::UInt32>(*node,"/ets2/planning/activate",rclcpp::QoS(1),[&](std_msgs::msg::UInt32::SharedPtr value) {
         live.activate_requests=value->data;
     });
-    mpc=initial.longitudinal=="mpc";lateral_mpc=initial.lateral=="mpc";
+    lateral_mpc=initial.lateral=="mpc";
     // GT subscriptions (frame_inputs.hpp): ego pose (base_link, the drive axle), the truck's
     // geometry and wheel contact (the rear point and wheelbase follow the grounded axles,
     // kinematic_axles.hpp, so a lowered lift axle moves them), trailer and traffic.
@@ -512,8 +512,8 @@ int GtDrive::run() {
         if(!live.drive->available || !live.drive->permitted || !live.drive->profile_supported || (!resident && live.vehicle->paused)) throw std::runtime_error("Game input is unavailable or paused");
         if(!axes()) throw std::runtime_error("Enable ACC or LCC explicitly before starting");
         if(axes()!=3 && !live.drive->independent_axes) throw std::runtime_error("Independent ACC/LCC requires the updated loader; restart the game");
-        auxiliary=mpc && live.drive->auxiliary_brakes;
-        if(mpc) std::cout<<"Longitudinal: MPC, retarder "<<(auxiliary?"owned":"folded into the brake (loader < 0.42)")<<std::endl;
+        auxiliary=live.drive->auxiliary_brakes;
+        std::cout<<"Longitudinal: MPC, retarder "<<(auxiliary?"owned":"folded into the brake (loader < 0.42)")<<std::endl;
         if(!resident) {
             // The loader refuses to arm an axis the driver is using (its reason then reads only "disabled").
             if(driver_input()) throw std::runtime_error("Driver input on a requested axis; let go of the pedals and stick, then start again");

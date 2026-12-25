@@ -32,10 +32,6 @@ inline VirtualLead stop_line_lead(double line_ahead,double front_offset,double m
     const double rear=line_ahead-margin+acc_standstill_gap_m;
     return {rear-front_offset,rear};
 }
-// The PID's speed toward the same place at the given deceleration.
-inline double stop_line_speed(double line_ahead,double front_offset,double margin,double deceleration) {
-    return std::sqrt(2*deceleration*std::max(0.0,line_ahead-front_offset-margin));
-}
 // A lane that ends at an entry (the provider's end_reason route_end: the route's end, site_entry: a
 // facility the lane does not drive into, ferry: a ferry or train terminal): the truck stops before it
 // as at a stop line there, the front bumper margin m short (P1-16; with lane_end_lead the fifth drive

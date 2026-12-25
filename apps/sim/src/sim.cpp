@@ -312,14 +312,13 @@ void Sim::control_step(double cruise_cap_mps,double accel_cap_mps2) {
     on_lane_=std::abs(lane_offset_-(merge_?merge_->at(p.s).offset:0))<=lane.width/2;
     // ---- The lead (lead_selection.hpp along the lane from the reference point) and the ACC MPC.
     const LeadView view{&lane,on_lane_,lane_offset_,x_,y_,yaw_,0,NAN};
-    LeadFollowing follow;follow.mpc=true;follow.front_offset=geometry_.front;follow.speed=v_;
     // A temporary approach speed expires as soon as the gap is accepted,
     // including when the executor starts part way through a decision.
-    LeadSelection from;from.speed_target=merge_?set_speed_:std::min(set_speed_,cruise_cap_mps);
-    const auto found=select_lead(objects_,view,follow,from);
+    const double cruise_speed=merge_?set_speed_:std::min(set_speed_,cruise_cap_mps);
+    const auto found=select_lead(objects_,view,geometry_.front);
     lead_=tracker_.update(found.id,found.gap,found.speed,t_,{},found.combination);
     AccMpc::Input in;
-    in.enable=true;in.set_speed_mps=from.speed_target;in.time_gap_s=time_gap_;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
+    in.enable=true;in.set_speed_mps=cruise_speed;in.time_gap_s=time_gap_;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
     in.lead_valid=lead_.valid;in.lead_gap_m=lead_.gap_m;in.lead_speed_mps=lead_.speed_mps;in.lead_accel_mps2=lead_.accel_mps2;
     in.resume=release_.update({t_,acc_->output().mode,lead_.valid,lead_.gap_m,lead_.speed_mps}).resume;
     gearbox(in);

@@ -46,7 +46,7 @@ struct DisengageYardSample {
 struct DisengageSample {
     double t=0;                                   // s since the session armed
     double speed=0,set_speed=0,target_speed=0;    // m/s
-    double accel_target=NAN;int acc_mode=-1;      // MPC (NaN/-1 with the PID)
+    double accel_target=NAN;int acc_mode=-1;
     double throttle=0,brake=0,steering=0,steering_applied=NAN;    // command, applied steering
     double driver_throttle=0,driver_brake=0,driver_steering=0;    // the driver's inputs
     int lcc=0;                                    // 0 off, 1 steering, 2 yields, 3 searching
