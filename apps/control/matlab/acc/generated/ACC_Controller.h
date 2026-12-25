@@ -278,6 +278,7 @@ namespace ets2
       bool accel_request;              // true: accel_request_mps2 replaces the MPC's acceleration
       double engine_torque_nm;         // measured; not finite: the engine model
       double output_torque_nm;         // measured at the transmission output, retarder included; not finite: not known
+      double accel_cap_mps2;           // finite when yielding, applied after MPC
       double accel_request_mps2;       // the allocator's request while accel_request (not finite: the MPC's)
     };
 

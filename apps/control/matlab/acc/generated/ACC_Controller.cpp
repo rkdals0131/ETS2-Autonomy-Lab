@@ -33141,8 +33141,16 @@ namespace ets2
       ACC_Controller_DW.gear_t = std::fmin(ACC_Controller_DW.gear_t + 0.05, 10.0);
     }
 
+    const double mpc_accel = ACC_Controller_DW.mv_last_DSTATE[0] + ACC_Controller_DW.mv_last_DSTATE[1];
+    double desired = request ? ACC_Controller_U.accel_request_mps2 : mpc_accel;
+    if (ACC_Controller_U.enable && ACC_Controller_Y.mode != 6 &&
+        std::isfinite(ACC_Controller_U.accel_cap_mps2) &&
+        ACC_Controller_U.accel_cap_mps2 <= desired) {
+      desired = ACC_Controller_U.accel_cap_mps2;
+      request = true;
+    }
     if (request) {
-      a_ok = ((ACC_Controller_U.accel_request_mps2 <= 0.0) &&
+      a_ok = ((desired <= 0.0) &&
               (ACC_Controller_DW.v < 0.1));
     }
 
@@ -33165,9 +33173,7 @@ namespace ets2
         ACC_Controller_Y.brake = 0.2;
       }
     } else {
-      ACC_Controller_Y.a_des_mps2 = request ?
-        ACC_Controller_U.accel_request_mps2 :
-        ACC_Controller_DW.mv_last_DSTATE[0] + ACC_Controller_DW.mv_last_DSTATE[1];
+      ACC_Controller_Y.a_des_mps2 = desired;
       const double request_grade = request ? grade_decel : 0.0;
       const double a_cmd = ACC_Controller_Y.a_des_mps2 + request_grade;
       const double af_cmd = ACC_Controller_DW.af + request_grade;

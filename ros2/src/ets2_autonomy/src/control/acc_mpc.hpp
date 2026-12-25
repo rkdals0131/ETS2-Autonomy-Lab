@@ -1,13 +1,7 @@
 #pragma once
 #include "control/standstill.hpp"
-// The upper MPC asks for acceleration. The allocator uses coasting, retarder
-// steps 1-4, the service brake and, for sustained deceleration, retarder 5. The generated
-// step is fixed at 50 ms, so the 50 Hz node calls update() every frame and the controller
-// steps on its own 50 ms schedule, holding its outputs in between.
-// Mass: an RLS estimator inside the controller learns 20.3 t / m from throttle windows (the
-// throttle map the allocator inverts, road grade from pitch_rad) and scales the allocator
-// maps and the MPC's acceleration limits; the brake efficiency is learnt from braking. With
-// the applied pedals and retarder (actuation_valid) it also learns while the driver drives.
+// 50 Hz 입력을 받아 50 ms마다 MPC와 페달 배분기를 갱신하고 그 사이에는 출력을 유지한다.
+// 질량은 가속 구간에서, 제동 효율은 제동 구간에서 추정한다. 실제 입력이 있으면 수동 주행에서도 갱신한다.
 // A non-finite throttle, brake or acceleration request (the controller's state is lost) gives
 // status NonFinite: no throttle, and the last finite brake, retarder and engine brake held (a
 // braking ACC keeps braking, a coasting one does not brake suddenly); drive_speed then ends the
@@ -45,10 +39,8 @@ public:
         // The acceleration ceiling and the ramp to a lower set speed (driving_style.hpp); NaN: the controller's own.
         // set_speed_brakes: that ramp may take the service brake, not the auxiliary brakes alone.
         double accel_max_mps2=NAN,set_speed_down_mps2=NAN;bool set_speed_brakes=false;
-        // An acceleration request in place of the MPC's (drive_speed's neural_drive), NaN none: the allocator
-        // spends it as the MPC's own. At standstill a request of at most 0 gets the HOLD brake (0.2) instead:
-        // the game's automatic gearbox creeps at idle.
-        double accel_request_mps2=NAN;
+        // request는 MPC를 대체하고 cap은 상한만 정한다. 정지 중 요청이 0 이하면 정지 제동을 유지한다.
+        double accel_request_mps2=NAN,accel_cap_mps2=INFINITY;
     };
     struct Output {
         double throttle=0,brake=0;int32_t retarder_step=0;bool engine_brake=false;
@@ -100,6 +92,7 @@ public:
         const bool keep_hold=output_.mode==Hold && !in.resume && u.lead_valid && u.lead_speed_mps<=0 && in.accel_request_mps2<=0;
         u.accel_request=std::isfinite(in.accel_request_mps2) && !keep_hold;
         u.accel_request_mps2=in.accel_request_mps2;
+        u.accel_cap_mps2=in.accel_cap_mps2;
         controller_->setExternalInputs(&u);controller_->step();
         const auto& y=controller_->getExternalOutputs();
         output_=checked({y.throttle,y.brake,y.retarder_step,y.engine_brake,y.a_des_mps2,y.mode,y.mass_est_kg,y.mass_sigma_kg,y.mass_valid,y.brake_scale},output_);
