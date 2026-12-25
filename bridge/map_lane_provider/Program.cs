@@ -3143,6 +3143,8 @@ sealed class RollingLane
             .Concat(RoadEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
         if (!Extendable && EndSite?.Stop is {} stop)
             events = events.Append(new {type = "service_stop", s = EndS, kind = stop.Kind, x = stop.Position.X, y = -stop.Position.Z});
+        if (EndReason == "route_end" && EndSite is {Stop: null} siteEntry && siteEntry.Kind != "company")
+            events = events.Append(new {type = "service_entry", s = EndS, prefab = siteEntry.Prefab.ToString("x16")});
         var data = new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
             rear_points = StartS == 0 ? rearPoints : Array.Empty<double[]>(),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,

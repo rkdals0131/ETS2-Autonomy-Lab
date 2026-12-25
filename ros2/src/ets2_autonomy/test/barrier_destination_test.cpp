@@ -517,6 +517,11 @@ TEST(DestinationStop,ServiceLaneBeyondTheGpsPin) {
     w.x=690;w.path_s=710;
     const auto near=arrive(w,d);w.route_goal.reset();
     EXPECT_DOUBLE_EQ(arrive(w,near).s,720);
+    // The gate of a service without a truck lane is the handover to the yard planner.
+    data["events"]={{{"type","service_entry"},{"prefab","04a67e5c030b0001"},{"s",720.}}};
+    w=destination_world();w.path_s=20;w.lane=LanePath::of_data(data);
+    EXPECT_EQ(w.lane->service_entry,"04a67e5c030b0001");
+    EXPECT_DOUBLE_EQ(arrive(w).s,720);
     // Without a service event the original GPS projection still applies.
     data["events"]=nlohmann::json::array();
     w=destination_world();w.path_s=20;w.lane=LanePath::of_data(data);

@@ -551,6 +551,7 @@ int GtDrive::run() {
                 }
                 release();taken=0;
                 if(pilot_mode && end_reason=="destination_arrived") {
+                    yard_arrived_prefab=road.lane?road.lane->service_entry:std::string{};
                     yard_arrived=true;yard_arrived_job=job_target && job_target->job;yard_arrived_company=job_target?job_target->target_company_id:std::string();
                     yard_handover_pending=yard_on.load() && yard_session && yard_handover_on;yard_handover_since=Clock::now();
                     if(yard_session) yard_place(live,Clock::now(),true);

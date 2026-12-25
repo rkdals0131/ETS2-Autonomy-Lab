@@ -18,7 +18,7 @@
 //       --work (default: the current folder), and closed loops: couple then exit (without and with a
 //       route), arrival -> choice (easy, medium, hard) -> park -> drop -> delivered, the three skip cues,
 //       the driver, a plan that fails, dropped but not delivered.
-//   yard_session_test --study <dir of C6 files> [--out <csv>] [--yards <substring>] [--modes park,couple]
+//   yard_session_test --study <dir of C6 files> [--out <csv>] [--yards <substring>] [--modes park,couple,service,service_solo]
 //                     [--limit N] [--verbose]
 //       Every Unload spot parked and every Load spot coupled then left (entrance 0, the rig straight at
 //       it as yard_parking_test) on a folder of C6 files without index.json (S33's seven study yards:
@@ -375,6 +375,30 @@ void library_tests(const fs::path& fixtures,const fs::path& work) {
     }
     f=lib2.find_by_spot({10,10,0},"alpha");
     check(f.found() && lib2.yards()[std::size_t(f.yard)].company=="alpha","library without index: finds");
+    // 목적지 프리팹이 일치할 때만 일감 없이 진입하고 단독 출차는 실제 차로를 목표로 한다.
+    {
+        auto site=nlohmann::json::parse(std::ifstream(fixtures/"yard_synthetic.json"));
+        site["kind"]="service_station";site["company"]=nullptr;site["prefab_uid"]="0000000000001234";
+        site["spots"][0]["depot"]="service";
+        site["entrances"][0]["lanes_out"]={{{"lane","out"},{"pts",{{-24355.,-23800.},{-24355.,-23840.}}}}};
+        std::ofstream(copy/"service.json")<<site;
+        planning::YardLibrary sites;
+        check(sites.load(copy),"service site loads");
+        planning::YardSessionInput in;
+        in.x_m=-24355;in.y_m=-23770;in.arrived=true;in.on_lane=true;in.start=true;in.coupled=false;
+        in.destination_prefab="0000000000001235";
+        planning::YardSession session(&sites,control::RigModel{});
+        check(!session.update(in).plan,"service: no handover from another prefab");
+        in.destination_prefab="0000000000001234";
+        const auto entry=session.update(in);
+        check(entry.plan && entry.task==YardTask::FreePark && !entry.plan->candidates.front().clear_target,
+              "service: reach the assigned spot without clearing its obstacles");
+        planning::YardSession leaving(&sites,control::RigModel{});
+        in.arrived=false;in.on_lane=false;in.destination_prefab.clear();
+        const auto exit=leaving.update(in);
+        check(exit.plan && exit.task==YardTask::Exit && exit.plan->candidates.front().lane=="out" &&
+              exit.plan->candidates.front().goal.mode==planning::YardMode::Couple,"service: tractor alone to the road");
+    }
     fs::remove_all(copy,ec);
     planning::YardLibrary empty;
     check(!empty.load(work/"s38_no_such_folder"),"library: a missing folder has no yards");
@@ -1719,6 +1743,58 @@ void study(const fs::path& dir,const fs::path& out_csv,const std::string& filter
         const auto& e=lib.yards()[y];
         if(!filter.empty() && e.file.find(filter)==std::string::npos) continue;
         const auto map=lib.map(int(y));
+        if(map && map->kind!="company") {
+            // 서비스 지점에서 일감 없이 실제 세션의 후보를 사용한다. 진입 실패도 출구 시험에 영향을 주지 않는다.
+            for(const auto& mode:modes) {
+                if(mode!="service" && mode!="service_solo") continue;
+                for(bool entering:{true,false}) {
+                    if(limit>0 && total>=limit) break;
+                    planning::YardSession session(&lib,model);
+                    planning::YardSessionInput in;
+                    in.coupled=mode=="service";in.hitch_rad=0;in.arrived=entering;in.start=true;
+                    if(entering) in.destination_prefab=e.prefab_uid;
+                    std::string error;
+                    if(map->spots.empty()) error="no spawn point";
+                    else if(entering) {
+                        auto gate=std::find_if(map->entrances.begin(),map->entrances.end(),[](const auto& g){return !g.lanes_in.empty();});
+                        if(gate==map->entrances.end()) error="no entrance lane";
+                        else {
+                            const auto st=planning::yard_start_at_entrance(*gate,model,-2);
+                            in.x_m=st.x_m;in.y_m=st.y_m;in.yaw_rad=st.yaw_rad;
+                        }
+                    } else {
+                        const auto sp=planning::service_base(map->spots.front(),map->kind,model,*in.coupled);
+                        in.x_m=sp.x;in.y_m=sp.y;in.yaw_rad=sp.yaw;
+                    }
+                    planning::YardPlanResult res;
+                    const auto task=entering?YardTask::FreePark:YardTask::Exit;
+                    const auto direction=mode+(entering?"_in":"_out");
+                    double dist=0,angle=0;
+                    int spot=-1;
+                    if(error.empty()) {
+                        auto o=session.update(in);
+                        if(!o.plan || o.task!=task || o.plan->map->prefab_uid!=map->prefab_uid) error=o.reason.empty()?"wrong site":o.reason;
+                        else {
+                            res=planning::run_yard_plan(*o.plan);
+                            if(!res.ok) error=res.why;
+                            else if(entering) {
+                                const auto& target=o.plan->candidates.at(std::size_t(res.chosen)).world_target;
+                                spot=target.index;
+                                const auto& end=res.plan.trajectory.points.back();
+                                dist=std::hypot(end.x_m-target.x,end.y_m-target.y);
+                                angle=std::abs(control::wrap_angle(end.yaw_rad-target.yaw));
+                                const planning::YardSessionSettings settings;
+                                if(dist>settings.park_accept_m || angle>settings.park_accept_rad) error="tractor outside spot tolerance";
+                            }
+                        }
+                    }
+                    const bool ok=error.empty();
+                    auto& bm=by_mode[direction];++total;++bm.first;if(ok){++good;++bm.second;}
+                    out<<e.file<<","<<direction<<","<<spot<<","<<map->kind<<","<<ok<<","<<to_string(task)<<",plan,\""<<error<<"\",0,1,"<<!ok<<",0,"<<res.ms<<","<<res.ms<<","<<dist<<","<<angle/deg<<","<<*in.coupled<<",0"<<std::endl;
+                }
+            }
+            continue;
+        }
         if(!map || map->entrances.empty()) {std::cout<<"study: "<<e.file<<": no entrance\n";continue;}
         const auto& ent=map->entrances[0];
         for(const auto& sp:map->spots) {

@@ -52,7 +52,10 @@ YardPlanResult run_yard_plan(const YardPlanRequest& r) {
                 planner=fresh;
             }
             auto p=planner->plan(r.start,r.replan,r.plan_id);
-            if(p.ok && r.kind==YardPlanKind::Exit) p.trajectory.source=control::TrajectorySource::YardExit;
+            if(p.ok && r.kind==YardPlanKind::Exit) {
+                p.trajectory.source=control::TrajectorySource::YardExit;
+                if(c.goal.mode==YardMode::Couple) p.trajectory.goal_kind=control::TrajectoryGoal::None;
+            }
             if(p.ok && r.kind==YardPlanKind::Marker) p.trajectory.goal_kind=control::TrajectoryGoal::None;   // the session checks the marker itself
             if(p.ok && r.kind==YardPlanKind::FreePark && c.goal.mode==YardMode::Couple) {   // the tractor alone: no attach, the session checks the spot
                 p.trajectory.goal_kind=control::TrajectoryGoal::None;p.trajectory.source=control::TrajectorySource::YardPark;
@@ -196,9 +199,20 @@ YardFind YardSession::source_yard(const YardSessionInput& in) const {
 auto YardSession::want(const YardSessionInput& in) const -> Want {
     Want w;
     if(!lib_ || lib_->yards().empty()) {w.why="no yard library";return w;}
-    const auto here=lib_->find_by_position(in.x_m,in.y_m);
+    const auto here=lib_->find_by_position(in.x_m,in.y_m,in.destination_prefab);
     const bool job=in.job.available && in.job.job;
     const bool cpl=coupled(in);
+    if(in.arrived && !in.destination_prefab.empty()) {
+        if(here.found() && lib_->yards()[std::size_t(here.yard)].kind!="company" && s_.free_park) {
+            w.task=YardTask::FreePark;w.yard=here;
+        } else w.why="no matching service destination";
+        return w;
+    }
+    if(here.found() && lib_->yards()[std::size_t(here.yard)].kind!="company") {
+        if(!in.arrived && !in.on_lane) {w.task=YardTask::Exit;w.yard=here;}
+        else w.why="not entering a service site";
+        return w;
+    }
     if(job && cpl) {
         const auto dest=dest_yard(in);
         if(dest.found() && (in.arrived || (standing(in) && here.yard==dest.yard))) {w.task=YardTask::Park;w.yard=dest;return w;}
@@ -254,7 +268,7 @@ void YardSession::step(const YardSessionInput& in,YardSessionOutput& out) {
     }
     case YardSessionState::Ready: {
         const auto w=want(in);
-        if(w.task!=task_) {enter(YardSessionState::Idle,"the "+std::string(to_string(task_))+" conditions are gone");task_=YardTask::None;break;}
+        if(w.task!=task_ || w.yard.yard!=yard_find_.yard) {enter(YardSessionState::Idle,"the "+std::string(to_string(task_))+" conditions are gone");task_=YardTask::None;break;}
         if(in.start) start(in,out);
         break;
     }
@@ -729,13 +743,17 @@ std::string YardSession::park_candidate(const YardSessionInput& in,YardPlanReque
     return {};
 }
 
+static YardGoal goal_at_base(const control::RigModel& model,const YardPlannerSettings& settings,bool trailer,double x,double y,double yaw) {
+    const double back=trailer?model.park_ref_behind_base_m():model.fifth_wheel_behind_base_m()+settings.couple_fifth_wheel_ahead_m;
+    return {trailer?YardMode::Park:YardMode::Couple,x-back*std::cos(yaw),y-back*std::sin(yaw),control::wrap_angle(yaw)};
+}
+
 std::string YardSession::exit_candidates(const YardSessionInput& in,YardPlanRequest& r) {
     using namespace yard_session_detail;
-    const double back=m_.park_ref_behind_base_m();
+    const bool trailer=coupled(in);
     const auto add=[&](double bx,double by,double yaw,const std::string& label,const std::string& lane,bool on_route,double width) {
         YardPlanCandidate c;
-        const double ux=std::cos(yaw),uy=std::sin(yaw);
-        c.goal={YardMode::Park,bx-back*ux,by-back*uy,control::wrap_angle(yaw)};
+        c.goal=goal_at_base(m_,s_.planner,trailer,bx,by,yaw);
         c.world_target.x=c.goal.x_m;c.world_target.y=c.goal.y_m;c.world_target.yaw=c.goal.yaw_rad;
         c.clear_target=false;c.on_route=on_route;c.label=label;c.lane=lane;
         c.tol_long_m=s_.exit_tol_long_m;c.tol_yaw_rad=s_.exit_tol_yaw_rad;
@@ -754,6 +772,10 @@ std::string YardSession::exit_candidates(const YardSessionInput& in,YardPlanRequ
             add(p[0],p[1],yaw,"lane "+l.lane+" (entrance "+std::to_string(e)+")",l.lane,on_route,l.width_m);
         }
     }
+    if(yard_->kind!="company") {
+        if(r.candidates.empty()) return "the service site has no outgoing lane";
+        r.first_ok=true;
+    }
     if(r.candidates.empty()) {
         for(std::size_t e=0;e<yard_->entrances.size();++e) {
             const auto& en=yard_->entrances[e];
@@ -770,13 +792,17 @@ std::string YardSession::exit_candidates(const YardSessionInput& in,YardPlanRequ
 
 std::string YardSession::free_park_candidates(const YardSessionInput& in,YardPlanRequest& r) {
     const auto rank=[](const std::string& d) {return d=="easy"?0:d=="medium"?1:d=="hard"?2:d=="rigid"?3:1;};
-    struct Ranked {const YardSpot* spot;double distance,cost;std::string taken;};
+    struct Ranked {YardSpot spot;double distance,cost;std::string taken;};
+    const bool service=yard_->kind!="company";
+    const bool trailer=coupled(in);
     std::vector<Ranked> spots;
-    for(const auto& sp:yard_->spots) {
-        if(sp.depot!=YardDepot::Unload) continue;
+    for(const auto& marker:yard_->spots) {
+        if(marker.depot!=(service?YardDepot::Service:YardDepot::Unload)) continue;
+        const auto sp=service_base(marker,yard_->kind,m_,trailer);
         const double length=std::isfinite(sp.trailer_length_m)?sp.trailer_length_m:s_.world.trailer_length_m;
-        const YardBox box{sp.x,sp.y,sp.yaw,length,0,s_.world.trailer_half_width_m};
-        Ranked q{&sp,std::hypot(sp.x-in.x_m,sp.y-in.y_m),0,{}};
+        const YardBox box=service?YardBox{sp.x,sp.y,sp.yaw,m_.front_m,trailer?m_.trailer_rear_behind_base_m():m_.rear_m,m_.half_width_m}
+                                 :YardBox{sp.x,sp.y,sp.yaw,length,0,s_.world.trailer_half_width_m};
+        Ranked q{sp,std::hypot(sp.x-in.x_m,sp.y-in.y_m),0,{}};
         q.cost=q.distance+s_.free_park_difficulty_m*rank(sp.difficulty);
         for(const auto& b:in.traffic) {
             const auto tb=traffic_box(in,b);
@@ -790,22 +816,25 @@ std::string YardSession::free_park_candidates(const YardSessionInput& in,YardPla
         }
         spots.push_back(q);
     }
-    if(spots.empty()) return "the yard file has no Unload spot";
+    if(spots.empty()) return service?"no service position":"the yard file has no Unload spot";
     std::stable_sort(spots.begin(),spots.end(),[](const Ranked& a,const Ranked& b) {return a.cost<b.cost;});
-    const bool trailer=coupled(in);
     const auto name=[](const YardSpot& sp,double d) {return "spot "+std::to_string(sp.index)+" "+(sp.difficulty.empty()?std::string("unrated"):sp.difficulty)+" ("+fmt(d)+" m)";};
     free_skipped_.clear();
     nlohmann::json listed=nlohmann::json::array();
     for(const auto& q:spots) {
         if(!q.taken.empty()) {
-            if(r.candidates.empty()) free_skipped_.push_back(name(*q.spot,q.distance)+": "+q.taken);
+            if(r.candidates.empty()) free_skipped_.push_back(name(q.spot,q.distance)+": "+q.taken);
             continue;
         }
         if(int(r.candidates.size())>=s_.free_park_candidates) continue;
-        const auto& sp=*q.spot;
+        const auto& sp=q.spot;
         const double ux=std::cos(sp.yaw),uy=std::sin(sp.yaw);
         YardPlanCandidate c;
-        if(trailer) {
+        if(service) {
+            c.clear_target=false;
+            c.goal=goal_at_base(m_,s_.planner,trailer,sp.x,sp.y,sp.yaw);
+            c.goal.tractor=TractorTarget{sp.x,sp.y,s_.park_accept_m,s_.park_accept_rad};
+        } else if(trailer) {
             c.goal={YardMode::Park,sp.x,sp.y,sp.yaw};
             c.tol_long_m=c.tol_lat_m=s_.park_target_m;c.tol_yaw_rad=s_.park_target_rad;
         } else {
@@ -818,7 +847,7 @@ std::string YardSession::free_park_candidates(const YardSessionInput& in,YardPla
     }
     if(r.candidates.empty()) {
         std::string why="no free spot:";
-        for(const auto& q:spots) why+=" "+name(*q.spot,q.distance)+": "+q.taken+";";
+        for(const auto& q:spots) why+=" "+name(q.spot,q.distance)+": "+q.taken+";";
         why.pop_back();
         return why;
     }
@@ -834,6 +863,8 @@ std::string YardSession::free_park_candidates(const YardSessionInput& in,YardPla
 std::optional<std::array<double,2>> YardSession::free_spot_error(const YardSessionInput& in) const {
     if(!free_spot_) return std::nullopt;
     const auto& sp=*free_spot_;
+    if(yard_->kind!="company")
+        return std::array<double,2>{std::hypot(in.x_m-sp.x,in.y_m-sp.y),control::wrap_angle(in.yaw_rad-sp.yaw)};
     if(coupled(in)) {
         if(!in.chain_ready) return std::nullopt;
         const auto p=in.park_point?*in.park_point:control::park_point_pose(rig_state(in),m_);
@@ -1142,7 +1173,7 @@ void YardSession::maneuver_done(const YardSessionInput& in,YardSessionOutput& ou
     }
     case YardPlanKind::FreePark: {
         const auto e=free_spot_error(in);
-        const std::string what=coupled(in)?"the check point":"the rear end";
+        const std::string what=yard_->kind!="company"?"tractor":coupled(in)?"the check point":"the rear end";
         const std::string at=e?what+" "+fmt((*e)[0])+" m, "+fmt((*e)[1]*180/std::numbers::pi)+" deg from the spot":"no spot";
         const std::string label=target_.is_object()?target_.value("label",std::string("the spot")):std::string("the spot");
         if(e && (*e)[0]<=s_.park_accept_m && std::abs((*e)[1])<=s_.park_accept_rad) {enter(YardSessionState::Done,"parked in "+label+" ("+at+")");return;}

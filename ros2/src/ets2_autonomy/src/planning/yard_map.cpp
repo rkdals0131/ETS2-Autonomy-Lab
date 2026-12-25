@@ -112,7 +112,7 @@ YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpo
     YardWorld w;w.grid=base;
     const auto cleared=cleared_box(target,s);
     if(s.clear_target) w.grid.fill(yard_box_polygon(cleared),0);
-    for(const auto& k:extras.keep_free) {
+    if(map.kind=="company") for(const auto& k:extras.keep_free) {
         std::vector<std::uint8_t> under(base.blocked.size(),0);
         w.grid.fill_cells(under,yard_box_polygon(k),1);
         bool overlap=false;

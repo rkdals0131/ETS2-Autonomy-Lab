@@ -32,7 +32,9 @@ struct LanePath {
     long long path_id=0,revision=0;
     // The file's end_reason as loaded last (road_end, distance_limit, ...; "" without one): records only.
     std::string end_reason;
-    bool service_stop=false;  // The lane continues beyond the GPS pin to the service position.
+    std::string service_entry;
+    bool service_stop=false;
+    bool service_end() const {return service_stop || !service_entry.empty();}
     // The file's lane numbers and route needs as loaded last, for the planner (planning/world.hpp
     // route_side, route_misses): the lane's rank from the left and the lane count at the file's start
     // (lane_rank, lane_count; -1 without), where they change along the path ("lanes" events), and
@@ -86,7 +88,7 @@ struct LanePath {
     double lane_s(double provider) const {return provider-start_s;}
     // What the file says about the lane besides its points, all in provider path s.
     void take_facts(const LanePath& o) {
-        revision=o.revision;end_reason=o.end_reason;service_stop=o.service_stop;lane_rank=o.lane_rank;lane_count=o.lane_count;lane_counts=o.lane_counts;
+        revision=o.revision;end_reason=o.end_reason;service_entry=o.service_entry;service_stop=o.service_stop;lane_rank=o.lane_rank;lane_count=o.lane_count;lane_counts=o.lane_counts;
         route_needs=o.route_needs;truck_booths=o.truck_booths;lane_ends=o.lane_ends;road_start=o.road_start;roads=o.roads;
     }
     // Ego search span past progress. A lateral lane change does not invalidate longitudinal progress.
@@ -317,7 +319,7 @@ private:
     void lanes_of(const nlohmann::json& data) {
         const auto integer=[](const nlohmann::json& o,const char* key) {return o.contains(key) && o.at(key).is_number_integer()?o.at(key).get<int>():-1;};
         lane_rank=integer(data,"lane_rank");lane_count=integer(data,"lane_count");
-        service_stop=false;lane_counts.clear();route_needs.clear();lane_ends.clear();roads.clear();truck_booths.clear();
+        service_entry.clear();service_stop=false;lane_counts.clear();route_needs.clear();lane_ends.clear();roads.clear();truck_booths.clear();
         const auto road_of=[](const nlohmann::json& o,double s) {
             Road r{s,o.contains("road_class") && o.at("road_class").is_string()?o.at("road_class").get<std::string>():"",-1};
             if(o.contains("urban") && o.at("urban").is_boolean()) r.urban=o.at("urban").get<bool>()?1:0;
@@ -330,6 +332,8 @@ private:
             if(!e.is_object() || !e.contains("s") || !e.at("s").is_number() || !e.contains("type") || !e.at("type").is_string()) continue;
             const auto type=e.at("type").get<std::string>();const double s=e.at("s").get<double>();
             if(type=="service_stop" && end_reason=="route_end") service_stop=true;
+            else if(type=="service_entry" && end_reason=="route_end" && e.contains("prefab") && e.at("prefab").is_string())
+                service_entry=e.at("prefab").get<std::string>();
             else if(type=="lanes") {
                 const int rank=integer(e,"rank"),count=integer(e,"count");
                 if(rank>=0 && count>0) lane_counts.push_back({s,rank,count});

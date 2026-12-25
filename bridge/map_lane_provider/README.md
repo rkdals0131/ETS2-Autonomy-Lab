@@ -29,11 +29,13 @@ $map = 'bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll'
 | `--follow --snapshot -` | 게임 대신 표준 입력에서 자세를 받는다. 시뮬레이터의 `--serve`는 여러 주행에서 지도와 정의를 재사용한다. |
 | `--plan-route` | 지도와 출발 자세, 목적지로 오프라인 경로를 만든다. `RoutePlanner.cs`와 `SdMap.cs`가 경로를 다룬다. |
 | `--export-lane-graph` | 경로를 따라 차로·연결·옆 차로·제한과 신호를 추출한다. [시뮬레이터](../../apps/sim/README.md)가 읽는다. |
-| `--export-yard-library` | 게임 버전별 회사 영역과 진출입·주차 기준점을 만든다. [파일 계약](../../docs/learning/42_trajectory_yard_sample_contracts.md)을 참고한다. |
+| `--export-yard-library` | 게임 버전별 회사와 서비스 시설의 영역, 진출입·주차 기준점을 만든다. [파일 계약](../../docs/learning/42_trajectory_yard_sample_contracts.md)을 참고한다. |
 
 경로는 `world` 좌표계다. `path_id`가 바뀌면 이전 진행 거리를 새 경로의 거리로 사용할 수 없다. `revision`은 파일 갱신, `start_s`는 경로상의 첫 점 위치다. `events`의 거리는 같은 누적 거리 기준이다. `lane_rank`·`lane_count`와 옆 차로의 유무를 구분한다. `end_reason`은 경로 끝, 접속 실패와 임시 제한을 구별하는 근거다.
 
 주유소·쉼터·계근대에서 [서비스 자리](ServiceStop.cs)까지 차로를 이으면 `end_reason`은 `route_end`이고 마지막 누적 거리 `s`에 `service_stop` 이벤트가 붙는다. `kind`는 목적지 종류이고 `x`, `y`는 지도에 표시된 서비스 위치다. 실제 정지선은 차로 끝점이다. GPS가 입구에서 끝나도 이 끝점을 사용한다. 통과 경로, 회사 야드, 도달할 자리가 없는 경로에는 이 이벤트가 없다. 지도는 실시간 점유나 게임의 주유 허용 여부를 알려 주지 않는다.
+
+서비스 시설 입구에서 끝날 때는 `service_entry` 이벤트에 `prefab` UID를 보낸다. 주행 노드가 이 값과 현재 위치를 [야드 라이브러리](../../docs/learning/42_trajectory_yard_sample_contracts.md#c8-야드-라이브러리)에 대조한다. 진입 차로가 없는 시설도 회사와 같은 내보내기 명령을 쓴다.
 
 도로 중간에서 경로를 새로 시작하면 `rear_points`에 같은 도로의 같은 차로 중심선을 시작점 뒤 최대 30 m까지 담는다. `points`와 같은 좌표의 [x, y] 배열이며 주행 방향 순서다. 경로 시작점은 `points`에만 들어간다. 이 자료는 트레일러 아래의 경계를 관측할 때만 사용한다. 조향 기준선, 누적 거리와 이벤트 거리는 바뀌지 않는다. 프리팹이나 다른 도로로 거슬러 올라가지 않으며, 앞부분이 잘린 파일이나 이전 버전에서 이 배열은 비어 있거나 없을 수 있다.
 

@@ -32,7 +32,7 @@ DestinationStopDecision destination_stop(const World& w,const DestinationStopSet
     const bool same=previous.stop && previous.path_id==lane.path_id && std::isfinite(previous.s) && std::hypot(previous.goal_x-goal[0],previous.goal_y-goal[1])<1;
     const double from=w.path_s-lane.start_s,end=lane.points.back().s;
     // A GPS route ending at a site's gate must not stop the truck before the service lane.
-    if(lane.service_stop && w.route_goal) {
+    if(lane.service_end() && w.route_goal) {
         out.remaining_m=lane.start_s+end-w.path_s;
         return finish(lane.start_s+end);
     }

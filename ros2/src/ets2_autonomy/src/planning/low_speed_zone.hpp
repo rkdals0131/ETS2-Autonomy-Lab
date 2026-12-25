@@ -90,7 +90,7 @@ inline ZoneMap zone_map(const World& w,std::span<const YardArea> yards,const Low
     ZoneMap m;
     if(w.lane) {
         m.path_id=w.lane->path_id;
-        if(w.lane->service_stop && !w.lane->points.empty()) {
+        if(w.lane->service_end() && !w.lane->points.empty()) {
             const auto& end=w.lane->points.back();
             ZoneArea a;a.kind=ZoneKind::route_end;a.what="service stop";
             a.x=end.x;a.y=end.y;a.radius_m=s.route_end_m;

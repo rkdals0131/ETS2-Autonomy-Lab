@@ -250,6 +250,11 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
     // turn limit and cheaper than the goal so far. True when kept.
     const auto offer=[&](int i,Segment& seg) {
         if(seg.empty()) return false;
+        if(goal.tractor) {
+            const auto a=control::base_pose(seg.back().s,m_);
+            const auto& target=*goal.tractor;
+            if(std::hypot(a.x-target.x,a.y-target.y)>target.position_m || std::abs(wrap(a.yaw-goal.th))>target.yaw_rad) return false;
+        }
         const auto& n=search.nodes[std::size_t(i)];
         const int d=seg.front().dir;
         double c=(n.dir!=d && n.dir!=0)?p_.w_switch:0,front=n.front,yaw=n.s.yaw,turn=n.rev_turn;
@@ -354,6 +359,7 @@ void YardPlanner::prepare(std::shared_ptr<const YardWorld> world,const YardGoal&
         const double a=m_.hitch_offset_m+p_.couple_fifth_wheel_ahead_m;
         lead_={false,goal.x_m+a*ux,goal.y_m+a*uy,goal.yaw_rad};
     }
+    lead_.tractor=goal.tractor;
     goal_depth_=0;goal_hitch_=0;
     if(!world_) {prepare_ms_=0;return;}
     // The rig standing at the goal: park and exit,

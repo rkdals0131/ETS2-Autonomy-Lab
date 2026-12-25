@@ -22,7 +22,7 @@ namespace planning {
 using YardXy=std::array<double,2>;
 using YardPolygon=std::vector<YardXy>;
 
-enum class YardDepot : std::uint8_t {Load,Unload};
+enum class YardDepot : std::uint8_t {Load,Unload,Service};
 
 struct YardSpot {
     int index=0;
@@ -53,6 +53,7 @@ struct YardMap {
     std::vector<std::vector<YardXy>> yard_roads;
     std::vector<YardEntrance> entrances;
     struct Marker {bool valid=false;double x=0,y=0;std::string source;} marker;
+    std::string kind="company";
     std::string game_version,file;     // C6 game_version; the file it was read from (yard_library.hpp)
 };
 

@@ -28,6 +28,8 @@
 
 주차장 목록에서 목표 위치와 방향에 맞는 주차면을 찾는다. 기준 데이터에서 5 cm와 0.5° 차이는 같은 주차면으로 찾고 10 cm 벗어난 위치는 거부한다.
 
+트럭 차로가 없으면 [지도 제공기](../bridge/map_lane_provider/YardExport.cs)가 시설의 서비스 위치와 방향, 입구와 도로 차로를 [야드 지도](../ros2/src/ets2_autonomy/src/planning/yard_map.cpp)에 담는다. [야드 세션](../ros2/src/ets2_autonomy/src/planning/yard_session.cpp)은 도착한 프리팹과 위치가 맞으면 일감 없이도 빈 자리까지 계획한다. 회사의 일감과 주차면 선택은 유지한다. 시설 안에서 출발하면 차로가 이어진 출구를 찾는다. [세션 시험](../tests/yard_session_test.cpp)은 목적지 식별과 단독 출차를 다룬다.
+
 ### 주차 경로 생성
 
 #### REQ-ETS-OBSTACLE

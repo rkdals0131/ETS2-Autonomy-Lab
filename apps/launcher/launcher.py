@@ -513,7 +513,7 @@ def game_file_version(game):
         return ""
 
 
-YARD_INDEX_VERSION = 2   # map_lane_provider YardExport.IndexVersion
+YARD_INDEX_VERSION = 3   # map_lane_provider YardExport.IndexVersion
 
 
 def yard_library_ready(root, game_version):

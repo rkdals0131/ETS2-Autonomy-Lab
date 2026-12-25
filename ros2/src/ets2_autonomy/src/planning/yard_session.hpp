@@ -1,118 +1,7 @@
 #pragma once
 #include "control/standstill.hpp"
-// The yard session (S38, P2-11f): what the truck does in a company yard, as a state machine over the
-// game's job, the yard library (planning/yard_library.hpp, C8) and the maneuver's report
-// (control/maneuver.hpp). No ROS: S43's node feeds YardSessionInput each frame, runs run_yard_plan() on
-// a worker thread when the output asks for a plan and hands the result back (on_plan), passes the output
-// trajectory to the maneuver (drive_speed, C5 /ets2/planning/yard_path; empty = cancel) and publishes
-// the status JSON (/ets2/planning/yard_status).
-//
-// Tasks (status "task"):
-//   couple  reverse the tractor under the job's trailer and press attach. Starts on the start request
-//           when: a job (JobTarget.job), its trailer not coupled, the trailer's pose known, the truck
-//           standing in the trailer's yard (the yard of the job's source spot, else of the trailer's
-//           position, equal to the yard of the truck's position). Then exit (exit_after_couple).
-//   exit    drive the coupled rig out onto a lane outside the yard and hand over to the autopilot.
-//           Starts on the start request (or right after coupling) when: coupled, not on a lane (LCC's
-//           lane_fit, lcc_state.hpp), in a yard (by position). The goal: on one lanes_out branch (C8)
-//           exit_distance_m (20 m, kept within 15-30 m and the branch) from the entrance, along the lane,
-//           tolerances exit_tol_* (lateral 0.6 m: inside LCC's settled band of a 3.5 m lane, yaw 0.08 rad
-//           < LCC's 0.1). Branches on the route (its lane ids, or within route_near_m of its polyline)
-//           are planned first; among the ones planned the shortest plan wins. Without lanes_out:
-//           exit_fallback_m (18 m) out on the entrance axis (no lane: the autopilot may not take it).
-//           After the maneuver: on a lane -> done with autopilot_ready; else wait exit_lane_wait_s (3 s).
-//   park    reverse the trailer into the spot the player chose. Starts when the autopilot ended
-//           destination_arrived (input arrived) or the truck stands in the destination yard (the yard of
-//           the job's drop spots) with the job and the trailer coupled. Then waits for the choice:
-//           selected_target from NONE to 0-3 (or already 0-3 when the park task starts). The choice
-//           screen opens when the player presses Enter with the company's marker (the prefab's comp_off
-//           locator, the C6 file's marker since S45) under the tractor below 1.5 m/s; yard triggers and
-//           company_point play no part (S41, research/job_target 9.4). The start request while waiting
-//           drives over the marker (S48, below). The session presses activate (Enter) only there, with
-//           press_enter_at_marker: within 35 m of the spot Enter starts the game's automatic parking (9.2,
-//           9.5). For skip_window_s (4 s) after the choice the skip ("autopark" button, only with the job
-//           trailer coupled; sets 0, moves the rig into the spot, drops the trailer and delivers: 9.5) is
-//           told apart by any of: the job's auto_park_used (job flags, S48), the job gone, the trailer moved
-//           over trailer_jump_m (3 m) in one reading, a job.delivered with auto.park.used true. Not skipped:
-//           auto_start_parking (true) plans at once, else waits for the start request. The goal is the selected JobTarget spot, its C6 spot by the pairing rule (0.05 m,
-//           0.5 deg) when there is one; the plan's end tolerances park_target_m 0.5 m and park_target_rad
-//           3 deg (the maneuver plans again outside them).
-//           The game's check (9.1): the last trailer's rear end (JobTarget.parking_reference_*) within
-//           1.2 m of the spot horizontally, every trailer of the chain within 10 deg of the spot's
-//           direction (the same direction only); stopping, the engine and the brakes play no part. After the
-//           maneuver: the check point within park_accept_m 0.9 m and every trailer within park_accept_rad
-//           7 deg (with the marker read, S48: the parking marker green instead, its colour given
-//           marker_settle_s 1 s after the stop): Uncoupling (output uncouple: the node calls
-//           Maneuver::uncouple()); a company trailer is
-//           delivered when its drop ends inside the check (9.3), so then WaitDelivery up to deliver_wait_s
-//           (30 s; cutscene companies deliver later; also when the maneuver did not see the trailer come off). Outside: park again (park_retries, 1), then fail
-//           without dropping (a drop outside the check leaves the job running). The player's own trailer
-//           (JobTarget.company_trailer false: engine off and Enter, 9.3 B): done standing, the driver ends it.
-//           The delivery (S48): job.delivered or the job gone (delivered_spot, job flags, as a help); with
-//           the coupling read, the drop over (state none, connected false) and the job still running
-//           deliver_grace_s (5 s) later: failed, only dropped (a later job.delivered within deliver_wait_s:
-//           done).
-// The game's runtime values (JobTarget, core 0.71.0; S48; meanings from static analysis, not seen in the
-// game: inputs, never facts the session scores): each group used only with its *_read, else the rules
-// above. HUD activation (14 the choice screen's Enter, 13 the adviser's automatic parking offer), the
-// parking marker, the coupling state (control/maneuver.hpp judges the couple and the drop by it), the job
-// flags. The status's "runtime" has the values as read (null unread) and "judged" what each judgment
-// (skip, marker, couple, drop, delivery) went by.
-// The drive over the company's marker (S48, park task, waiting for the choice, the yard file's marker
-// not under the tractor, marker_drive): the start request plans the rig straight with the marker on the
-// tractor box's middle (marker_candidates), within marker_time_limit_s (8 s) a candidate; driven, the
-// trajectory without a goal check; at its end the marker at least marker_inside_m / 2 inside the box
-// (else once more, then the human); standing at it (at_marker): HUD activation 14 -> with
-// press_enter_at_marker one activate press (output press_activate), else the player's Enter; another
-// activation for marker_wait_s (2 s) or the HUD unread -> back to the choice, the reason (the marker's
-// distance and source: company_point is no comp_off locator) in the status and the log. Failures there
-// go back to the choice, never end the task.
-// Pre-plans (S48): while the park waits for the choice (standing preplan_standing_s, or from the marker
-// drive's end while it drives) the job's valid spots are planned one at a time, easy first (output
-// preplan, run like a plan; on_plan keeps them by plan id). The chosen spot: its pre-plan driven at once
-// when the truck stands within preplan_reuse_* (0.3 m, 3 deg, hitch 4 deg) of where it was planned
-// from; still running from there: the park waits for it (preplan_wait_s 25 s, then plans itself); failed
-// from there among the same vehicles: refused at once with the reason; else
-// its world and guides reused within preplan_guides_m (3 m). A started park plan is kept the same way.
-//   free_park  without a job, standing (below moved_on_mps) in a known yard, or at the route's end there
-//           (input arrived) also coupled: park in a free spot of the yard file. Not in the yard where a
-//           job just ended (delivered or gone there) until the truck has been elsewhere. Coupled and off a lane
-//           without the arrival the exit comes first. Starts on the start request. The spots: the
-//           yard file's Unload spots (Load spots hold job trailers, A5), ranked by base_link's distance
-//           to the spot point plus free_park_difficulty_m per difficulty step (easy 0, medium 1, hard 2,
-//           rigid 3); a spot is taken when a traffic box (traffic_boxes, below) overlaps its box (the
-//           spot point to trailer_length_m, 13.6 m when unlimited, ahead; the world's trailer half
-//           width) or free_park_min_cells LiDAR cells lie in it. The first free_park_candidates free
-//           ones are planned in that order and the first plan found is driven (YardPlanRequest::first_ok);
-//           the log says which spot and why the ones ranked before it were not. The goal: coupled, the
-//           trailer's check point on the spot point as the park; a bare tractor, its rear end on the spot
-//           point along the spot's yaw (planned as the tractor alone: a kingpin goal rear_m -
-//           fifth_wheel_behind_base_m - couple_fifth_wheel_ahead_m ahead of the spot point), its
-//           trajectory without a goal check (the session checks it). After the maneuver: the
-//           check point (or the rear end) within park_accept_m and park_accept_rad: done; else again
-//           (park_retries), then failed. The trailer stays coupled.
-// LiDAR cells (input lidar_cells, the node's obstacle map of the near grid): blocked in every plan's world
-// (blocking_cells) and counted for the free spots. What no scan has shown is taken as free, so the way still
-// to drive is checked against the cells and the traffic at every update while a plan is driven
-// (watch_path): a new plan is made from a point ahead on the driven one and joined to it, the truck
-// standing there until it comes; too near for that, from where it stands. On the frame the trailer
-// becomes coupled the cells inside couple_box are left out and output as forget_cells for the memory to drop.
-// States (status "state"): idle, ready (waiting for the start request), wait_choice, skip_check,
-// planning, executing, replanning, uncoupling, wait_delivery, wait_lane, done, failed, aborted, cancelled,
-// at_marker.
-// A plan failing (time, no path), the maneuver failing, the driver intervening (the maneuver's abort)
-// and the cancel request end the task; when the maneuver was driving the session sends the empty
-// trajectory (cancel) and the maneuver stops and sets the parking brake. The reason stays in the
-// status. A start request in a final state starts the same task again when its conditions hold; the
-// task's conditions gone (the job, the yard) bring the session back to idle.
-//
-// Obstacles for a plan: the yard file's (outside the outlines, obstacle polygons, A5 trailers on Load
-// spots: assume_load_trailers) plus the traffic GT (docs/34): every parked_vehicle / parked_trailer and
-// any other entry slower than traffic_standing_mps (0.3 m/s), within traffic_radius_m (150 m) of the
-// truck, as boxes grown by traffic_margin_m (0.3 m). Left out: what overlaps the trailer to couple
-// (and couple_keep_free_ahead_m, 1 m, before its nose: the way to the kingpin) or the rig itself.
-// The lanes at the entrances are free bands (yard_map.hpp), so a start on the road at a lane's end or a
-// goal on a lane outside the outline can be planned.
+// JobTarget의 HUD activation 14는 주차 선택, 13은 자동 주차 제안이다.
+// 게임에서 각 값을 읽었는지는 *_read 필드로 구별한다.
 #include "control/maneuver.hpp"
 #include "control/rig_model.hpp"
 #include "control/trajectory.hpp"
@@ -223,7 +112,16 @@ inline std::array<double,2> trailer_kingpin(double x,double y,double yaw,double 
     return {x+hook_x*c-hook_y*s,y+hook_x*s+hook_y*c};
 }
 
+inline YardSpot service_base(YardSpot spot,const std::string& kind,const control::RigModel& model,bool trailer) {
+    if(kind=="parking") {
+        const double back=trailer?model.trailer_rear_behind_base_m():model.rear_m;
+        spot.x+=back*std::cos(spot.yaw);spot.y+=back*std::sin(spot.yaw);
+    }
+    return spot;
+}
+
 struct YardSessionInput {
+    std::string destination_prefab;
     double t_s=0;                               // monotonic s
     YardJobTarget job;
     std::vector<YardGameEvent> events;          // the game events since the previous frame
@@ -492,7 +390,7 @@ private:
     std::optional<YardBox> just_coupled(const YardSessionInput& in);
     std::optional<YardBox> traffic_box(const YardSessionInput& in,const YardTrafficBox& b) const;   // the header's rule; none: not an obstacle
     void obstacles(const YardSessionInput& in,bool trailer,YardWorldExtras& x) const;   // the rig's own place, traffic, LiDAR cells
-    bool with_trailer(const YardSessionInput& in,YardPlanKind kind) const {return kind==YardPlanKind::FreePark?coupled(in):kind!=YardPlanKind::Couple;}
+    bool with_trailer(const YardSessionInput& in,YardPlanKind kind) const {return (kind==YardPlanKind::FreePark || kind==YardPlanKind::Exit)?coupled(in):kind!=YardPlanKind::Couple;}
 
     // Executing: what stands on the way still to drive; the truck stops before it and a new plan is made
     // from a point ahead on the driven one (from where it stands when that is too near).

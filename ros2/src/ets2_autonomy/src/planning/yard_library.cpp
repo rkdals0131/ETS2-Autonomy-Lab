@@ -2,17 +2,23 @@
 
 namespace planning {
 
+static YardDepot depot_of(const nlohmann::json& spot) {
+    const auto name=spot.value("depot","unload");
+    return name=="load"?YardDepot::Load:name=="service"?YardDepot::Service:YardDepot::Unload;
+}
+
 YardMap yard_map_from_json(const nlohmann::json& j) {
     using namespace yard_library_detail;
     if(!j.is_object() || j.value("format","")!="ets2-yard") throw std::runtime_error("not an ets2-yard file");
     YardMap m;
+    m.kind=j.value("kind","company");
     m.company=string_of(j,"company");m.city=string_of(j,"city");m.company_item_uid=string_of(j,"company_item_uid");
     m.prefab_uid=string_of(j,"prefab_uid");m.game_version=string_of(j,"game_version");
     if(j.contains("company_point") && !j["company_point"].is_null()) m.company_point=xy(j["company_point"]);
     for(const auto& s:j.value("spots",json::array())) {
         YardSpot p;
         p.index=s.value("index",0);
-        p.depot=s.value("depot","unload")=="load"?YardDepot::Load:YardDepot::Unload;
+        p.depot=depot_of(s);
         p.difficulty=string_of(s,"difficulty");
         p.trailer_length_m=number_or(s,"trailer_length_m",std::numeric_limits<double>::quiet_NaN());
         p.x=s.at("x").get<double>();p.y=s.at("y").get<double>();p.z=number_or(s,"z",0.0);p.yaw=s.at("yaw").get<double>();
@@ -49,7 +55,7 @@ YardMap read_yard_file(const std::filesystem::path& file) {
 
 YardIndexEntry yard_index_entry(const YardMap& m,const std::string& file) {
     YardIndexEntry e;
-    e.file=file;e.company=m.company;e.city=m.city;e.company_item_uid=m.company_item_uid;e.prefab_uid=m.prefab_uid;
+    e.kind=m.kind;e.file=file;e.company=m.company;e.city=m.city;e.company_item_uid=m.company_item_uid;e.prefab_uid=m.prefab_uid;
     e.company_point=m.company_point;e.entrances=int(m.entrances.size());e.outlines=int(m.outlines.size());
     double lo_x=1e300,lo_y=1e300,hi_x=-1e300,hi_y=-1e300;
     const auto grow=[&](double x,double y) {lo_x=std::min(lo_x,x);lo_y=std::min(lo_y,y);hi_x=std::max(hi_x,x);hi_y=std::max(hi_y,y);};
@@ -75,7 +81,7 @@ bool YardLibrary::load(const std::filesystem::path& dir) {
             std::ifstream in(index,std::ios::binary);
             const auto j=json::parse(in);
             if(j.value("format","")!="ets2-yard-index") warnings_.push_back("index.json: format is not ets2-yard-index; read anyway");
-            if(j.value("version",0)!=2) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 2); read anyway");
+            if(j.value("version",0)!=3 && j.value("version",0)!=2) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 2 and 3); read anyway");
             game_version_=j.value("game_version","");
             for(const auto& y:j.at("yards")) yards_.push_back(entry_from_json(y));
             indexed=true;
@@ -109,6 +115,7 @@ YardFind YardLibrary::find_by_spots(std::span<const YardPose> spots,const std::s
     YardFind out;
     std::vector<std::pair<int,int>> hits;   // yard, spot index
     for(std::size_t y=0;y<yards_.size();++y) {
+        if(!company.empty() && yards_[y].kind!="company") continue;
         for(const auto& s:yards_[y].spots) {
             bool hit=false;
             for(const auto& p:spots) if(std::isfinite(p.x) && same_spot(s,p)) {hit=true;break;}
@@ -127,11 +134,12 @@ YardFind YardLibrary::find_by_spots(std::span<const YardPose> spots,const std::s
     return out;
 }
 
-YardFind YardLibrary::find_by_position(double x,double y) const {
+YardFind YardLibrary::find_by_position(double x,double y,const std::string& prefab) const {
     YardFind out;
     double best=std::numeric_limits<double>::infinity();
     const double g=s_.position_margin_m;
     for(std::size_t k=0;k<yards_.size();++k) {
+        if(!prefab.empty() && prefab!=yards_[k].prefab_uid) continue;
         const auto& b=yards_[k].bbox;
         if(x<b[0]-g || x>b[2]+g || y<b[1]-g || y>b[3]+g) continue;
         const double d=std::hypot(x-yards_[k].company_point[0],y-yards_[k].company_point[1]);
@@ -150,6 +158,9 @@ std::shared_ptr<const YardMap> YardLibrary::map(int yard,std::string* error) con
     }
     try {
         auto m=std::make_shared<const YardMap>(read_yard_file(dir_/file));
+        const auto& index=yards_[std::size_t(yard)];
+        if(index.kind!=m->kind || (!index.prefab_uid.empty() && index.prefab_uid!=m->prefab_uid))
+            throw std::runtime_error("site does not match the library index");
         std::scoped_lock lock(mutex_);
         cache_[file]=m;
         return m;
@@ -162,6 +173,7 @@ std::shared_ptr<const YardMap> YardLibrary::map(int yard,std::string* error) con
 YardIndexEntry YardLibrary::entry_from_json(const nlohmann::json& y) {
     using namespace yard_library_detail;
     YardIndexEntry e;
+    e.kind=y.value("kind","company");
     e.file=y.at("file").get<std::string>();
     e.company=string_of(y,"company");e.city=string_of(y,"city");e.company_item_uid=string_of(y,"company_item_uid");e.prefab_uid=string_of(y,"prefab_uid");
     if(y.contains("company_point") && !y["company_point"].is_null()) e.company_point=xy(y["company_point"]);
@@ -170,7 +182,7 @@ YardIndexEntry YardLibrary::entry_from_json(const nlohmann::json& y) {
     for(std::size_t k=0;k<4;++k) e.bbox[k]=b[k].get<double>();
     for(const auto& s:y.value("spots",json::array())) {
         YardIndexSpot p;
-        p.index=s.value("index",0);p.depot=s.value("depot","unload")=="load"?YardDepot::Load:YardDepot::Unload;
+        p.index=s.value("index",0);p.depot=depot_of(s);
         p.difficulty=string_of(s,"difficulty");p.x=s.at("x").get<double>();p.y=s.at("y").get<double>();p.yaw=s.at("yaw").get<double>();
         e.spots.push_back(std::move(p));
     }

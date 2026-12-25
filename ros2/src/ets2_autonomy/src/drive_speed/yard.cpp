@@ -260,6 +260,7 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
     y.hitch_rad=tr.hitch;y.trailer_yaws=tr.yaws;y.coupled=tr.coupled;
     y.following_hitches=tr.following_hitches;y.park_point=tr.park_point;y.chain_ready=tr.chain_ready;
     y.steer_applied=in.drive && std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
+    if(yard_arrived) y.destination_prefab=yard_arrived_prefab;
     y.on_lane=yard_on_lane;y.arrived=yard_arrived;y.start=start;y.cancel=cancel;y.cancel_why=cancel_why;
     y.route=yard_route;y.traffic=yard_traffic;y.maneuver=maneuver.report();
     {
@@ -448,6 +449,8 @@ End YardMode::yard_drive(bool start) {
                                      st==S::Idle?"yard_idle":"yard_waiting";
                     std::cout<<"Yard mode ended: "<<planning::to_string(yard_session->task())<<" "<<planning::to_string(st)<<(why.empty()?"":" ("+why+")")
                              <<", parking brake "<<(parking_brake?(*parking_brake?"on":"off"):"unknown")<<": control released"<<std::endl;
+                    if(st==S::Done && yard_session->task()==planning::YardTask::FreePark && !yard_arrived_prefab.empty())
+                        yard_arrived=false;
                     finish.emplace(code,why);
                 }
             }

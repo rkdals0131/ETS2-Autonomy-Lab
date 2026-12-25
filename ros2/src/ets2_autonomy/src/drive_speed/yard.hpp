@@ -1,11 +1,4 @@
 #pragma once
-// drive_speed's yard mode (planning/yard_drive.hpp, yard_session.hpp, control/maneuver.hpp), autopilot mode
-// only: off a lane in a known yard the start button couples the job's trailer and leaves the yard onto a lane
-// (then the autopilot drives on), and after the arrival and the player's choice it parks and drops the trailer.
-// The yard library (C8) is read once, retried every 10 s until a folder with an index.json exists (the launcher
-// exports it in the background when it is missing); the yard session runs in the standby at 10 Hz and in the yard
-// mode's epoch; its plans run on yard_worker's threads (up to 20 s, never in the control loop); the maneuver drives
-// each plan at 50 Hz in the yard mode's epoch (yard_drive). One clock for both (s since start). yard.cpp holds them.
 #include "drive_speed/drive_node.hpp"
 #include "control/maneuver.hpp"
 #include "perception/local_map.hpp"
@@ -61,7 +54,7 @@ struct YardMode : virtual DriveNode {
     // The autopilot ended destination_arrived (the session's "arrived"): with a job until the job or its company
     // changes, without one until a job starts or the truck is out of the known yards; both until the autopilot
     // drives again.
-    bool yard_arrived=false,yard_arrived_job=false;std::string yard_arrived_company;
+    bool yard_arrived=false,yard_arrived_job=false;std::string yard_arrived_company,yard_arrived_prefab;
     // yard_handover (gt_drive_node.cpp's parameter): after that arrival the yard's task starts without the start
     // button (planning/yard_drive.hpp yard_handover); pending until it starts, is refused or waits over 5 s.
     bool yard_handover_on=true,yard_handover_pending=false;Clock::time_point yard_handover_since{};

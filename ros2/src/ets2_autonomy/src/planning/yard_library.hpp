@@ -74,6 +74,7 @@ struct YardIndexSpot {
 };
 struct YardIndexEntry {
     std::string file,company,city,company_item_uid,prefab_uid;
+    std::string kind="company";
     YardXy company_point{0,0};
     std::array<double,4> bbox{0,0,0,0};     // x_min, y_min, x_max, y_max
     std::vector<YardIndexSpot> spots;
@@ -126,7 +127,7 @@ public:
         return find_by_spots(std::span<const YardPose>(&spot,1),company,city);
     }
     // C8 rule 2.
-    YardFind find_by_position(double x,double y) const;
+    YardFind find_by_position(double x,double y,const std::string& prefab={}) const;
 
     // The yard's C6 file (read once). nullptr when unreadable (the error in *error).
     std::shared_ptr<const YardMap> map(int yard,std::string* error=nullptr) const;

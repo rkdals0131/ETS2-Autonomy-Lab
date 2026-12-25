@@ -5,15 +5,7 @@
 // rate_forward_per_m / rate_reverse_per_m (0.24 / 0.36 rad/m: 0.8 x the measured standstill-to-crawl
 // wheel rate, about 0.45 rad/s at u = 1, at 1.5 / 1.0 m/s) and may be set to any of 7 values only at a
 // change of direction (a standstill). Front angle limit front_fraction (0.8) of the model's, hitch limit
-// 50 deg (a replan from beyond it may go up to its start + 5 deg; reversing never beyond
-// reverse_hitch_limit_rad, 3 deg inside the maneuver's kReverseHitchLimitRad, so a start beyond it moves
-// forward first, and a failed plan from there says so). Cost: distance (reverse 1.5x), 8 m
-// per change of direction, steering size and change, hitch angle. Heuristic (weight 2): the larger of a
-// 2D shortest distance of the lead body's reference point (trailer no-slip point, or P without a trailer;
-// 0.5 m cells, clearance 0.8 m) and a shortest distance on an (x, y, yaw) grid of the lead body as a car
-// of radius 16 m (8 m without a trailer), capped at 90 m. Two stages: this fine search for fine_time_s
-// (3 s; replans half), then, when it ran out of time or expansions, a coarse one (1 m, 10 deg, 10 deg,
-// weight 3) for the rest of time_limit_s (20 s; replans replan_time_limit_s, 8 s).
+// 50 deg (a replan from beyond it may go up to its start + 5 deg; reversing never beyond reverse_hitch_limit_rad).
 // Far goals: when both stages ran out and the lead body's 2D distance at the start is over
 // two_stage_from_m (70 m), two more stages get two_stage_extra_s (10 s) beyond time_limit_s (the plan up
 // to 30 s then; the one-stage plans are untouched):
@@ -72,6 +64,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <queue>
 #include <string>
 #include <unordered_map>
@@ -83,9 +76,14 @@ namespace planning {
 
 enum class YardMode : std::uint8_t {Park,Couple};
 
+struct TractorTarget {
+    double x,y,position_m,yaw_rad;
+};
+
 struct YardGoal {
     YardMode mode=YardMode::Park;
     double x_m=0,y_m=0,yaw_rad=0;     // Park: the spot point and its yaw (C6, job target); Couple: the kingpin and the trailer's yaw
+    std::optional<TractorTarget> tractor={};
 };
 
 // base_link pose, measured hitch angle (ignored when coupling) and the applied front angle.
@@ -264,7 +262,7 @@ struct PathPoint {control::RigState s;double front=0;int dir=0;};
 using Segment=std::vector<PathPoint>;
 struct RefPoint {double x,y,th,front;control::RigState articulation;};
 // The goal of the lead body: the trailer's no-slip point (parking) or P (coupling), and its yaw.
-struct LeadGoal {bool trailer=true;double x=0,y=0,th=0;};
+struct LeadGoal {bool trailer=true;double x=0,y=0,th=0;std::optional<TractorTarget> tractor={};};
 
 struct StageResult {bool ok=false;std::vector<Segment> segments;double ms=0;int expansions=0,cl_tries=0;std::string why;};
 // Stage A's goal (the header's far goals): the lead body's reference point within radius of (x, y), its yaw

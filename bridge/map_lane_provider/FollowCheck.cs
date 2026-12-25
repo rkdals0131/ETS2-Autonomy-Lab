@@ -135,6 +135,8 @@ static class FollowCheck
     static void ServiceLanes(World world, Action<bool, string> check)
     {
         foreach (var (kind, pose, road, gate, goal, stop) in new[] {
+            ("entry", new Pose(-47675.25, -28024.783, 43.01, -2.26, "Bordeaux"),
+                "05a2228d54480001", "05a22284ead80001", new Vector2(-47704.898f, -28061.434f), new Vector2(-47687.453f, -28036.262f)),
             ("gas_station", new Pose(-30097.45, -36035.844, 32.89, Math.PI, "Montpellier"),
                 "4c36969a2070001", "673d90e5d3b0000", new Vector2(-30203.688f, -35977.902f), new Vector2(-30203.275f, -35977.902f)),
             ("parking", new Pose(24893.29, -11696.35, 54, .403, "Bratislava"),
@@ -152,6 +154,14 @@ static class FollowCheck
             JsonElement file = default;
             lane.Write("lane", 1, publish: (key, data) => {if (key == "lane") file = JsonSerializer.SerializeToElement(data);});
             var last = lane.Points[^1];
+            if (kind == "entry")
+            {
+                check(lane.EndReason == "route_end" && file.GetProperty("events").EnumerateArray().Any(e =>
+                    e.GetProperty("type").GetString() == "service_entry" && e.GetProperty("prefab").GetString() == "04a67e5c030b0001"),
+                    $"{pose.Clock} passes the destination prefab to the yard session at the road end ({lane.EndReason})");
+                world.Route = null;
+                continue;
+            }
             check(lane.EndReason == "route_end" && double.Hypot(last.X - stop.X, last.Y - stop.Y) < lane.Width / 2 &&
                 file.GetProperty("events").EnumerateArray().Any(e => e.GetProperty("type").GetString() == "service_stop" &&
                     e.GetProperty("kind").GetString() == kind && e.GetProperty("s").GetDouble() == lane.EndS),

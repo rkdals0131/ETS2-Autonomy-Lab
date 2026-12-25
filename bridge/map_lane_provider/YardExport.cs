@@ -48,7 +48,7 @@ static partial class YardExport
     // Prefabs whose curves may pass within the traffic reach: those with a node this near (cells of the item index).
     const float PrefabReachM = 500;
 
-    public const int IndexVersion = 2;
+    public const int IndexVersion = 3;
     static readonly int SurfaceJobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
     public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--export-yard") || options.ContainsKey("--export-yard-catalog") || options.ContainsKey("--export-yard-library")
         || options.ContainsKey("--export-surface");
@@ -372,14 +372,17 @@ static partial class YardExport
         }
     }
 
-    record Spot(int Index, CompanySpawnPoint S, string? PpdType, XY At, double Z, double Yaw)
+    record Spot(int Index, CompanySpawnPoint? S, string? PpdType, XY At, double Z, double Yaw)
     {
+        public string Depot => S is null ? "service" : S.DepotType == CompanyDepotType.Load ? "load" : "unload";
+        public string? Rating => S is null ? null : Difficulty(S, Rigid);
         public bool Rigid => PpdType == "unload_rigid";
     }
-    sealed record Yard(Company Company, Prefab Prefab, PrefabView? View, string? Descriptor, List<Spot> Spots, List<List<XY>> Outlines, List<Obstacle> Obstacles,
+    sealed record Yard(Company? Company, string Kind, Prefab Prefab, PrefabView? View, string? Descriptor, List<Spot> Spots, List<List<XY>> Outlines, List<Obstacle> Obstacles,
         List<List<XY>> Roads, List<Entrance> Entrances, string? Miss, int LightWithoutRoadOver, Vector3 MarkerAt, string MarkerSource)
     {
-        public string Name => $"{Company.CompanyName}_{Company.CityName}_{Prefab.Uid:x16}";
+        public Vector3 Anchor => Company?.Node.Position ?? MarkerAt;
+        public string Name => Company is null ? $"{Kind}_{Prefab.Uid:x16}" : $"{Company.CompanyName}_{Company.CityName}_{Prefab.Uid:x16}";
         public bool HasCurves => View?.D.NavCurves.Count > 0;
     }
 
@@ -388,12 +391,42 @@ static partial class YardExport
 
     static Yard Build(World world, Samples samples, Company c)
     {
-        var prefab = (Prefab)c.Prefab;
+        return Build(world, samples, (Prefab)c.Prefab, "company", c);
+    }
+
+    static IEnumerable<(Prefab Prefab, string Kind)> ServiceSites(World world)
+    {
+        foreach (var p in world.Map.MapItems.Values.OfType<Prefab>().OrderBy(p => p.Uid))
+        {
+            if (world.Site(p) is not {} site || site.Kind is not ("service_station" or "truck_dealer" or "garage" or "recruitment" or "parking" or "gas_station")) continue;
+            var v = PrefabView.Of(world, p);
+            if (v is null || !v.D.Nodes.SelectMany(n => n.InputLines).Any(v.Valid)) yield return (p, site.Kind);
+        }
+    }
+
+    static List<Spot> ServiceSpots(PrefabView? view, string kind)
+    {
+        var spots = new List<Spot>();
+        if (view is null) return spots;
+        for (int i = 0; i < view.D.SpawnPoints.Count; ++i)
+        {
+            var s = view.D.SpawnPoints[i];
+            var type = Snake(s.Type.ToString());
+            if (type != (kind == "garage" ? "garage_point" : kind)) continue;
+            var at = view.ToWorld(s.Position);
+            var f = view.Rotate(Vector3.Transform(-Vector3.UnitZ, s.Rotation));
+            spots.Add(new(i, null, type, XY.Of(at), at.Y, Math.Atan2(-f.Z, f.X)));
+        }
+        return spots;
+    }
+
+    static Yard Build(World world, Samples samples, Prefab prefab, string kind, Company? c)
+    {
         var view = PrefabView.Of(world, prefab, curves: false);
         var d = view?.D;
         // The descriptor's company spawn points at each spot (the same place to 0.00 m in the research).
         var ppd = d is null ? [] : d.SpawnPoints.Where(s => CompanySpawnTypes.Contains(s.Type)).Select(s => (Type: Snake(s.Type.ToString()), At: XY.Of(view!.ToWorld(s.Position)))).ToList();
-        var spots = c.SpawnPoints.Select((s, i) =>
+        var spots = c is null ? ServiceSpots(view, kind) : c.SpawnPoints.Select((s, i) =>
         {
             var at = XY.Of(s.Node.Position);
             var match = ppd.Where(x => XY.Distance(x.At, at) <= SpotMatchM).OrderBy(x => XY.Distance(x.At, at)).Select(x => x.Type).FirstOrDefault();
@@ -430,8 +463,9 @@ static partial class YardExport
                 if (!polygon[i] && points[i].PrefabExit && neighbours[i].Length == 0) candidates.Add(new(at[i], "prefab_exit", null, null));
             (entrances, miss) = Entrances(outlines, candidates, p => samples.Near(p, prefab.Uid, TrafficM));
         }
-        var marker = view is not null && world.CompOff(prefab) is Vector3 local ? (At: view.ToWorld(local), Source: "comp_off") : (At: c.Node.Position, Source: "company_point");
-        return new(c, prefab, view, world.DescriptorPath(prefab), spots, outlines, obstacles, roads, entrances, miss, lightWithoutRoadOver, marker.At, marker.Source);
+        var marker = c is null ? (At: spots.FirstOrDefault() is {} spot ? new Vector3((float)spot.At.X, (float)spot.Z, -(float)spot.At.Y) : prefab.Nodes[0].Position, Source: "service") :
+            view is not null && world.CompOff(prefab) is Vector3 local ? (At: view.ToWorld(local), Source: "comp_off") : (At: c.Node.Position, Source: "company_point");
+        return new(c, kind, prefab, view, world.DescriptorPath(prefab), spots, outlines, obstacles, roads, entrances, miss, lightWithoutRoadOver, marker.At, marker.Source);
     }
     // The obstacle rule's input: the spots other than custom spawn points, the entrances (x, y, yaw_in), the custom spots,
     // the marker.
@@ -457,14 +491,14 @@ static partial class YardExport
         {
             format = "ets2-yard", version = 1, frame_id = "world",
             created = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture), game_version = gameVersion,
-            company = c.CompanyName.ToString(), city = c.CityName.ToString(), company_item_uid = Hex(c.Uid), prefab_uid = Hex(y.Prefab.Uid),
+            kind = y.Kind, company = c?.CompanyName.ToString(), city = c?.CityName.ToString(), company_item_uid = c is null ? null : Hex(c.Uid), prefab_uid = Hex(y.Prefab.Uid),
             descriptor = y.Descriptor, model = y.Prefab.Model.ToString(),
-            company_point = XY.Of(c.Node.Position).Json, height_m = R(c.Node.Position.Y),
+            company_point = XY.Of(y.Anchor).Json, height_m = R(y.Anchor.Y),
             marker = new {x = R(y.MarkerAt.X), y = R(-y.MarkerAt.Z), z = R(y.MarkerAt.Y), source = y.MarkerSource},
             spots = y.Spots.Select(s => new
             {
-                index = s.Index, uid = Hex(s.S.Node.Uid), depot = s.S.DepotType == CompanyDepotType.Load ? "load" : "unload", difficulty = Difficulty(s.S, s.Rigid),
-                trailer_length_m = TrailerLength(s.S), trailer_type = Snake(s.S.TrailerType.ToString()), x = R(s.At.X), y = R(s.At.Y), z = R(s.Z), yaw = R(s.Yaw, 6),
+                index = s.Index, uid = s.S is null ? null : Hex(s.S.Node.Uid), depot = s.Depot, difficulty = s.Rating,
+                trailer_length_m = s.S is null ? null : TrailerLength(s.S), trailer_type = s.S is null ? null : Snake(s.S.TrailerType.ToString()), x = R(s.At.X), y = R(s.At.Y), z = R(s.Z), yaw = R(s.Yaw, 6),
                 ppd_type = s.PpdType,
             }).ToList(),
             outlines = y.Outlines.Select(Line).ToList(),
@@ -514,11 +548,11 @@ static partial class YardExport
     const string CatalogHeader = "company,city,company_item_uid,prefab_uid,descriptor,x,y,load,easy,medium,hard,rigid,entrances,entrance_how,has_nav_curves,outlines,entrance_miss,entrance_gap_m\n";
     static string CatalogRow(Yard y)
     {
-        var c = y.Company;
-        int Count(string? difficulty) => y.Spots.Count(s => s.S.DepotType == CompanyDepotType.Unload && Difficulty(s.S, s.Rigid) == difficulty);
+        var c = y.Company!;
+        int Count(string? difficulty) => y.Spots.Count(s => s.S?.DepotType == CompanyDepotType.Unload && s.Rating == difficulty);
         var at = XY.Of(c.Node.Position);
         return string.Join(',', c.CompanyName, c.CityName, Hex(c.Uid), Hex(y.Prefab.Uid), y.Descriptor ?? "", R(at.X, 2).ToString(CultureInfo.InvariantCulture), R(at.Y, 2).ToString(CultureInfo.InvariantCulture),
-            y.Spots.Count(s => s.S.DepotType == CompanyDepotType.Load), Count("easy"), Count("medium"), Count("hard"), Count("rigid"),
+            y.Spots.Count(s => s.S?.DepotType == CompanyDepotType.Load), Count("easy"), Count("medium"), Count("hard"), Count("rigid"),
             y.Entrances.Count, string.Join(';', y.Entrances.Select(e => e.How).Distinct()), y.HasCurves ? 1 : 0, y.Outlines.Count, y.Miss ?? "",
             y.Entrances.Count > 0 ? R(y.Entrances.Max(e => e.Gap), 1).ToString(CultureInfo.InvariantCulture) : "") + "\n";
     }
@@ -530,7 +564,7 @@ static partial class YardExport
     static Exported Export(World world, Samples samples, Yard y, List<Gate> allGates, double nearbyRadius, string gameVersion, YardSurface.Source? surface)
     {
         var gates = GatesOf(y, allGates);
-        var nearby = samples.Around(XY.Of(y.Company.Node.Position), y.Prefab.Uid, nearbyRadius);
+        var nearby = samples.Around(XY.Of(y.Anchor), y.Prefab.Uid, nearbyRadius);
         var lanes = LanesOf(world, samples, y);
         var entrances = TurnByLanes(y.Entrances, lanes);
         var (kept, dropped) = Classify(y, entrances);
@@ -686,17 +720,17 @@ static partial class YardExport
             }
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(catalog))!);
             RollingLane.Replace(catalog, sb.ToString());
-            var unload = yards.SelectMany(y => y.Spots).Where(s => s.S.DepotType == CompanyDepotType.Unload).ToList();
+            var unload = yards.SelectMany(y => y.Spots).Where(s => s.S?.DepotType == CompanyDepotType.Unload).ToList();
             var without = yards.Where(y => y.Entrances.Count == 0).ToList();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 catalog, companies = yards.Count,
-                load = yards.Sum(y => y.Spots.Count(s => s.S.DepotType == CompanyDepotType.Load)),
-                easy = unload.Count(s => Difficulty(s.S, s.Rigid) == "easy"), medium = unload.Count(s => Difficulty(s.S, s.Rigid) == "medium"),
-                hard = unload.Count(s => Difficulty(s.S, s.Rigid) == "hard"), rigid = unload.Count(s => s.Rigid), unload_without_difficulty = unload.Count(s => Difficulty(s.S, s.Rigid) is null),
+                load = yards.Sum(y => y.Spots.Count(s => s.S?.DepotType == CompanyDepotType.Load)),
+                easy = unload.Count(s => s.Rating == "easy"), medium = unload.Count(s => s.Rating == "medium"),
+                hard = unload.Count(s => s.Rating == "hard"), rigid = unload.Count(s => s.Rigid), unload_without_difficulty = unload.Count(s => s.Rating is null),
                 // Rigid spots by their map flag, and spots without a descriptor spawn point at them.
-                rigid_by_flag = unload.Where(s => s.Rigid).GroupBy(s => s.S.Difficulty.ToString()).OrderBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count()),
-                rigid_on_load_spots = yards.SelectMany(y => y.Spots).Count(s => s.S.DepotType == CompanyDepotType.Load && s.Rigid),
+                rigid_by_flag = unload.Where(s => s.Rigid).GroupBy(s => s.S!.Difficulty.ToString()).OrderBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count()),
+                rigid_on_load_spots = yards.SelectMany(y => y.Spots).Count(s => s.S?.DepotType == CompanyDepotType.Load && s.Rigid),
                 spots_without_ppd_point = yards.Sum(y => y.Spots.Count(s => s.PpdType is null)),
                 with_entrance = yards.Count - without.Count, without_entrance = without.Count, entrances = yards.Sum(y => y.Entrances.Count),
                 with_entrance_beyond_3m = yards.Count(y => y.Entrances.Count > 0 && y.Entrances.All(e => e.Gap > OnOutlineM)),
@@ -773,15 +807,15 @@ static partial class YardExport
         var c = y.Company;
         var points = new List<double[]>();
         if (y.Outlines.Count > 0) points.AddRange(y.Outlines.SelectMany(o => o).Select(p => p.Json));
-        else points.Add(XY.Of(c.Node.Position).Json);
+        else points.Add(XY.Of(y.Anchor).Json);
         points.AddRange(y.Spots.Select(s => new[] {R(s.At.X), R(s.At.Y)}));
         points.AddRange(y.Entrances.Select(e => new[] {R(e.At.X), R(e.At.Y)}));
         return new
         {
-            file, company = c.CompanyName.ToString(), city = c.CityName.ToString(), company_item_uid = Hex(c.Uid), prefab_uid = Hex(y.Prefab.Uid),
-            company_point = XY.Of(c.Node.Position).Json,
+            file, kind = y.Kind, company = c?.CompanyName.ToString(), city = c?.CityName.ToString(), company_item_uid = c is null ? null : Hex(c.Uid), prefab_uid = Hex(y.Prefab.Uid),
+            company_point = XY.Of(y.Anchor).Json,
             bbox = new[] {points.Min(p => p[0]), points.Min(p => p[1]), points.Max(p => p[0]), points.Max(p => p[1])},
-            spots = y.Spots.Select(s => new {index = s.Index, depot = s.S.DepotType == CompanyDepotType.Load ? "load" : "unload", difficulty = Difficulty(s.S, s.Rigid), x = R(s.At.X), y = R(s.At.Y), yaw = R(s.Yaw, 6)}).ToList(),
+            spots = y.Spots.Select(s => new {index = s.Index, depot = s.Depot, difficulty = s.Rating, x = R(s.At.X), y = R(s.At.Y), yaw = R(s.Yaw, 6)}).ToList(),
             entrances = y.Entrances.Count, outlines = y.Outlines.Count, has_surfaces = hasSurfaces,
         };
     }
@@ -797,7 +831,8 @@ static partial class YardExport
             world.RequireAll();
             double mapMs = watch.Elapsed.TotalMilliseconds;
             var samples = new Samples(world);
-            var companies = Companies(world);
+            var sites = Companies(world).Select(c => (Prefab: (Prefab)c.Prefab, Kind: "company", Company: (Company?)c))
+                .Concat(ServiceSites(world).Select(s => (s.Prefab, s.Kind, Company: (Company?)null))).ToList();
             var allGates = Gates(world);
             var index = new List<object>();
             long bytes = 0;
@@ -810,7 +845,7 @@ static partial class YardExport
             // The map and the archives are read on this thread; the surface kinds are computed and the files written by
             // the workers (a bounded queue holds the gathered input).
             using var surface = new YardSurface.Source(world, game);
-            var hasSurfaces = new bool[companies.Count];var fileBytes = new long[companies.Count];
+            var hasSurfaces = new bool[sites.Count];var fileBytes = new long[sites.Count];
             var yards = new List<(Yard Yard, string File)>();
             double exportMs = 0;long computeMs = 0;
             var queue = new System.Collections.Concurrent.BlockingCollection<(int Index, string File, Exported X)>(2 * SurfaceJobs);
@@ -827,9 +862,9 @@ static partial class YardExport
             })).ToArray();
             try
             {
-                foreach (var c in companies)
+                foreach (var site in sites)
                 {
-                    var y = Build(world, samples, c);
+                    var y = Build(world, samples, site.Prefab, site.Kind, site.Company);
                     var one = Stopwatch.StartNew();
                     var x = Export(world, samples, y, allGates, nearbyRadius, gameVersion, surface);
                     exportMs += one.Elapsed.TotalMilliseconds;
@@ -845,7 +880,7 @@ static partial class YardExport
             var csv = new StringBuilder(CatalogHeader[..^1] + ",has_surfaces\n");
             for (int i = 0; i < yards.Count; ++i)
             {
-                csv.Append(CatalogRow(yards[i].Yard)[..^1]).Append(hasSurfaces[i] ? ",1\n" : ",0\n");
+                if (yards[i].Yard.Company is not null) csv.Append(CatalogRow(yards[i].Yard)[..^1]).Append(hasSurfaces[i] ? ",1\n" : ",0\n");
                 index.Add(IndexEntry(yards[i].Yard, yards[i].File, hasSurfaces[i]));
             }
             bytes = fileBytes.Sum();
