@@ -116,14 +116,26 @@ template<class Intent> PlannedPaths planned_paths(const std::vector<Intent>& int
 }
 
 namespace detail {
+// How far a vehicle gets within the horizon.
+inline double reach_m(const Actor& a,const PredictSettings& s) {
+    return std::max(std::isfinite(a.speed)?a.speed:0,s.launch_max_mps)*s.horizon_s;
+}
 // A path to move a box along: points with arc length; straight on past the end.
 struct Route {
     std::vector<Xy> p;std::vector<double> s;
+    static constexpr std::size_t block=32;                 // segments under one bounding box
+    std::vector<std::array<double,4>> boxes;               // x and y from, x and y to
     // length: the way's length from the last point when it is longer than the straight distance.
     void add(const Xy& q,double length=0) {
         const double d=p.empty()?0:std::hypot(q[0]-p.back()[0],q[1]-p.back()[1]);
         if(!p.empty() && d<1e-6) return;
         s.push_back(p.empty()?0:s.back()+(std::isfinite(length)?std::max(d,length):d));p.push_back(q);
+        const std::size_t i=p.size()-1;
+        if(i%block==0) boxes.push_back({q[0],q[1],q[0],q[1]});
+        for(std::size_t k=i/block-(i && i%block==0?1:0);k<=i/block;++k) {
+            auto& b=boxes[k];
+            b={std::min(b[0],q[0]),std::min(b[1],q[1]),std::max(b[2],q[0]),std::max(b[3],q[1])};
+        }
     }
     // Position and heading at distance d (d past the end: on along the last segment).
     std::array<double,3> at(double d) const {
@@ -134,20 +146,23 @@ struct Route {
         const double l=s[i+1]-s[i],u=(d-s[i])/l;
         return {p[i][0]+u*(p[i+1][0]-p[i][0]),p[i][1]+u*(p[i+1][1]-p[i][1]),std::atan2(p[i+1][1]-p[i][1],p[i+1][0]-p[i][0])};
     }
-    // The nearest point: its arc length (0 before the start), the distance to it and the heading there.
+    // The nearest point within a distance: its arc length (0 before the start), the distance to it and the heading there;
+    // none: d infinite.
     struct Nearest {double s=0,d=INFINITY,yaw=0;};
-    Nearest nearest(double x,double y) const {
-        Nearest out;
+    Nearest nearest(double x,double y,double within) const {
+        double best=INFINITY,at=0;std::size_t seg=0;
         for(std::size_t i=0;i+1<p.size();++i) {
-            const double dx=p[i+1][0]-p[i][0],dy=p[i+1][1]-p[i][1],u=std::clamp(((x-p[i][0])*dx+(y-p[i][1])*dy)/(dx*dx+dy*dy),0.0,1.0);
-            const double d=std::hypot(x-p[i][0]-u*dx,y-p[i][1]-u*dy);
-            if(d<out.d) out={s[i]+u*(s[i+1]-s[i]),d,std::atan2(dy,dx)};
+            if(const auto& b=boxes[i/block];i%block==0 && (x<b[0]-within || y<b[1]-within || x>b[2]+within || y>b[3]+within)) {i+=block-1;continue;}
+            const double dx=p[i+1][0]-p[i][0],dy=p[i+1][1]-p[i][1],ex=x-p[i][0],ey=y-p[i][1];
+            const double u=std::clamp((ex*dx+ey*dy)/(dx*dx+dy*dy),0.0,1.0),fx=ex-u*dx,fy=ey-u*dy,d2=fx*fx+fy*fy;
+            if(d2<best) {best=d2;at=u;seg=i;}
         }
-        return out;
+        if(!(best<=within*within)) return {};
+        return {s[seg]+at*(s[seg+1]-s[seg]),std::sqrt(best),std::atan2(p[seg+1][1]-p[seg][1],p[seg+1][0]-p[seg][0])};
     }
 };
-// On from the route's end (heading yaw): beside road when it goes along it, then or else straight.
-void onward(Route& r,double yaw,const std::vector<Xy>* road,double heading_deg);
+// On from the route's end (heading yaw): beside road when it goes along it, to reach_m of the route, then or else straight.
+void onward(Route& r,double yaw,const std::vector<Xy>* road,double heading_deg,double reach_m);
 inline Route straight(double x,double y,double yaw) {Route r;r.add({x,y});r.add({x+std::cos(yaw)*1000,y+std::sin(yaw)*1000});return r;}
 // Branches of a line predictor: the lines the vehicle is on or heads into (the header's rule).
 std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std::vector<Xy>>& lines,const PredictSettings& s,
