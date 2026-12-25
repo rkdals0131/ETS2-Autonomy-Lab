@@ -1,9 +1,5 @@
 #pragma once
-// The behavior tree's nodes (BehaviorTree.CPP 4) over a planning::World, and the per-tick
-// bookkeeping between the tree and the lane change state machine. The tree itself is XML
-// (config/behavior.xml), so its shape changes without a rebuild. Each tick: begin(), the tree
-// ticks (conditions read the world; ChangeLane records which side it wants and why), end()
-// steps the state machine once and writes the decision.
+// config/behavior.xml을 한 번 실행할 때 begin()이 요청을 비우고 end()가 차로 변경 상태를 한 번 갱신한다.
 #include "planning/barrier_stop.hpp"
 #include "planning/destination_stop.hpp"
 #include "planning/exit_approach.hpp"
@@ -22,12 +18,7 @@
 
 namespace planning {
 
-// Returning to the right lane after overtaking (KeepRightReady, keep_right_ready below): no vehicle
-// within range_m ahead in the right lane that the truck reaches within clear_s (the German rule of thumb:
-// back to the right where 20 s can be driven without slowing down), and the conditions true
-// continuously for hold_s. free_accel_mps2: a loaded truck picking up speed on a motorway.
-// since: when they began to hold; last: the last tick the node was reached (a gap restarts the hold); failed: the condition that failed at that tick
-// (keep_right_ready's names; "hold": all true for less than hold_s), "" when it held.
+// 오른쪽으로 복귀하면 clear_s 동안 감속 없이 갈 수 있어야 한다. 판단이 끊기면 hold_s를 다시 센다.
 struct KeepRight {
     double range_m=150,hold_s=6,clear_s=20,free_accel_mps2=.3;
     double since=NAN,last=NAN;
@@ -44,23 +35,16 @@ struct Context {
     std::string overtake_policy="confirm";
     // Written by the tree in a tick; the reason of the lane change under way.
     int want_side=0;std::string want_reason,decision,active_reason;
-    // Traffic lights (signal_stop.hpp): the settings, this tick's decision (the SignalStop node),
-    // whether the planner acts on it (signals: the stop point is published and the route and
-    // overtake lane changes do not start within signal_no_change_m of a stop), else it only shows it.
+    // signals가 꺼지면 신호는 표시만 한다. 켜면 정지선을 발행하고 그 근처의 차로 변경을 보류한다.
     SignalStopSettings signal_settings;
     SignalStopDecision signal_stop;
     bool signals=false;
     double signal_no_change_m=80;
     // Back to the right lane after overtaking (KeepRightReady); the policy is overtake_policy's.
     KeepRight keep_right;
-    // Past a lead that stands or crawls (StandingLead, standing_lead_side): since when the lead has been below
-    // acc_leads::lead_moving_mps, the last tick the node was reached (a gap restarts it), the condition that failed
-    // at that tick ("" when it held), and whether at that tick the lead had stood its hold_s and was in no queue at
-    // a stop (held; keep right's exception to standing); the policy is overtake_policy's.
+    // 정지 대기열이 아닌 앞차가 계속 느린지 추적한다. 판단이 끊기면 다시 센다.
     struct Standing {double since=NAN,last=NAN;std::string failed;bool held=false;} standing;
-    // Barriers (barrier_stop.hpp) and the route's end (destination_stop.hpp), as the lights:
-    // the settings, this tick's decision (the BarrierStop and DestinationStop nodes) and whether
-    // the planner acts on it (barriers, destination_stop), else it only shows it.
+    // 차단기와 목적지도 신호처럼 표시 여부와 정지 명령을 구분한다.
     BarrierStopSettings barrier_settings;
     BarrierStopDecision barrier_stop;
     bool barriers=false;
@@ -98,17 +82,11 @@ struct Context {
     JunctionStopSettings junction_stop_settings;
     // The speed toward an exit whose lanes are still to be crossed (exit_approach.hpp).
     ExitApproachSettings exit_settings;
-    // The turn signal for a junction's turn (junction_flow.hpp's JunctionSignal: max(30 m, 3 s at the
-    // speed) ahead of a blinker span, held to its end): commanded with turn_blinkers
-    // (turn_signal_command), else only shown. A lane change's own signal comes first. junction_side:
-    // this tick's side (begin()).
+    // 차로 변경 신호를 먼저 내고, 교차로 신호는 turn_blinkers가 켜진 경우에만 조작한다.
     bool turn_blinkers=false;
     JunctionSignal junction_signal;
     int junction_side=0;
-    // The learned tactical policy (docs/38, planning/policy_decision.hpp): "off", "shadow" (it
-    // decides and is compared; the tree commands as without it) or "command" (the Policy branch
-    // takes the place of Overtake and Keep right). The last decision's wanted side (-1, 0, 1) and
-    // whether it is valid (the model ran); held between decisions.
+    // shadow는 비교만 하고 command는 추월과 복귀를 대신한다. 다음 판단까지 유효한 방향을 유지한다.
     std::string policy="off";
     int policy_side=0;bool policy_ready=false;
     // A route lane change whose exit is this near signals before its lane is there (end(), S49).
@@ -133,11 +111,9 @@ struct Context {
     double speed_cap() const {return std::min(zone_cap().cap,exit_cap());}
     // Any stop kind on: the planner publishes the stop point.
     bool stops_on() const {return signals || barriers || destination_stops || junction_wait.active() || stop_signs || obstacles;}
-    // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason
-    // as StopPoint's (control/stop_reason.hpp), stop_reason::none for none.
-    // At the same line the kind taken first stays (the stop sign before the yield at its junction).
+    // 실제 정지선만 비교한다. 거리가 같으면 먼저 확인한 사유를 유지한다.
     struct Stop {uint8_t reason=0;double s=NAN,distance_m=NAN;uint64_t prefab_uid=0;uint32_t number=0;};
-    Stop stop_in_force() const {
+    Stop stop_command() const {
         Stop out;
         const auto take=[&out](bool on,bool stop,uint8_t reason,double s,double distance,uint64_t uid,uint32_t number) {
             if(on && stop && std::isfinite(s) && !(std::isfinite(out.s) && s>=out.s)) out={reason,s,distance,uid,number};
@@ -146,9 +122,15 @@ struct Context {
         take(barriers,barrier_stop.stop,stop_reason::barrier,barrier_stop.s,barrier_stop.distance_m,barrier_stop.prefab_uid,barrier_stop.number);
         take(destination_stops,destination_stop.stop,stop_reason::destination,destination_stop.s,destination_stop.distance_m,0,0);
         take(stop_signs,stop_sign.stop,stop_reason::stop_sign,stop_sign.s,stop_sign.distance_m,stop_sign.prefab_uid,0);
-        take(true,junction_wait.active(),stop_reason::yield,junction_wait.s,junction_wait.distance_m,junction_wait.prefab_uid,0);
         take(obstacles,obstacle_acts(),stop_reason::obstacle,obstacle_stop.s,obstacle_stop.distance_m,0,0);
         return out;
+    }
+    // 양보 위치는 차로 변경 판단과 V3 관측에만 합친다. ACC에 보내는 정지 명령은 따로 고른다.
+    Stop stop_in_force() const {
+        const auto stop=stop_command();
+        if(junction_wait.active() && (!std::isfinite(stop.s) || junction_wait.s<stop.s))
+            return {stop_reason::yield,junction_wait.s,junction_wait.distance_m,junction_wait.prefab_uid,0};
+        return stop;
     }
     // A stop in force within signal_no_change_m of the front bumper.
     bool stop_near() const {
@@ -156,11 +138,7 @@ struct Context {
     }
 };
 
-// What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields):
-// the stop in force (Context::stop_in_force); nothing with all stop kinds off. other_path_id/
-// other_s: the same stop on the lane files beside (side_stop_lines, barrier_side_stop_lines,
-// destination_side_stop_lines, junction_side_stop_lines; an obstacle has
-// none: it is on the followed lane), index for index.
+// /ets2/planning/stop은 실제 정지 명령과 인접 차로의 대응 위치를 함께 보낸다.
 struct StopOutput {
     uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;
     std::vector<uint64_t> other_path_id;std::vector<double> other_s;
@@ -169,31 +147,12 @@ std::optional<StopOutput> stop_output(const Context& c);
 
 inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 
-// KeepRightReady: back to the right lane. Holds when, continuously for keep_right.hold_s: ACC is on
-// (the set speed is the yardstick), the truck moves (acc_leads::lead_moving_mps or faster: standing or
-// crawling it is in a queue, at a stop or in a toll plaza, not past an overtake; standing behind a lead that StandingLead
-// has held, Context::standing.held, it may: there the free right lane is the way past the lead where StandingLead does not
-// take the right, and that lead's hold stands for keep right's own), the road is one keep right applies on (keep_right_road: a motorway or
-// expressway, or outside urban areas), a lane exists to the right, no lane change is under way (the
-// state machine's or drive_speed's), the right lane stays one lane over along the change and
-// keep_right.range_m beyond (lane_beside_problem) and its gap is free (gap_problem, both as LaneFree), no
-// vehicle within keep_right.range_m ahead in the right lane is reached within keep_right.clear_s
-// (vehicle_reached_ahead), and the route does not want a
-// lane to the left within route_range. Its own lane change keeps it holding through Signal and
-// WaitGap (the conditions still checked but the gap, which the state machine's WaitGap waits for; the
-// hold not) and Execute; after it (Done, Abort) it
-// fails once so the state machine goes back to Idle, and the hold starts again. A tick in which the
-// node is not reached (a branch above won) restarts the hold.
+// 우측 차로의 연속성, 앞차와의 간격, 경로를 확인한다. 변경 중에는 상태 기계가 간격을 기다린다.
+// 정체 중에는 복귀하지 않는다. 정지한 앞차를 지나야 할 때는 앞차 대기 시간을 인정한다.
 bool keep_right_ready(Context& c,double route_range);
 
-// StandingLead: the side of a lane change past the lead, else 0. The lead (ACC on, within SlowLead's range_m) below
-// acc_leads::lead_moving_mps (standing or crawling) continuously for SlowLead's hold_s, not in a queue at a stop
-// (lead_queued, with the predictor's held_gap_m between queued vehicles), into a same-direction lane beside that
-// stays one lane over for the change, the lead's gap and the change back (lane_beside_problem, as LaneFree) and that
-// the route allows up to the change back (route_allows within that manoeuvre's length, at most route_range). The
-// gap is not asked for: standing, the truck signals and the
-// state machine waits for it in WaitGap. The left lane first; the right one only where keep right does not apply
-// (keep_right_road: in towns, off motorways). Its own change keeps its side through Signal, WaitGap and Execute.
+// 정지한 앞차를 지나는 동안과 복귀할 때까지 차로와 경로가 이어져야 한다.
+// 좌측을 먼저 살피고 우측 통행 의무가 없는 도로에서만 우측을 고려한다. 간격은 WaitGap에서 기다린다.
 int standing_lead_side(Context& c,double route_range);
 
 // The turn signal the planner wants when it commands (-1 left, 0 off, 1 right): its own lane
@@ -205,11 +164,7 @@ inline int turn_signal(const Context& c) {
     return own?c.fsm.side():0;
 }
 
-// What the planner publishes on /ets2/planning/turn_signal when it commands: its lane change's signal
-// (turn_signal: -1, 1), else with turn_blinkers the turn signal for a junction's turn as -2 left, 2
-// right (Context::junction_side, this tick's JunctionSignal), else 0. drive_speed presses the lever
-// the same for both, but takes a +-2 as no lane change request (control/turn_signal.hpp's turn,
-// lane_change_signal): a turn signal never starts a lane change.
+// ±1은 차로 변경이고 ±2는 회전 표시만 한다. 회전 표시로 차로 변경을 시작하지 않는다.
 inline int turn_signal_command(const Context& c) {
     if(const int lane=turn_signal(c)) return lane;
     if(c.turn_blinkers && c.junction_side) return 2*c.junction_side;

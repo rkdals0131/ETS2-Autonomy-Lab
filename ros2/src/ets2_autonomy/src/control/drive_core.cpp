@@ -42,14 +42,12 @@ struct DriveEpoch {
     StopPointBrake stop_brake;
     curve_lead::Gate curve_lead_gate;
     bool neural_curve_floor=false,neural_arrival_hold=false;
-    neural::RequestJerk neural_jerk;
+    neural::RequestJerk request_jerk,yield_jerk;
     double next_lane_read=.5,next_limit_read=0,next_junction_read=0;
     long long limit_events_path=-1,junction_events_path=-1;
     double limit_said_s=NAN,limit_said_mps=NAN,last_stop_s=NAN;
     std::string junction_cap_said="(none)";
     ObstacleThrottleRelease obstacle_release;
-    CrawlSpeed turn_crawl;
-    bool turn_crawling=false;
     LccState lcc_machine;
     bool was_on_lane=false,was_kept=false,keep_said=false;
     lane_change_log::Log change_log;
@@ -731,12 +729,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             speed_target=std::min(speed_target,gap_cap);
         }
     }
-    // Turn conflicts' cap (junction_turn.hpp): a junction turn's Slow, and its creep's speed (CrawlSpeed's
-    // pedals drive the creep below).
-    if(acc && lane_frame && std::isfinite(junction.conflict_cap)) {
-        dbg.caps.set(drive_debug::Conflict,junction.conflict_cap);
-        speed_target=std::min(speed_target,junction.conflict_cap);
-    }
     // The planner's low-speed zone cap expires after 0.5 s.
     const double planner_cap_now=planner_cap.update(std::chrono::duration<double>(now.time_since_epoch()).count());
     if(planner_cap.lapse) log<<"Planner speed cap: no value for "<<planner_cap.fresh_s<<" s, not applied"<<'\n';
@@ -763,15 +755,14 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     // The line in the provider's arc length (a held distance counted down: from where the truck is).
     last_stop_s=!lane?NAN:stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
     double line_ahead_m=NAN;  // the planner's stop line from the reference point on the lane, NaN none placed
-    // Turn conflicts: a junction turn's wait line (Wait, Blocked) nearer than the planner's line is the
-    // line given instead, the same way (the planner's stays last_stop_s). A creep's end
-    // is not given: CrawlSpeed stops there.
+    if(lane_frame && acc && std::isfinite(junction.wait_line_s)) {
+        dbg.turn_wait=true;
+        dbg.turn_line_m=lane->lane_s(junction.wait_line_s)-lane->progress;
+    }
     const bool planner_line=lane_frame && acc && (stop_frame.ahead || stop_frame.s);
-    const bool turn_wait=lane_frame && acc && std::isfinite(junction.wait_line_s) && !junction.creep && (!planner_line || junction.wait_line_s<last_stop_s);
-    if(planner_line || turn_wait) {
-        if(planner_line) {line_ahead_m=lane->lane_s(last_stop_s)-lane->progress;dbg.stop_line_m=line_ahead_m;}
-        const double line_ahead=turn_wait?lane->lane_s(junction.wait_line_s)-lane->progress:line_ahead_m;
-        if(turn_wait) {dbg.turn_wait=true;dbg.turn_line_m=line_ahead;}
+    if(planner_line) {
+        const double line_ahead=lane->lane_s(last_stop_s)-lane->progress;
+        line_ahead_m=line_ahead;dbg.stop_line_m=line_ahead;
         const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
         dbg.stop_line_gap=line.gap;
         if(frame.virtual_lead_range_m>0 && line_ahead>frame.virtual_lead_range_m) result.dropped_far=true;
@@ -920,7 +911,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(lead_id && std::isfinite(lead_gap) && std::isfinite(lead_speed))
         lead={true,*lead_id,lead_combination,lead_gap,lead_speed,vehicle.valid && vehicle.id==*lead_id?vehicle.accel_mps2:0};
     last_lead=lead;
-    const bool at_destination_stop=!zone_override && lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==stop_reason::destination;
+    const bool at_destination_stop=!zone_override && lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==stop_reason::destination;
     const bool at_lane_end=lead_id==lane_end_id && lane;
     // The neural policy (control/neural_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
     const auto& neural_now=direct.now;
@@ -994,24 +985,25 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // Falling back to a gap has to end before the lane beside does: the comfortable braking of a curve.
         in.set_speed_brakes=lane_change.making_gap;
         in.set_speed_down_mps2=lane_change.making_gap?std::max(style.set_speed_down_mps2,style.curve_braking_mps2):style.set_speed_down_mps2;
+        const double limit=lane_frame && acc_run?junction.accel_cap_mps2:INFINITY;
+        const double cap=yield_jerk.update(std::min(limit,in.accel_max_mps2),frame.speed,dt,false);
+        if(cap<in.accel_max_mps2) in.accel_cap_mps2=cap;
         if(neural_now) {
             // 유효한 신호 정지선으로 HOLD 중이면 정책의 양의 요청만으로 출발하지 않는다.
             // 신호 해제나 운전자 입력으로 들어온 재출발 요청은 보존한다.
-            const bool signal_hold=acc_mode_last==AccMpc::Hold && !in.resume && !zone_override && !turn_wait &&
+            const bool signal_hold=acc_mode_last==AccMpc::Hold && !in.resume && !zone_override &&
                 lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==stop_reason::traffic_light;
-            const bool waiting_for_turn=turn_wait && !zone_override && lead_id==stop_point_id;
             const auto adjusted=neural::request(in,*neural_now,acc_mode_last,dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,
                 pilot_mode && acc_run && (at_destination_stop || at_lane_end),clead_active?&clead:nullptr,
-                settings->curve_early_s,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg),
-                waiting_for_turn?settings->stop_margin_m:NAN);
+                settings->curve_early_s,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg));
             if(signal_hold) {
                 in.resume=false;
                 in.accel_request_mps2=std::min(0.,in.accel_request_mps2);
                 dbg.neural["signal_hold"]=true;
             }
-            const bool urgent=adjusted.vehicle_brake || adjusted.curve_floor || waiting_for_turn || signal_hold ||
+            const bool urgent=adjusted.vehicle_brake || adjusted.curve_floor || signal_hold ||
                 acc_mode_last==AccMpc::Emergency || neural::lead_need(in)>acc_leads::approach_mps2;
-            in.accel_request_mps2=neural_jerk.update(in.accel_request_mps2,frame.speed,dt,urgent);
+            in.accel_request_mps2=request_jerk.update(in.accel_request_mps2,frame.speed,dt,urgent);
             if(adjusted.vehicle_brake) dbg.neural["vehicle_brake"]=in.accel_request_mps2;
             if(adjusted.arrival_hold) dbg.neural["arrival_hold"]=true;
             if(adjusted.curve_floor) dbg.neural["curve_floor"]=in.accel_request_mps2;
@@ -1019,7 +1011,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             if(adjusted.curve_floor!=neural_curve_floor) log<<"Neural policy curve braking: "<<(adjusted.curve_floor?"on":"off")<<'\n';
             neural_arrival_hold=adjusted.arrival_hold;neural_curve_floor=adjusted.curve_floor;
         } else {
-            neural_curve_floor=false;neural_arrival_hold=false;neural_jerk.reset();
+            neural_curve_floor=false;neural_arrival_hold=false;
+            request_jerk.reset();
             // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).
             const bool was=stop_brake.on();
             const double brake=stop_brake.update(acc_run && lead.valid && lead.id==stop_point_id,lead.gap_m,frame.speed,settings->stop_margin_m,
@@ -1043,7 +1036,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // A non-finite MPC output: its state is lost and does not come back; the session ends
         // without sending this frame (the release follows; the last command sent was finite).
         if(acc_run && out.status==AccMpc::NonFinite) {log<<"ACC MPC output not finite; releasing control"<<'\n';return ending("acc_fault","ACC MPC output not finite");}
-        stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !turn_wait && !zone_override);
+        stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !zone_override);
         const auto pedals=neural::actuators(out,acc_run,frame.axes&4);
         command.throttle=float(pedals.throttle);command.brake=float(pedals.brake);
         command.retarder_step=int8_t(pedals.retarder_step);command.engine_brake=pedals.engine_brake;
@@ -1076,22 +1069,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             } else no_move_since.reset();
         }
     }
-    // Turn conflicts' creep: CrawlSpeed holds the creep's speed with the pedals to its end, the front
-    // bumper stop_margin_m before the line (the ACC's STOP gives no throttle below 1 m/s within 3 m of a
-    // stopped lead, acc_leads.hpp), and holds the brake there. Not past the planner's line nearer than its end,
-    // not in the ACC's emergency, not with a vehicle lead within 5 m beyond its end: the ACC's pedals then.
-    const double creep_end=lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
-                           ?lane->lane_s(junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
-    const bool creeping=!zone_holding && !neural_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
-                        && acc_mpc.output().mode!=AccMpc::Emergency
-                        && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
-    if(creeping) {
-        const double to_end=creep_end;
-        const double creep=std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0;
-        const auto pedals=turn_crawl.update(to_end>.05?std::min(creep,std::sqrt(2*.5*std::max(0.0,to_end))):0.0,0.0,frame.speed,dt);
-        command.throttle=float(pedals.throttle);command.brake=float(pedals.brake);command.retarder_step=0;command.engine_brake=false;
-    } else if(turn_crawling) turn_crawl.reset();
-    turn_crawling=creeping;
     // Autopilot: the start holds the brake (the ACC is off until it is done and LCC steers); nobody steering
     // cuts the throttle, then brakes to a stop (the ACC off) and parks: the session ends once the parking
     // brake is on (autopilot_no_lane). The start's, the arrival's and the park's game control presses
@@ -1177,7 +1154,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     result.speed_target=speed_target;result.preview_cap=preview_cap;
     result.steering_target=steering_target;result.wheel_angle=wheel_angle;result.wheel_rate=wheel_rate;
     result.style=style;result.style_lateral=style_lateral;result.pilot=pilot;
-    result.lcc=lcc_state;result.steering=steering;result.lane_frame=lane_frame;result.creeping=creeping;
+    result.lcc=lcc_state;result.steering=steering;result.lane_frame=lane_frame;
     result.goal=goal;result.reference=reference;
     result.log=std::move(log).str();
     return result;

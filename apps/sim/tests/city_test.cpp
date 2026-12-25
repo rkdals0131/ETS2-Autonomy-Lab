@@ -1836,7 +1836,8 @@ void CityPlannerParity() {
     const auto path=in.local_lanes.files->at(1).lane->path_id;
     in.junction_wait={path,250,city::parse_uid(prefab)};
     const auto stopped=waiting.planner.tick(in);
-    CHECK(stopped.stop && stopped.stop->reason==4 && stopped.stop->s==250);
+    // 양보 위치는 V3에 남아도 ACC의 가상 앞차로 돌아가지 않는다.
+    CHECK(stopped.stop && stopped.stop->reason!=stop_reason::yield);
     CHECK(stopped.scene["teacher"]["yield_wait"]==true);
     CHECK(stopped.scene["yield_courtesy"]["decel_mps2"]==1.);
     in.t=15;

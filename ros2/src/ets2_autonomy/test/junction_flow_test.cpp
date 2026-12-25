@@ -191,7 +191,8 @@ TEST(BehaviorTree,DriveWaitHoldsTheLaneChange) {
     p.tick(0);
     EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
     auto out=planning::stop_output(p.c);
-    ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,98);EXPECT_EQ(out->prefab_uid,junction_uid);EXPECT_EQ(out->number,0u);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,stop_reason::none);EXPECT_FALSE(std::isfinite(out->s));
+    EXPECT_EQ(p.c.stop_in_force().reason,stop_reason::yield);
     EXPECT_EQ(out->path_id,1u);
     // The nearest stop wins: a red light 10 m before the junction's line (22 m from the front bumper at
     // 10 m/s: 2.5 m/s^2, a red the truck stops for).

@@ -310,7 +310,7 @@ End DriveSession::session(double set_speed) {
             assist_state->publish(state);
             // The planner's policy sees the wait for crossing traffic as a yield line.
             ets2_msgs::msg::StopPoint wait;wait.header=state.header;wait.path_id=state.lane_path_id;wait.s=NAN;
-            if(lane && !junction.creep && std::isfinite(junction.wait_line_s)) {wait.s=junction.wait_line_s;wait.prefab_uid=junction.prefab_uid;wait.reason=ets2_msgs::msg::StopPoint::REASON_YIELD;}
+            if(lane && std::isfinite(junction.wait_line_s)) {wait.s=junction.wait_line_s;wait.prefab_uid=junction.prefab_uid;wait.reason=ets2_msgs::msg::StopPoint::REASON_YIELD;}
             junction_wait->publish(wait);
         }
         // The lane in use, 50 m behind to 400 m ahead, once a second.
@@ -377,7 +377,7 @@ End DriveSession::session(double set_speed) {
             if(input.cap_on) std::cout<<" junction_cap="<<junction.cap;
             std::cout<<" style="<<settings->driving_style<<"(lat "<<out.style_lateral<<", decel "<<style.curve_deceleration_mps2<<", accel "<<style.accel_mps2<<")";
             if(input.paths_on) std::cout<<" wide_turn="<<(junction.wide.empty()?"none":"\""+junction.wide+"\"");
-            if(input.conflicts_on && !junction.plan.empty()) std::cout<<" turn="<<junction.turn<<":"<<junction.plan<<(out.creeping?"(creeping)":"");
+            if(input.conflicts_on && !junction.plan.empty()) std::cout<<" turn="<<junction.turn<<":"<<junction.plan;
             if(lane && lateral_mpc) std::cout<<" lcc_status="<<unsigned(dbg.mpc_status)<<" trailer="<<(now-frame.trailer_time<=200ms)
                 <<" hitch="<<std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
             std::cout<<" acc_mode="<<unsigned(out.acc.mode)<<" a_des="<<out.acc.a_des_mps2

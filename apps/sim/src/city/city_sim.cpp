@@ -1061,7 +1061,7 @@ void CitySim::plan_tick() {
     input.semaphores=signals_.entries(t_,x_,y_,700);
     input.request_scene=cfg_.direct_control && scene_due();
     input.junction_wait={};
-    if(P.drive.lane && !P.out.junction.creep) input.junction_wait={P.drive.lane->path_id,P.out.junction.wait_line_s,P.out.junction.prefab_uid};
+    if(P.drive.lane) input.junction_wait={P.drive.lane->path_id,P.out.junction.wait_line_s,P.out.junction.prefab_uid};
     auto plan=plan_drive(P.core,input,P.drive,P.wanted);
     P.scene=std::move(plan.scene);
     // The AI's planned junction curves for the intent predictor (the nearest intent_vehicles, as the core).
@@ -1859,8 +1859,9 @@ void CitySim::write_log() {
     if(cfg_.turn_conflicts && !P.out.junction.plan.empty() && P.drive.lane) {
         const auto& J=P.out.junction;
         const double here=P.drive.lane->provider_s(lane_s_);
+        r["yield_accel_mps2"]=J.accel_cap_mps2;
         r["c9"]={J.turn,J.plan,std::isfinite(J.wait_line_s)?nlohmann::json(round_to(J.wait_line_s-here,.01)):nlohmann::json(),
-                 std::isfinite(J.conflict_cap)?nlohmann::json(round_to(J.conflict_cap,.01)):nlohmann::json(),J.creep,J.deciding,J.phase,
+                 nullptr,false,J.deciding,J.phase,
                  std::isfinite((P.out.debug.turn_line_m-P.out.front_offset))?nlohmann::json(round_to((P.out.debug.turn_line_m-P.out.front_offset),.01)):nlohmann::json()};
     }
     auto ai=nlohmann::json::array();

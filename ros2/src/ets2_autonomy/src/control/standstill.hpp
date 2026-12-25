@@ -16,7 +16,6 @@ inline constexpr double toll_payment=.3;
 inline constexpr double detour=.1;
 inline constexpr double make_room=.1;
 inline constexpr double trail_motion=.05;
-inline constexpr double crawl_hold=.3;
 inline constexpr double junction_wait=.3;
 inline constexpr double stop_profile=.05;
 

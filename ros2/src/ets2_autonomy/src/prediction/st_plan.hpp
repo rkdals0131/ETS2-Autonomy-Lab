@@ -37,6 +37,7 @@ inline const char* plan_name(Plan p) {
 
 struct SpeedDecision {
     Plan plan=Plan::Go;
+    double accel_cap_mps2=INFINITY,enter_s=INFINITY;
     double wait_line_s=NAN;
     int deciding=-1;
     double ego_in=NAN,ego_out=NAN;
@@ -164,7 +165,9 @@ struct Occupancy {
             && required_decel_mps2>set.yield_decel_mps2;
     }
 };
-Occupancy occupancy(const StConflict& cell,const detail::Profile& path,bool inside,const SpeedSettings& set);
+Occupancy occupancy(const StConflict& cell,const Prediction& prediction,const detail::Profile& path,
+                    bool inside,const SpeedSettings& set,double delay_s=0);
+double yield_accel(double distance,double speed,double enter_s);
 
 // The truck's body now (43-1b): its outlines at the sweep's station at s_now (no margin).
 struct EgoNow {bool valid=false,trailer_ok=false;detail::Obb tractor{},trailer{};};

@@ -186,11 +186,37 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
     return out;
 }
 
-Occupancy occupancy(const StConflict& cell,const detail::Profile& path,bool inside,const SpeedSettings& set) {
-    const double enter=path.reach(cell.s_lo);
+// 상대가 트럭을 볼 때부터 겹침까지 예측 경로를 따라 남은 거리를 잰다.
+static double required_braking(const StConflict& cell,const Prediction& p,double seen,double reaction) {
+    if(seen>=cell.t_in || cell.hypothesis<0) return INFINITY;
+    const auto& boxes=p.hypotheses[std::size_t(cell.hypothesis)].boxes;
+    double distance=0,speed=cell.arrival_mps;
+    for(std::size_t i=1;i<boxes.size() && boxes[i].t<=cell.t_in;++i) {
+        const auto& a=boxes[i-1];
+        const auto& b=boxes[i];
+        if(b.t<=seen) continue;
+        const double part=std::min(1.,(b.t-seen)/(b.t-a.t));
+        distance+=part*std::hypot(b.x-a.x,b.y-a.y);
+        if(a.t<=seen && std::isfinite(a.speed) && std::isfinite(b.speed))
+            speed=b.speed+part*(a.speed-b.speed);
+    }
+    const double room=distance-speed*reaction;
+    return room>0?speed*speed/(2*room):INFINITY;
+}
+
+Occupancy occupancy(const StConflict& cell,const Prediction& p,const detail::Profile& path,
+                    bool inside,const SpeedSettings& set,double delay_s) {
+    const double enter=path.reach(cell.s_lo)+delay_s;
     const double seen=inside || cell.right==Right::Ours?0:enter;
-    const double available=cell.t_in-seen-set.reaction_s;
-    return {enter,path.reach_past(cell.s_hi),available>0?cell.arrival_mps/(2*available):INFINITY};
+    return {enter,path.reach_past(cell.s_hi)+delay_s,required_braking(cell,p,seen,set.reaction_s)};
+}
+
+double yield_accel(double distance,double speed,double enter_s) {
+    if(enter_s<=0) return INFINITY;
+    if(distance<=0) return speed>0?-INFINITY:0;
+    if(std::isfinite(enter_s) && distance>speed*enter_s/2)
+        return 2*(distance-speed*enter_s)/(enter_s*enter_s);
+    return -stop_line_decel(speed,distance,0);
 }
 
 SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,const SpeedSettings& set) {
@@ -212,9 +238,14 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             places.push_back({st.s,INFINITY,wait});
         }
     }
-    const auto halt=[&](Plan plan,double at,std::uint64_t id) {
+    const auto limit=[&](Plan plan,double at,double enter,int index,std::uint64_t id) {
+        const double wait=std::max(stop,at);
+        const double cap=std::max(-set.wait_max_decel_mps2,yield_accel(wait-here,v,enter));
+        if(cap>=d.accel_cap_mps2) return;
+        d.accel_cap_mps2=cap;d.enter_s=enter;d.deciding=index;
+        d.ego_in=d.ego_out=NAN;
         d.plan=plan;
-        d.wait_s=std::max(stop,at);
+        d.wait_s=wait;
         d.wait_line_s=w.path_s_at(d.wait_s+w.front_m+in.stop_margin_m);
         d.key=std::string(plan_name(plan))+" "+std::to_string(id);
         d.text=in.what+": "+d.key+" at s "+std::to_string(d.wait_line_s);
@@ -244,22 +275,35 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             if(!inside && stop<place.begin) contact=std::min(contact,place.wait+set.blocked_back_m);
             break;
         }
-        for(int i=0;i<int(d.conflicts.size());++i) {
-            auto& cell=d.conflicts[std::size_t(i)];
-            if(cell.source==Source::Standing || cell.s_hi<std::max(here,place.begin)
-               || cell.s_lo>=place.end || cell.s_lo>=line) continue;
-            const auto t=occupancy(cell,path,inside,set);
-            if(!t.yields(cell,set) || stop>=place.begin) continue;
-            d.deciding=i;
-            d.ego_in=t.enter_s;d.ego_out=t.clear_s;
-            halt(Plan::Wait,place.wait,cell.front);
-            return d;
+        if(stop>=place.begin) continue;
+        const double first=path.reach(place.begin);
+        if(!std::isfinite(first)) continue;
+        // 한 차량을 보낸 뒤 같은 자리의 나머지 차량과 다시 대조한다.
+        double delay=0;
+        int deciding=-1;
+        while(first+delay<=p.horizon_s) {
+            double next=delay;
+            for(int i=0;i<int(d.conflicts.size());++i) {
+                const auto& cell=d.conflicts[std::size_t(i)];
+                if(cell.source==Source::Standing || cell.s_hi<place.begin
+                   || cell.s_lo>=place.end || cell.s_lo>=line) continue;
+                const auto t=occupancy(cell,p,path,inside,set,delay);
+                if(!t.yields(cell,set)) continue;
+                const double after=cell.t_out+set.gap_s-path.reach(cell.s_lo);
+                if(after>next) {next=after;deciding=i;}
+            }
+            if(next==delay) break;
+            delay=next;
+        }
+        if(deciding<0) continue;
+        const auto& cell=d.conflicts[std::size_t(deciding)];
+        limit(Plan::Wait,place.wait,first+delay<=p.horizon_s?first+delay:INFINITY,deciding,cell.front);
+        if(d.deciding==deciding) {
+            d.ego_in=path.reach(cell.s_lo);
+            d.ego_out=path.reach_past(cell.s_hi);
         }
     }
-    if(blocked) {
-        d.deciding=obstacle;
-        halt(Plan::Blocked,v<standstill::junction_wait?here:contact-set.blocked_back_m,blocked);
-    }
+    if(blocked) limit(Plan::Blocked,contact-set.blocked_back_m,INFINITY,obstacle,blocked);
     return d;
 }
 

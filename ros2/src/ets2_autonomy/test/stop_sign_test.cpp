@@ -324,10 +324,11 @@ TEST(BehaviorTree,StopSignStopsThenTheYieldDecides) {
     p.tick(2);
     EXPECT_FALSE(p.c.stop_sign.stop);
     out=planning::stop_output(p.c);
-    ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,98);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,stop_reason::none);EXPECT_FALSE(std::isfinite(out->s));
+    EXPECT_EQ(p.c.stop_in_force().reason,stop_reason::yield);
     p.tick(2.1);
     out=planning::stop_output(p.c);
-    ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,stop_reason::none);
     p.c.junction_wait={};
     EXPECT_EQ(p.tick(2.7),"keep lane; stop sign: stopped, checking the junction");
     out=planning::stop_output(p.c);
@@ -372,7 +373,9 @@ TEST(BehaviorTree,TheNearestStopWinsWithTheStopSign) {
     p.c.junction_wait={1,60,0x77,34};
     p.tick(.2);
     out=planning::stop_output(p.c);
-    ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,60);EXPECT_EQ(out->prefab_uid,0x77u);
+    // 가까운 양보 위치는 뒤쪽의 실제 일시정지 명령을 가리지 않는다.
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,stop_reason::stop_sign);EXPECT_DOUBLE_EQ(out->s,98);
+    EXPECT_EQ(p.c.stop_in_force().s,60);
 }
 
 /// @brief 전방의 더 낮은 제한속도를 상태에 표시

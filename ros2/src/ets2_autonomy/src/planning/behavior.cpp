@@ -64,12 +64,12 @@ std::optional<StopOutput> stop_output(const Context& c) {
     if(!c.stops_on()) return std::nullopt;
     StopOutput out;
     out.path_id=c.w.lane?uint64_t(c.w.lane->path_id):0;
-    const auto stop=c.stop_in_force();
+    const auto stop=c.stop_command();
     if(stop.reason!=stop_reason::none) {
         out.s=stop.s;out.reason=stop.reason;out.prefab_uid=stop.prefab_uid;out.number=stop.number;
         const auto lines=stop.reason==stop_reason::traffic_light?side_stop_lines(c.w,c.signal_stop,c.signal_settings):
                          stop.reason==stop_reason::barrier?barrier_side_stop_lines(c.w,c.barrier_stop,c.barrier_settings):
-                         (stop.reason==stop_reason::yield || stop.reason==stop_reason::stop_sign)?junction_side_stop_lines(c.w,stop.s,stop.prefab_uid,c.flow):
+                         stop.reason==stop_reason::stop_sign?junction_side_stop_lines(c.w,stop.s,stop.prefab_uid,c.flow):
                          stop.reason==stop_reason::destination?destination_side_stop_lines(c.w,c.destination_stop):std::vector<SideStopLine>{};
         for(const auto& line:lines) {out.other_path_id.push_back(line.path_id);out.other_s.push_back(line.s);}
     }

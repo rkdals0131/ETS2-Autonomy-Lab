@@ -109,7 +109,7 @@ struct DriveOutput {
     double style_lateral=0;
     autopilot::Target pilot{};
     Lcc lcc=Lcc::Off,previous_lcc=Lcc::Off;
-    bool steering=false,lane_frame=false,creeping=false;
+    bool steering=false,lane_frame=false;
     LateralController::Output goal{};
     LaneMerge::Reference reference{0,0,0};
     hud::Points mpc_points;

@@ -2,8 +2,7 @@
 // Junction turns in drive_speed without ROS (control/junction_turn.hpp, control/junction_speed.hpp): the speed
 // cap's profile before and in a junction's span, the space a turn may use beside its lane and the path planned
 // in it, the file sources; with turn conflicts on a 3 m lane right turn a wait for an oncoming car, no wait for
-// a far standing one, blocked by one standing in the space, the creep and its confirmation, and three broken
-// creeps as a deadlock.
+// a far standing one and a parked vehicle blocking the path.
 #include "control/junction_turn.hpp"
 #include "planning/signal_stop.hpp"
 #include "control/stop_point.hpp"
@@ -379,9 +378,7 @@ Drive right_turn(double r=8) {
     line("junction",{{x_exit+10,3},{before+r/2,3},{before-10,3}});
     return Drive(arc_turn(r,-1),3,1000,span,scene);
 }
-// The truck with turn conflicts on, 0.1 s steps: its reference point at provider s, its speed obeying
-// the frame (the junction cap, the conflict cap, a stop at the wait line at up to 2 m/s^2, the creep at
-// up to 1 m/s to its end), the traffic moving at constant velocity.
+// 0.1초마다 회전 속도와 양보 가속도 상한을 적용한다. 상대는 등속으로 진행한다.
 struct ConflictDrive {
     Drive d;
     double s=0,v=0,v_set=8,front_m=4.66;
@@ -400,22 +397,17 @@ struct ConflictDrive {
         in.stop_s=stop_s;
         in.scene=[this] {return d.has_scene?jt::Scene{&d.scene,d.scene_version}:jt::Scene{};};
         in.predictor=predictor;in.signals=&signals;
-        const auto before=f.plan+(f.creep?"*":"");
+        const auto before=f.plan;
         f=d.turns.update(d.lane,d.spans,in);
         d.log.insert(d.log.end(),f.log.begin(),f.log.end());
         for(const auto& l:f.log) trace+="\n  "+std::to_string(d.t).substr(0,5)+" "+l;
-        if(f.plan+(f.creep?"*":"")!=before) trace+="\n  "+std::to_string(d.t).substr(0,5)+" plan "+f.plan+(f.creep?" (creep)":"")+" s "+std::to_string(s)+" v "+std::to_string(v);
-        double target=std::min({v_set,f.cap,f.conflict_cap});
-        if(std::isfinite(f.wait_line_s)) {
-            const double to=f.wait_line_s-2-front_m-s;   // the reference point to where it stops
-            target=std::min(target,f.creep?std::min(1.0,std::sqrt(2*.5*std::max(0.0,to))):std::sqrt(2*2.0*std::max(0.0,to)));
-            if(to<.02) target=0;
-        }
+        if(f.plan!=before) trace+="\n  "+std::to_string(d.t).substr(0,5)+" plan "+f.plan+" s "+std::to_string(s)+" v "+std::to_string(v);
+        double target=std::min(v_set,f.cap);
         if(std::isfinite(acc_line)) {
             const double to=acc_line-2-front_m-s;
             target=std::min(target,to<.02?0.0:std::sqrt(2*2.0*std::max(0.0,to)));
         }
-        v=target>v?std::min(target,v+.7*dt):std::max(target,v-3.0*dt);
+        v=std::max(0.,v+dt*std::min(f.accel_cap_mps2,std::clamp((target-v)/dt,-3.,.7)));
         s+=v*dt;
         for(auto& a:d.actors) {a.x+=std::cos(a.yaw)*a.speed*dt;a.y+=std::sin(a.yaw)*a.speed*dt;}
         d.t+=dt;
@@ -571,30 +563,26 @@ TEST(TurnConflicts,PassesAStoppedCarOutsideTheSweep) {
     EXPECT_GE(c.s,leave+30)<<c.trace;
 }
 
-// The last metres to a Wait's line go with CrawlSpeed (Frame::creep, its cap at least the creep's speed), so
-// the truck stops at the line and holds there; the frame says when the body is in the space, and what the
-// decisions cost.
-/// @brief 대기 지점 직전 저속 접근 제어
-TEST(TurnConflicts,TheLastMetresToAWaitGoWithCrawlSpeed) {
+/// @brief 연속으로 오는 차량을 보내는 동안 양보 가속도만으로 정지하고 다시 출발한다.
+TEST(TurnConflicts,WaitsForTrafficWithAccelerationAlone) {
     ConflictDrive c(right_turn());
     c.s=1100;
     c.step();
     const double leave=c.leave();
     c.s=leave-2-6;c.v=2;
     for(int i=0;i<15;++i) c.d.actors.push_back(vehicle(4711+i,176+16*i,3,pi,8));
-    bool waited=false,crawled=true,inside=false,inside_before=false,cost=false;double stood_at=-INFINITY,line=NAN;
+    bool waited=false,inside=false,inside_before=false,cost=false;double stood_at=-INFINITY,line=NAN;
     for(int k=0;k<900 && c.s<leave+40;++k) {
         c.step();
         cost|=c.f.cost_ms>0;
         if(c.f.plan=="wait") {
             waited=true;line=c.f.wait_line_s-2-c.front_m;
-            if(line-c.s<=5.9) crawled&=c.f.creep && c.f.conflict_cap>=1 && c.f.conflict_cap<=3;
+            EXPECT_TRUE(std::isfinite(c.f.accel_cap_mps2));
         }
         if(c.v<.05) stood_at=std::max(stood_at,c.s);
         if(c.f.inside) (c.s<leave-1?inside_before:inside)=true;
     }
     EXPECT_TRUE(waited)<<c.trace;
-    EXPECT_TRUE(crawled)<<c.trace;
     EXPECT_GT(stood_at,line-1)<<c.trace;        // it stood at the line (its hold brake from its speed then:
     EXPECT_LT(stood_at,line+.3)<<c.trace;       // the frame's line is that much before the wait)
     EXPECT_TRUE(inside)<<c.trace;

@@ -107,11 +107,6 @@ struct Settings {
     junction_geometry::Vehicle vehicle;
     double lead_heading_deg=45;        // a vehicle in the own band heading within this of the lane: a lead, not an obstacle
     double approach_m=30,sweep_after_m=5,sweep_every_m=2,path_join_m=20;   // each turn's own path starts this far before its span
-    // CrawlSpeed brakes hard only at the line: the last crawl_m to a Wait's or a Blocked's line, reached at crawl_mps
-    // or slower, go with its pedals. A truck faster than the creep's speed and than sqrt(2 crawl_profile_mps2 d) to
-    // the line is given the wait less its stop from the present speed at crawl_hold_mps2 after crawl_lag_s (not
-    // behind the truck; until it nearly stands, crawl_still_mps, never forward again).
-    double crawl_target_mps=1,crawl_m=6,crawl_mps=3,crawl_profile_mps2=.5,crawl_hold_mps2=1.5,crawl_lag_s=.4,crawl_still_mps=standstill::crawl_hold;
     prediction::SweepOptions sweep;    // tolerance, wait_back_m (provider_s, offset, front_m, trailer are set per call)
     prediction::PredictSettings predict{.predictor="intent"};
     prediction::SpeedSettings speed;
@@ -148,9 +143,8 @@ struct Frame {
     std::string wide;                  // the turns ahead that use their outer side: "<uid> +0.85 m right", "" none
     std::vector<std::string> log;      // lines for drive.log
     std::string plan;                  // "go", "wait", "blocked" of the span that decides; "" none
-    double conflict_cap=INFINITY;      // m/s: Slow's and Creep's cap, Go's approach cap (drive_speed's cap `conflict`)
+    double accel_cap_mps2=INFINITY;
     double wait_line_s=NAN;
-    bool creep=false;
     bool inside=false;                 // the deciding span's body is in someone else's space (SpeedDecision::inside)
     double cost_ms=0;                  // the time of every span decided in this update (0: none this frame)
     uint64_t prefab_uid=0;
@@ -212,8 +206,6 @@ private:
         prediction::PointRights rights;
         double wait_since=NAN;
         prediction::SpeedDecision d;bool decided=false;
-        bool crawl=false;              // the last metres to its Wait's or Blocked's line go with CrawlSpeed
-        double crawl_s=INFINITY;       // the crawl's line (sweep s) while the truck moves
         std::string said,need_said;
         nlohmann::json record;
     };

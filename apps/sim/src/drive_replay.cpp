@@ -84,6 +84,11 @@ struct Replay {
             }
         }
         else if(event=="stop") {
+            // 이전 녹화의 양보선은 현재 판단이 가속도 상한으로 다시 계산한다.
+            if(r.at(2)==stop_reason::yield) {
+                core.stop_points.receive({},t);
+                return;
+            }
             core.stop_points.receive({r.at(0),r.at(1).is_null()?NAN:r.at(1).get<double>(),r.at(2),r.at(3),r.at(4),
                 r.at(5).get<std::vector<uint64_t>>(),r.at(6).get<std::vector<double>>()},t);
         }

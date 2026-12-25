@@ -214,17 +214,21 @@ TEST(SpeedDecision,GoWaitBlocked) {
     in.speed=0;
     const auto still=decide(parked);
     EXPECT_EQ(still.plan,pr::Plan::Blocked);
-    EXPECT_NEAR(still.wait_s,in.s_now,1e-9);
+    EXPECT_EQ(still.accel_cap_mps2,0);
+    EXPECT_TRUE(std::isinf(still.enter_s));
 }
 
 /// @brief 12 m/s 차량의 제동 시간 환산값은 2초다. 상대 우선이면 반응 1초를 더하고 통과 뒤에는 1초를 둔다.
 TEST(SpeedDecision,OneRuleAtBothTimeBoundaries) {
     pr::StConflict cell;
     cell.t_in=8;cell.t_out=10;cell.arrival_mps=12;
+    cell.hypothesis=0;
+    pr::Prediction p;p.hypotheses.resize(1);
     const auto yields=[&](double arrival,bool inside=false) {
+        p.hypotheses[0].boxes={{0,0,0,0,12},{float(cell.t_in),float(12*cell.t_in),0,0,12}};
         const pr::detail::Profile path{{0,20},{0,20},{}};
         cell.s_lo=arrival;cell.s_hi=15;
-        return pr::occupancy(cell,path,inside,{}).yields(cell,{});
+        return pr::occupancy(cell,p,path,inside,{}).yields(cell,{});
     };
     EXPECT_FALSE(yields(5));
     EXPECT_TRUE(yields(5.1));
@@ -240,11 +244,32 @@ TEST(SpeedDecision,OneRuleAtBothTimeBoundaries) {
     EXPECT_TRUE(yields(1));
 
     // 상대가 3초 뒤 도착할 때 트레일러가 2초 이내에 벗어나면 제동을 요구하지 않는다.
+    p.hypotheses[0].boxes={{0,0,0,0,12},{3,36,0,0,12}};
     cell.right=pr::Right::Theirs;cell.t_in=3;cell.s_lo=1;cell.s_hi=2;
     const pr::detail::Profile path{{0,2,3},{0,2.002f,3},{}};
-    EXPECT_FALSE(pr::occupancy(cell,path,false,{}).yields(cell,{}));
+    EXPECT_FALSE(pr::occupancy(cell,p,path,false,{}).yields(cell,{}));
     cell.s_hi=2.1;
-    EXPECT_TRUE(pr::occupancy(cell,path,false,{}).yields(cell,{}));
+    EXPECT_TRUE(pr::occupancy(cell,p,path,false,{}).yields(cell,{}));
+}
+
+/// @brief 반응 중 11.5 m를 쓰고 남은 11.2 m에서 멈추려면 약 5.9 m/s²가 필요하다.
+TEST(SpeedDecision,BrakingUsesSpeedAtOccupation) {
+    pr::Prediction p;p.hypotheses.resize(1);
+    p.hypotheses[0].boxes={{0,0,0,0,11.5},{2.33f,22.7f,0,0,8}};
+    pr::StConflict cell;cell.hypothesis=0;cell.t_in=2.33f;cell.t_out=4;cell.s_hi=10;
+    const pr::detail::Profile path{{0,10},{0,10},{}};
+    const auto t=pr::occupancy(cell,p,path,false,{});
+    EXPECT_NEAR(t.required_decel_mps2,5.904,.001);
+    EXPECT_TRUE(t.yields(cell,{}));
+}
+
+/// @brief 4 m/s로 4초 뒤 12 m에 닿는 감속은 0.5 m/s²다. 8 m에서는 정지 제동과 같다.
+TEST(SpeedDecision,TimedArrivalAndStopUseTheSameAccelerationLimit) {
+    EXPECT_DOUBLE_EQ(pr::yield_accel(12,4,4),-.5);
+    EXPECT_DOUBLE_EQ(pr::yield_accel(8,4,4),-1);
+    EXPECT_DOUBLE_EQ(pr::yield_accel(8,4,INFINITY),-1);
+    EXPECT_DOUBLE_EQ(pr::yield_accel(6,0,4),.75);
+    EXPECT_DOUBLE_EQ(pr::yield_accel(0,0,INFINITY),0);
 }
 
 /// @brief 6 m/s에서 2.5 m/s²로 제동하면 7.2 m가 필요하다. 다른 길을 막기까지 7 m면 통과하고 8 m면 양보한다.

@@ -597,24 +597,44 @@ TEST(NeuralDrive,TheLeadsNeedCountsTheReactionDistance) {
     EXPECT_NEAR(neural::lead_need(in),3.,1e-9);
 }
 
-/// 회전 중 대기선이 갑자기 앞차보다 가까워지면 기존 가속을 제동으로 바꾸고, 대기 해제 뒤 출발을 허용한다.
+/// 회전 양보 상한은 정책의 가속을 제한하고 더 강한 제동은 유지한다. 해제하면 다시 출발한다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
 TEST(NeuralDrive,TurnWaitTakesPrecedenceOverAcceleration) {
     AccMpc::Input in;
-    in.accel_max_mps2=1.2;in.ego_speed_mps=3.32;in.lead_valid=true;
-    in.lead_gap_m=stop_line_lead(8.83,4.59,2.).gap;
-    const auto apply=[&](double request,double margin) {
-        neural::request(in,{0,0,request},in.ego_speed_mps>0?AccMpc::Stop:AccMpc::Hold,11.,5.61,false,nullptr,0,3.,margin);
-        return in.accel_request_mps2;
+    AccMpc acc;
+    in.enable=true;in.set_speed_mps=12;in.accel_max_mps2=1.2;in.ego_speed_mps=3.32;
+    double t=0;
+    const auto apply=[&](double request,double cap) {
+        in.accel_cap_mps2=cap;
+        neural::request(in,{0,0,request},in.ego_speed_mps>0?AccMpc::Stop:AccMpc::Hold,11.,5.61,false,nullptr,0,3.);
+        EXPECT_DOUBLE_EQ(in.accel_request_mps2,request);
+        t+=.1;
+        return acc.update(in,t).a_des_mps2;
     };
-    EXPECT_NEAR(apply(1.08,2.),-2.46,.01);
-    EXPECT_DOUBLE_EQ(apply(-4.,2.),-4.);
+    EXPECT_NEAR(apply(1.08,-2.46),-2.46,.01);
+    EXPECT_DOUBLE_EQ(apply(-4.,-2.46),-4.);
     in.ego_speed_mps=0.;
-    EXPECT_DOUBLE_EQ(apply(1.08,2.),0.);
+    EXPECT_DOUBLE_EQ(apply(1.08,0.),0.);
     EXPECT_FALSE(in.resume);
     in.lead_valid=false;
-    EXPECT_DOUBLE_EQ(apply(1.08,NAN),1.08);
+    EXPECT_DOUBLE_EQ(apply(1.08,INFINITY),1.08);
     EXPECT_TRUE(in.resume);
+}
+
+/// 양보 상한이 가상 앞차 없이 MPC의 요청만 줄이고 정지한 트럭의 제동을 유지한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
+TEST(NeuralDrive,YieldLimitAtTheAllocator) {
+    AccMpc acc;
+    AccMpc::Input in;
+    in.enable=true;in.ego_speed_mps=6;in.set_speed_mps=12;in.accel_max_mps2=1;
+    in.accel_cap_mps2=-1;
+    EXPECT_DOUBLE_EQ(acc.update(in,0).a_des_mps2,-1);
+    in.accel_request_mps2=-2;
+    EXPECT_DOUBLE_EQ(acc.update(in,.1).a_des_mps2,-2);
+    in.ego_speed_mps=0;in.accel_request_mps2=NAN;in.accel_cap_mps2=0;
+    const auto stopped=acc.update(in,.2);
+    EXPECT_EQ(stopped.throttle,0);
+    EXPECT_GT(stopped.brake,0);
 }
 
 /// 두 어댑터가 같은 관측을 받으면 정지 조향 유지, 새 응답 연결, 제동과 제어권 복귀 결과가 같다.
