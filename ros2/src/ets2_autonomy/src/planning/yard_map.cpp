@@ -53,6 +53,7 @@ namespace planning {
 
 YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s) {
     std::vector<YardPolygon> free_polys=map.outlines;
+    free_polys.insert(free_polys.end(),map.floor.begin(),map.floor.end());
     for(std::size_t e=0;e<map.entrances.size();++e) {
         if(!s.corridor_entrances.empty() && std::find(s.corridor_entrances.begin(),s.corridor_entrances.end(),e)==s.corridor_entrances.end()) continue;
         free_polys.push_back(yard_entry_corridor(map.entrances[e],s));
@@ -76,6 +77,7 @@ YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s) {
         g.nx=int(std::lround((std::ceil(hi_x+s.margin_m)-g.x0)/g.res));g.ny=int(std::lround((std::ceil(hi_y+s.margin_m)-g.y0)/g.res));
     }
     std::vector<std::uint8_t> free(std::size_t(g.nx)*std::size_t(g.ny),0);
+    for(const auto& poly:map.terrain) g.fill_cells(free,poly,1);
     for(const auto& poly:free_polys) g.fill_cells(free,poly,1);
     for(const auto& line:map.yard_roads) for(std::size_t k=0;k+1<line.size();++k) g.fill_segment(free,line[k],line[k+1],s.road_half_width_m,1);
     for(const auto* l:lanes) {

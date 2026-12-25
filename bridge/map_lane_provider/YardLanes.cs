@@ -253,10 +253,11 @@ static partial class YardExport
     }
 
     // The entrance lanes of a yard, one entry per entrance (in y.Entrances order).
-    static List<EntranceLanes> LanesOf(World world, Samples samples, Yard y)
+    static List<EntranceLanes> LanesOf(World world, Samples samples, Yard y, double nearbyRadius)
     {
         var result = new List<EntranceLanes>();
-        if (y.Entrances.Count == 0) return result;
+        if (y.Roadside) y.Entrances.Clear();
+        else if (y.Entrances.Count == 0) return result;
         var prefab = y.Prefab;
         // The touching nodes of each entrance (none: the lanes passing its point).
         var plans = new List<List<Touch>>();
@@ -274,18 +275,21 @@ static partial class YardExport
         // The area: roads and prefabs (not the yard's) with a sample or node within AreaM of the touching nodes and of
         // the exit points that take passing lanes.
         var centres = plans.SelectMany((p, i) => p.Select(t => XY.Of(t.Node.Position)).Append(y.Entrances[i].Point)).ToList();
+        if (y.Roadside) centres.Add(XY.Of(y.Anchor));
+        double radius = y.Roadside ? nearbyRadius : AreaM;
         var areaRoads = new SortedDictionary<ulong, Road>();var areaPrefabs = new SortedDictionary<ulong, Prefab>();
         foreach (var c in centres)
         {
-            double reach = AreaM + 64;
+            double reach = radius + 64;
             for (double dx = -reach; dx <= reach + 32; dx += 64)
             for (double dy = -reach; dy <= reach + 32; dy += 64)
                 foreach (var r in world.Index.Roads((c + new XY(dx, dy)).Game))
-                    if (!areaRoads.ContainsKey(r.Uid) && samples.Road(r) is {} points && points.Any(q => XY.Distance(c, q) <= AreaM)) areaRoads[r.Uid] = r;
-            foreach (var p in world.Index.Prefabs(c.Game, (float)AreaM + 400))
-                if (p.Uid != prefab.Uid && !areaPrefabs.ContainsKey(p.Uid) && (p.Nodes.Any(n => XY.Distance(XY.Of(n.Position), c) <= AreaM)
-                    || samples.Prefab(p) is {} s && s.Curves.Any(cv => cv.Points.Any(q => XY.Distance(c, q) <= AreaM)))) areaPrefabs[p.Uid] = p;
+                    if (!areaRoads.ContainsKey(r.Uid) && samples.Road(r) is {} points && points.Any(q => XY.Distance(c, q) <= radius)) areaRoads[r.Uid] = r;
+            foreach (var p in world.Index.Prefabs(c.Game, (float)radius + 400))
+                if (p.Uid != prefab.Uid && !areaPrefabs.ContainsKey(p.Uid) && (p.Nodes.Any(n => XY.Distance(XY.Of(n.Position), c) <= radius)
+                    || samples.Prefab(p) is {} s && s.Curves.Any(cv => cv.Points.Any(q => XY.Distance(c, q) <= radius)))) areaPrefabs[p.Uid] = p;
         }
+        if (y.Roadside && prefab.Nodes.Any(n => Other(n, prefab.Uid) is Road or Prefab)) areaPrefabs[prefab.Uid] = prefab;
         var graph = new LaneGraph(world, false);
         graph.BuildArea(areaRoads.Values, areaPrefabs.Values);
         // Chain lanes: the C1 links, and at a link into a prefab the other entry curves starting within 1 m of the
@@ -301,6 +305,52 @@ static partial class YardExport
             }
         bool Drawn(GraphLane l) => !(world.Map.MapItems.TryGetValue(l.Item, out var item) && world.Invisible(item));
         var drawn = graph.Lanes.ToDictionary(l => l.Id, Drawn);
+        if (y.Roadside)
+        {
+            var target = XY.Of(y.Anchor);
+            if (samples.Prefab(prefab) is {} shape)
+                foreach (var (curve, points) in shape.Curves)
+                    if (y.View!.Valid(curve) && !LaneWalker.TruckBarred(y.View.D.NavCurves[curve].TrafficRule.ToString()))
+                        y.Roads.Add(points.ToList());
+            var byId = graph.Lanes.ToDictionary(l => l.Id);
+            var near = graph.Lanes.Where(l => l.Points.Count > 1 && !l.Curveless &&
+                (l.Part is not {} part || l.Curve >= 0 && !LaneWalker.TruckBarred(part.View.D.NavCurves[l.Curve].TrafficRule.ToString())))
+                .Select(l => (Lane: l, At: Nearest(chain[l].Points, chain[l].Arc, target)))
+                .Where(a => a.At.Distance <= radius).OrderBy(a => a.At.Distance).ThenBy(a => a.Lane.Id, StringComparer.Ordinal).ToList();
+            foreach (var (lane, at) in near)
+            {
+                var before = Follow(chain[lane], at.S, false, LaneSpanM, LaneStepM, MaxBranches).Ways;
+                var after = Follow(chain[lane], at.S, true, LaneSpanM, LaneStepM, MaxBranches).Ways;
+                List<EntranceLane> Approaches(List<(List<XY> Pts, List<string> Ids)> ways, bool incoming)
+                {
+                    var lanes = new List<EntranceLane>();
+                    foreach (var (pts, ids) in ways.Where(w => w.Pts.Count > 1))
+                    {
+                        var arc = Arc(pts);
+                        var line = incoming ? Cut(pts, arc, 0, arc[^1] / 2) : Cut(pts, arc, arc[^1] / 2, arc[^1]);
+                        if (line.Count < 2 || line[0] == line[^1]) continue;
+                        var mid = incoming ? line[^1] : line[0];
+                        var owner = ids.Select(id => chain[byId[id]])
+                            .MinBy(c => Nearest(c.Points, c.Arc, mid).Distance)!;
+                        lanes.Add(new(owner.Id, owner.Width, line, ids, "passes", 0, null, ids.All(id => drawn[id])));
+                    }
+                    return lanes;
+                }
+                var inputs = Approaches(before, true);var outputs = Approaches(after, false);
+                if (inputs.Count == 0 || outputs.Count == 0) continue;
+                var path = inputs[0].Pts;var d = path[^1] - path[^2];
+                y.Entrances.Add(new(path[^1], Math.Atan2(d.Y, d.X), "lane", null, byId[inputs[0].Lane].Item, at.Foot, -1, at.Distance, "lanes"));
+                var ids = inputs.Concat(outputs).SelectMany(l => l.Ids).ToHashSet();
+                var ground = graph.Lanes.Where(l => ids.Contains(l.Id)).SelectMany(l => l.Points)
+                    .Where(p => XY.Distance(XY.Of(p), at.Foot) <= LaneSpanM).Select(p => new YardSolid.Point(p.X, -p.Z, p.Y)).ToList();
+                // The two halves between the handover points remain traffic lanes over gaps in the floor mesh.
+                y.Roads.Add(before.First(w => w.Ids.SequenceEqual(inputs[0].Ids)).Pts);
+                y.Roads.AddRange(after.Where(w => w.Pts.Count > 1).Select(w => w.Pts));
+                result.Add(new([inputs[0]], outputs, 0, ground));
+                break;
+            }
+            return result;
+        }
         for (int i = 0; i < y.Entrances.Count; ++i)
         {
             var e = y.Entrances[i];

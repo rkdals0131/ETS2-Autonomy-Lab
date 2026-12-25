@@ -520,9 +520,17 @@ sealed class World : IDisposable
     public IReadOnlyDictionary<string, LookDef> Looks => looks;
     // preload: the first placement when it is known before the archives open; its sectors open with them.
     public readonly ServiceClearance Clearance;
+    readonly Lazy<ILookup<ulong, ServiceApproach>> approaches;
+    public ServiceApproach? Approach(ulong item)
+    {
+        if (Route?.Last is not {} last || Route.Goal is not Vector2 goal) return null;
+        return approaches.Value[item].Where(a => last.Uid == a.Site.Prefab ||
+                a.Spots.Any(s => Vector2.Distance(goal, s) <= LaneSpacing / 2))
+            .MinBy(a => a.Spots.Min(s => Vector2.DistanceSquared(goal, s)));
+    }
     public World(string game, Vector3? preload = null)
     {
-        Clearance = new(game);
+        Clearance = new(game);approaches = new(() => ServiceApproach.Read(game));
         var watch = Stopwatch.StartNew();
         // DLC archives override base ones (first match wins in AssetLoader); only archives
         // with map sectors, world definitions or their prefab/road models are kept open.
@@ -1502,7 +1510,13 @@ sealed class LaneWalker
     // from a depot): measured from the goal, 22.7 m stopped no lane and it went on past the end.
     void EndOfRoute(List<Vector3> sink, int from, ulong uid, ulong exit, string where)
     {
-        if (pendingEnd is not null || sink.Count <= from || world.Route?.EndsAt(uid, exit) is not {} ends) return;
+        if (pendingEnd is not null || sink.Count <= from) return;
+        if (world.Approach(uid) is {} approach && approach.Trim(sink, from))
+        {
+            EndSite = approach.Site;pendingEnd = "route_end";
+            return;
+        }
+        if (world.Route?.EndsAt(uid, exit) is not {} ends) return;
         var (goal, end) = ends;
         int best = from;float distance = float.MaxValue;
         for (int i = from; i < sink.Count; ++i) {float d = Vector2.Distance(Lane.Flat(sink[i]), end);if (d < distance) {distance = d;best = i;}}
@@ -1723,15 +1737,41 @@ sealed class LaneWalker
     // (junction without a straight-on carriageway, exit-only lane, curve inside the prefab
     // the truck started on) the lane follows its exit with the smallest heading change.
     // Traffic lights and toll gates on the chosen curves are reported as events.
-    bool? CrossPrefab(Prefab prefab, INode? node, List<Vector3> sink, List<(int index, string type, SemaphoreKey? key)> events)
+    enum Access {Blocked, Restricted, Through, Stop}
+    Access access;
+
+    // The exporter has already loaded every sector. Use the same through paths as a destination route.
+    public static bool NeedsApproach(World world, Prefab prefab, PrefabView view, string kind)
+    {
+        if (prefab.Ferry is not null || prefab.IsFerryEntrance) return false;
+        var goals = world.Services(prefab).Where(s => Sites.ServiceKind(s.ServiceType) == kind).ToList();
+        if (goals.Count == 0) return false;
+        bool through = false, connected = false;
+        for (int k = 0; k < view.N; ++k)
+            foreach (int curve in view.D.Nodes[k].InputLines.Where(view.Valid).Distinct())
+            {
+                var entry = prefab.Nodes[view.MapIndex(k)];
+                if (Other(entry, prefab.Uid) is not (Road or Prefab)) continue;
+                connected = true;
+                var at = view.Point(curve, 0);var dir = view.Direction(curve, 0);
+                var walker = new LaneWalker(world, new(null, prefab, 0, curve, true, 0, World.LaneSpacing), at, new(dir.X, 0, -dir.Y));
+                var goal = goals.MinBy(s => Vector3.Distance(s.Node.Position, at))!.Node.Position;
+                walker.CrossPrefab(prefab, entry, [], [], Lane.Flat(goal));
+                if (walker.access is Access.Stop or Access.Restricted) return false;
+                through |= walker.access == Access.Through;
+            }
+        return !connected || through;
+    }
+
+    bool? CrossPrefab(Prefab prefab, INode? node, List<Vector3> sink, List<(int index, string type, SemaphoreKey? key)> events, Vector2? destination = null)
     {
         if (prefab.Ferry is not null || prefab.IsFerryEntrance) return EndAt(Sites.Of(world, prefab, node?.Uid ?? 0)!, false, $"prefab {prefab.Model} {prefab.Uid:x} is a ferry entrance");
-        if (world.Require(prefab.Nodes.Select(n => n.Position))) return null;
+        if (destination is null && world.Require(prefab.Nodes.Select(n => n.Position))) return null;
         // Restored when the route lookahead loads sectors and the step starts over.
         int startCurve = prefabCurve;var startHeading = heading;
         var view = PrefabView.Of(world, prefab);
         var site = Sites.Of(world, prefab, node?.Uid ?? 0);
-        bool routeEnds = world.Route is {Last: {} last} && (last.Uid == prefab.Uid || last.Exit == node?.Uid);
+        bool routeEnds = destination is not null || world.Route is {Last: {} last} && (last.Uid == prefab.Uid || last.Exit == node?.Uid);
         bool service = routeEnds && site is not null && ServiceStop.Supports(site.Kind);
         if (node is not null && site is not null)
         {
@@ -1870,7 +1910,7 @@ sealed class LaneWalker
         // (a route back through a roundabout passes the prefabs before it twice).
         bool Reaches(ulong exitNode) => options.Any(o => prefab.Nodes[view.MapIndex(o.exit.k)].Uid == exitNode);
         ServiceStop? stop = null;
-        if (service && world.Route?.Goal is Vector2 goal)
+        if (service && (destination ?? world.Route?.Goal) is Vector2 goal)
         {
             var throughPaths = legal.Where(o =>
             {
@@ -1881,7 +1921,24 @@ sealed class LaneWalker
                     RoadConnection(road, exit, view.Point(lastCurve, 1), view.Direction(lastCurve, 1), exitLane).Error is null;
             }).OrderBy(o => o.shift).ThenBy(o => o.path.length).ToList();
             stop = ServiceStop.Choose(view, world.Services(prefab), goal, throughPaths.Select(o => o.path.curves).ToList(), fromT, out int which);
+            if (destination is not null)
+            {
+                access = stop is not null ? Access.Stop : open.Count < options.Count ? Access.Restricted : throughPaths.Count > 0 ? Access.Through : Access.Blocked;
+                return true;
+            }
             if (stop is not null) best = throughPaths[which];
+            else if (world.Approach(prefab.Uid) is {} mapped && throughPaths.Count > 0)
+            {
+                int index = throughPaths.FindIndex(o =>
+                {
+                    var points = new List<Vector3>();
+                    for (int i = 0; i < o.path.curves.Count; ++i)
+                        ServiceStop.Append(points, view, o.path.curves[i], i == 0 ? fromT : 0, i == 0);
+                    return mapped.Trim(points, 0);
+                });
+                if (index >= 0) best = throughPaths[index];
+                else if (node is not null) return EndAt(site!, true, "no lane to the mapped entry in");
+            }
             else if (node is not null) return EndAt(site!, true, "no truck path through a service spot in");
         }
         if (stop is null && world.Route?.Exit(prefab.Uid, node?.Uid, node is null ? Reaches : null) is ulong routeNode && prefab.Nodes.FindIndex(x => x.Uid == routeNode) is int routeIndex and >= 0)

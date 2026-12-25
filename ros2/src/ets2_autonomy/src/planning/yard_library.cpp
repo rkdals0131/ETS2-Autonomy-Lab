@@ -26,11 +26,27 @@ YardMap yard_map_from_json(const nlohmann::json& j) {
     }
     for(const auto& p:j.value("outlines",json::array())) m.outlines.push_back(line(p));
     if(!j.contains("solids")) throw std::runtime_error("yard file without solids: export the yard library again");
-    for(const char* key:{"solids","solids_movable"})
+    for(const char* key:{"solids","solids_movable","floor_boxes"})
         for(const auto& b:j.value(key,json::array())) {
             const double x0=b.at(0).get<double>(),y0=b.at(1).get<double>(),x1=b.at(2).get<double>(),y1=b.at(3).get<double>();
-            m.obstacles.push_back({{x0,y0},{x1,y0},{x1,y1},{x0,y1}});
+            (std::string_view(key)=="floor_boxes"?m.floor:m.obstacles).push_back({{x0,y0},{x1,y0},{x1,y1},{x0,y1}});
         }
+    // Some islands sit on road or terrain quads with no triangle under the pumps.
+    // Keep holes in each ground polygon by traversing the bridge to its ring both ways.
+    if(j.contains("floor_boxes") && j.contains("surfaces")) for(const auto& surface:j.at("surfaces")) {
+        const auto kind=surface.value("kind","");
+        if(kind=="structure" || kind=="water" || kind=="vegetation" || kind=="none") continue;
+        auto poly=line(surface.at("outer"));
+        if(poly.empty()) continue;
+        poly.push_back(poly.front());
+        for(const auto& h:surface.value("holes",json::array())) {
+            const auto hole=line(h);
+            if(hole.empty()) continue;
+            poly.insert(poly.end(),hole.begin(),hole.end());
+            poly.push_back(hole.front());poly.push_back(poly.front());
+        }
+        m.terrain.push_back(std::move(poly));
+    }
     for(const auto& p:j.value("yard_roads",json::array())) m.yard_roads.push_back(line(p));
     for(const auto& e:j.value("entrances",json::array())) {
         YardEntrance en;
@@ -81,7 +97,7 @@ bool YardLibrary::load(const std::filesystem::path& dir) {
             std::ifstream in(index,std::ios::binary);
             const auto j=json::parse(in);
             if(j.value("format","")!="ets2-yard-index") warnings_.push_back("index.json: format is not ets2-yard-index; read anyway");
-            if(j.value("version",0)!=4 && j.value("version",0)!=3 && j.value("version",0)!=2) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 2 through 4); read anyway");
+            if(j.value("version",0)<2 || j.value("version",0)>5) warnings_.push_back("index.json: version "+j.value("version",json(nullptr)).dump()+" (this reader knows 2 through 5); read anyway");
             game_version_=j.value("game_version","");
             for(const auto& y:j.at("yards")) yards_.push_back(entry_from_json(y));
             indexed=true;

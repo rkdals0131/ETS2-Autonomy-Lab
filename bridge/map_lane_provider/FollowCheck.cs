@@ -134,6 +134,11 @@ static class FollowCheck
     // facility, and a new lane from the stopped tractor must join the road beyond it.
     static void ServiceLanes(World world, Action<bool, string> check)
     {
+        // The same service pin on a divided road must only truncate the approach on its own side.
+        var approach = new ServiceApproach(new("gas_station", 1, null, null, 0), 2, new(2, 0), Vector2.UnitX, [new(2, 10)]);
+        var incoming = new List<Vector3> {new(0, 0, 0), new(4, 0, 0)};
+        check(!approach.Trim([new(4, 0, 0), new(0, 0, 0)], 0) && !approach.Trim([new(0, 0, 4), new(4, 0, 4)], 0)
+            && approach.Trim(incoming, 0) && incoming[^1].X == 2, "only the mapped entry and heading hand over to the yard");
         // A long wall beyond the bend must only narrow the part beside the lane.
         check(ServiceClearance.Edges(0, 0, 1, 1, [[-10, 1, 0, 2]], 2) is {} edge &&
             Math.Abs(edge.Left - Math.Sqrt(.5)) < 1e-9 && edge.Right == -2, "service wall clipped to the travelled segment");

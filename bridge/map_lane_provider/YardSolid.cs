@@ -32,6 +32,7 @@ static class YardSolid
     public sealed class Floor
     {
         readonly double x0, y0;readonly int nx, ny;readonly double[] z;
+        public readonly List<double[]> Reached;
         // The floor over the level faces: corners in metres from x0, y0 (the seeds in the world), heights in the world.
         public Floor(double x0, double y0, double x1, double y1, IEnumerable<(Vector3 A, Vector3 B, Vector3 C)> faces, IEnumerable<Point> seeds)
         {
@@ -68,6 +69,7 @@ static class YardSolid
             while (open.TryDequeue(out int k))
                 foreach (int to in Around(k))
                     if (double.IsNaN(z[to]) && Nearest(to, z[k], StepM) is double h) {z[to] = h;open.Enqueue(to);}
+            Reached = Boxes(z.Select(v => !double.IsNaN(v)).ToArray(), nx, ny, x0, y0, FloorCellM);
             // Outwards from the reached cells, a ring at a time.
             var ring = Enumerable.Range(0, z.Length).Where(k => double.IsNaN(z[k]) && Around(k).Any(to => !double.IsNaN(z[to]))).ToList();
             while (ring.Count > 0)
@@ -137,7 +139,7 @@ static class YardSolid
     }
 
     // Cells as boxes [x0, y0, x1, y1]: the runs of a row, equal runs of following rows together.
-    static List<double[]> Boxes(bool[] cells, int nx, int ny, double x0, double y0)
+    static List<double[]> Boxes(bool[] cells, int nx, int ny, double x0, double y0, double cell = SolidCellM)
     {
         var boxes = new List<double[]>();
         var open = new SortedDictionary<(int From, int To), int>();
@@ -153,7 +155,7 @@ static class YardSolid
             }
             foreach (var k in open.Keys.Where(k => !runs.Contains(k)).ToList())
             {
-                boxes.Add(new[] {x0 + k.From * SolidCellM, y0 + open[k] * SolidCellM, x0 + k.To * SolidCellM, y0 + j * SolidCellM}.Select(v => Math.Round(v, 3)).ToArray());
+                boxes.Add(new[] {x0 + k.From * cell, y0 + open[k] * cell, x0 + k.To * cell, y0 + j * cell}.Select(v => Math.Round(v, 3)).ToArray());
                 open.Remove(k);
             }
             foreach (var k in runs) open.TryAdd(k, j);

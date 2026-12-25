@@ -48,7 +48,7 @@ static partial class YardExport
     // Prefabs whose curves may pass within the traffic reach: those with a node this near (cells of the item index).
     const float PrefabReachM = 500;
 
-    public const int IndexVersion = 4;
+    public const int IndexVersion = 5;
     static readonly int SurfaceJobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
     public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--export-yard") || options.ContainsKey("--export-yard-catalog") || options.ContainsKey("--export-yard-library")
         || options.ContainsKey("--export-surface");
@@ -383,6 +383,7 @@ static partial class YardExport
     {
         public Vector3 Anchor => Company?.Node.Position ?? MarkerAt;
         public string Name => Company is null ? $"{Kind}_{Prefab.Uid:x16}" : $"{Company.CompanyName}_{Company.CityName}_{Prefab.Uid:x16}";
+        public bool Roadside => Company is null && View is {} v && v.D.Nodes.SelectMany(n => n.InputLines).Any(v.Valid);
         public bool HasCurves => View?.D.NavCurves.Count > 0;
     }
 
@@ -400,7 +401,8 @@ static partial class YardExport
         {
             if (world.Site(p) is not {} site || site.Kind is not ("service_station" or "truck_dealer" or "garage" or "recruitment" or "parking" or "gas_station")) continue;
             var v = PrefabView.Of(world, p);
-            if (v is null || !v.D.Nodes.SelectMany(n => n.InputLines).Any(v.Valid)) yield return (p, site.Kind);
+            if (v is null || !v.D.Nodes.SelectMany(n => n.InputLines).Any(v.Valid) ||
+                ServiceStop.Supports(site.Kind) && LaneWalker.NeedsApproach(world, p, v, site.Kind)) yield return (p, site.Kind);
         }
     }
 
@@ -415,7 +417,23 @@ static partial class YardExport
             if (type != (kind == "garage" ? "garage_point" : kind)) continue;
             var at = view.ToWorld(s.Position);
             var f = view.Rotate(Vector3.Transform(-Vector3.UnitZ, s.Rotation));
-            spots.Add(new(i, null, type, XY.Of(at), at.Y, Math.Atan2(-f.Z, f.X)));
+            double yaw = Math.Atan2(-f.Z, f.X), gap = World.LaneSpacing / 2;
+            if (view.D.Nodes.SelectMany(n => n.InputLines).Any(view.Valid))
+            for (int curve = 0; curve < view.D.NavCurves.Count; ++curve)
+            {
+                if (!view.Valid(curve)) continue;
+                var line = new List<Vector3>();
+                ServiceStop.Append(line, view, curve, 0, true);
+                for (int j = 1; j < line.Count; ++j)
+                {
+                    var d = line[j] - line[j-1];
+                    if (d.LengthSquared() == 0) continue;
+                    var q = line[j-1] + d * Math.Clamp(Vector3.Dot(at - line[j-1], d) / d.LengthSquared(), 0, 1);
+                    if (Vector3.Distance(at, q) >= gap) continue;
+                    gap = Vector3.Distance(at, q);yaw = Math.Atan2(-d.Z, d.X);
+                }
+            }
+            spots.Add(new(i, null, type, XY.Of(at), at.Y, yaw));
         }
         return spots;
     }
@@ -560,16 +578,16 @@ static partial class YardExport
     // lanes, the entrances with yaw_in from the lanes, the obstacles kept and dropped (by those entrances), and the input
     // of its surface kinds (null: no usable prefab model). Text has no surface fields; Finish adds them.
     sealed record Exported(string Text, List<Gate> Gates, (List<XY[]> Roads, List<XY[]> Curves) Nearby, List<EntranceLanes> Lanes, List<Entrance> Entrances,
-        List<Obstacle> Kept, List<Dropped> Dropped, YardSurface.Input? Surface = null, YardSolid.Input? Solid = null);
+        List<Obstacle> Kept, List<Dropped> Dropped, YardSurface.Input? Surface = null, YardSolid.Input? Solid = null, bool Roadside = false);
     static Exported Export(World world, Samples samples, Yard y, List<Gate> allGates, double nearbyRadius, string gameVersion, YardSurface.Source? surface)
     {
         var gates = GatesOf(y, allGates);
         var nearby = samples.Around(XY.Of(y.Anchor), y.Prefab.Uid, nearbyRadius);
-        var lanes = LanesOf(world, samples, y);
+        var lanes = LanesOf(world, samples, y, nearbyRadius);
         var entrances = TurnByLanes(y.Entrances, lanes);
         var (kept, dropped) = Classify(y, entrances);
         var x = new Exported("", gates, nearby, lanes, entrances, kept, dropped, surface?.Gather(y.Prefab));
-        if (surface is not null) x = x with {Solid = SolidInput(world, surface, y, lanes, x.Surface)};
+        if (surface is not null) x = x with {Solid = SolidInput(world, surface, y, lanes, x.Surface), Roadside = y.Roadside};
         return x with {Text = JsonSerializer.Serialize(Json(y, x, nearby, nearbyRadius, gameVersion))};
     }
     const double LaneSideM = 4;
@@ -598,6 +616,7 @@ static partial class YardExport
     {
         var solid = x.Solid is null ? null : YardSolid.Compute(x.Solid);
         var own = solid is null ? x.Text : x.Text.Replace("\"solids\":[],\"solids_movable\":[]", $"\"solids\":{JsonSerializer.Serialize(solid.Solids)},\"solids_movable\":{JsonSerializer.Serialize(solid.Movable)}");
+        if (x.Roadside && solid is not null) own = own.Replace("\"solids\":", $"\"floor_boxes\":{JsonSerializer.Serialize(solid.Floor.Reached)},\"solids\":");
         var text = YardSurface.With(own, x.Surface is null ? null : YardSurface.Compute(x.Surface, solid?.Floor));
         return (text, !ReferenceEquals(text, own));
     }
@@ -816,6 +835,8 @@ static partial class YardExport
             company_point = XY.Of(y.Anchor).Json,
             bbox = new[] {points.Min(p => p[0]), points.Min(p => p[1]), points.Max(p => p[0]), points.Max(p => p[1])},
             spots = y.Spots.Select(s => new {index = s.Index, depot = s.Depot, difficulty = s.Rating, x = R(s.At.X), y = R(s.At.Y), yaw = R(s.Yaw, 6)}).ToList(),
+            approach = y.Roadside && y.Entrances.FirstOrDefault() is {} e && e.Joins is {} item
+                ? new {item = Hex(item), x = R(e.At.X), y = R(e.At.Y), yaw = R(e.YawIn, 6)} : null,
             entrances = y.Entrances.Count, outlines = y.Outlines.Count, has_surfaces = hasSurfaces,
         };
     }

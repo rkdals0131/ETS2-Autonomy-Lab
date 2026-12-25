@@ -49,7 +49,7 @@ struct YardMap {
     std::string company,city,company_item_uid,prefab_uid;
     YardXy company_point{0,0};
     std::vector<YardSpot> spots;
-    std::vector<YardPolygon> outlines,obstacles;
+    std::vector<YardPolygon> outlines,obstacles,floor,terrain;
     std::vector<std::vector<YardXy>> yard_roads;
     std::vector<YardEntrance> entrances;
     struct Marker {bool valid=false;double x=0,y=0;std::string source;} marker;
