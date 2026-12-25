@@ -11,10 +11,13 @@ import ctypes as C
 from ctypes import wintypes as W
 import json
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +45,27 @@ class RelayWaitTest(unittest.TestCase):
         self.assertEqual(launcher.relay_wait(10.0, 9.0, {}, 0.0), "connecting")  # no report yet
         self.assertEqual(launcher.relay_wait(40.0, 30.0, {"sent_bundles": 0}, 0.0), "timeout")
         self.assertEqual(launcher.relay_wait(40.0, 30.0, {"sent_bundles": 0}, 10.0), "connecting")
+
+    def test_waiting_for_a_truck_does_not_time_out(self):
+        """트럭 로드를 기다리는 동안 시작 제한 시간을 새로 셈"""
+        c = bare_controller()
+        c._spawn_relay()
+        try:
+            c.relay = SimpleNamespace(pid=7, poll=lambda: None)
+            c.lines = queue.Queue()
+            c.foxglove = c.follow = c.drive = c.sensor_change = c.hud = c.planner = c.occupancy = None
+            c.map_files = c.yard_export = None
+            c.param_pids, c.desired, c.planner_path, c.recording = {}, False, None, None
+            c._restart_drive_if_released = lambda: None
+            c._apply_sensors = c._send_parameters = lambda now: None
+            c.log = lambda *a, **k: None
+            c.started = time.monotonic() - 100
+            c.lines.put(("relay", 7, '{"waiting":"truck"}'))
+            c._observe()
+            now = time.monotonic()
+            self.assertEqual(launcher.relay_wait(now + 4, c.last_relay, c.state["relay"], c.started), "connecting")
+        finally:
+            c.relay_stop.close()
 
     def test_restart_gets_a_fresh_timeout(self):
         """재시작 시 새 대기 시간 부여"""

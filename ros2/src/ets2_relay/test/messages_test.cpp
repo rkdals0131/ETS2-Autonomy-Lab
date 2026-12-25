@@ -50,6 +50,7 @@
 #include <fstream>
 #include <map>
 #include <numbers>
+#include "game_ipc.hpp"
 #include "vehicle_profile.hpp"
 #include "job_target.hpp" // ot/native: the core's reader and its state JSON
 
@@ -1410,6 +1411,21 @@ TEST(VehicleProfileTest, TandemDriveAxlesUseTheForemostAndCarryThePowertrain) {
     ASSERT_EQ(powertrain.at("forward_ratios").size(),14u);
     EXPECT_NEAR(powertrain.at("forward_ratios").at(0).get<double>(),32.04,1e-3);EXPECT_NEAR(powertrain.at("forward_ratios").at(13).get<double>(),.78,1e-3);
     EXPECT_NEAR(powertrain.at("differential_ratio").get<double>(),3.08,1e-3);EXPECT_EQ(powertrain.at("retarder_steps"),4);
+}
+/// @brief 트럭이 로드되기 전에는 기다리고(SDK의 빈 속성 목록, 코어의 미수신 응답), 다른 오류는 그대로 전달
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-vehicle)
+TEST(VehicleProfileTest, WaitsForATruckAndKeepsOtherErrors) {
+    std::ifstream file(ETS2_VOLVO_8X4);json truck;file>>truck;
+    int reads=0,waits=0;
+    const auto loading=[&]()->json {
+        if(++reads==1) throw bridge::CoreError("No SDK truck configuration has been received");
+        return reads==2?json{{"truck_generation",1},{"attributes",json::array()}}:truck;
+    };
+    EXPECT_EQ(bridge::await_truck(loading,[&]{++waits;return true;}),truck);
+    EXPECT_EQ(waits,2);
+    reads=0;
+    EXPECT_TRUE(bridge::await_truck(loading,[]{return false;}).is_null());
+    EXPECT_THROW(bridge::await_truck([]()->json{throw bridge::CoreError("Unknown command");},[]{return true;}),bridge::CoreError);
 }
 
 int main(int argc,char** argv) {

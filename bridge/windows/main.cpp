@@ -49,7 +49,13 @@ int main(int argc,char** argv) {
         const auto selected=input_only?json::array():config.value("slots",json::array({0}));
         if(!selected.empty()) (void)rig.at("truck_id").get<std::string>();
         const auto core_version=require_core_version();
-        const auto truck=command({{"cmd","truck_config"}});
+        // The launcher reads the waiting line and keeps its start timeout from running out.
+        const auto truck=await_truck([]{return command({{"cmd","truck_config"}});},[waits=0]() mutable {
+            if(waits++%10==0) std::cout<<json{{"waiting","truck"}}.dump()<<std::endl;
+            std::this_thread::sleep_for(500ms);
+            return !stopped.load();
+        });
+        if(truck.is_null()) return 0;
         // A truck the rig was not calibrated for runs without rendered sensors (state, input and
         // the HUD stay); the 1 Hz line says why.
         std::string sensors_missing=input_only?"input-only":"";

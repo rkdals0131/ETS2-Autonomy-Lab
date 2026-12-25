@@ -9,6 +9,7 @@
 
 namespace ot {
 using MountJson=nlohmann::json;
+inline constexpr char kNoTruckConfiguration[]="No SDK truck configuration has been received";
 class MountMismatch:public std::runtime_error {using std::runtime_error::runtime_error;};
 struct MountWheel {Vec3 position;double radius;bool simulated;};
 struct MountLayout {MountJson rig;Vec3 origin{};std::vector<int> reference_wheels;std::map<int,MountWheel> wheels;};

@@ -834,12 +834,12 @@ json Runtime::command(const json& request) {
     }
     if(cmd=="truck_config") {
         auto config=truck_config_.load();
-        if(!config) throw std::runtime_error("No SDK truck configuration has been received");
+        if(!config) throw std::runtime_error(kNoTruckConfiguration);
         return *config;
     }
     if(cmd=="resolve_layout") {
         const auto truck=truck_config_.load();
-        if(!truck) throw std::runtime_error("No SDK truck configuration has been received");
+        if(!truck) throw std::runtime_error(kNoTruckConfiguration);
         auto rig=request.at("rig");json selected=json::array();
         for(const auto& view:rig.at("views")) selected.push_back(view.at("slot"));
         return resolve_mount_layout(std::move(rig),*truck,selected).rig;

@@ -698,6 +698,7 @@ class Controller:
         self.sensors = {"camera": False, "lidar": False}
         self.sensor_tries, self.sensor_try_at = 0, 0.0
         self.last_relay = 0.0
+        self.truck_wait = False  # the relay waits for the game to load a truck
         self.relay_reported_at = None  # the current relay's first 1 Hz line (its first ones show defaults)
         # drive_speed's run-time parameters being set (_want_parameter): (node, name) -> the value wanted,
         # the value in flight, tries so far, when to send next, the process sending it and its output;
@@ -810,6 +811,7 @@ class Controller:
         # previous relay's last report must not count as the new one's.
         self.started = self.last_relay = time.monotonic()
         self.relay_reported_at = None
+        self.truck_wait = False
         self.update(relay={})
         self.relay_restart = False
 
@@ -1269,7 +1271,13 @@ class Controller:
                     self.last_relay = now
                     if self.relay_reported_at is None:
                         self.relay_reported_at = now
+                    self.truck_wait = False
                     self.update(relay=data)
+                    continue
+                if isinstance(data, dict) and data.get("waiting") == "truck":
+                    if not self.truck_wait:
+                        self.log("relay: 게임에 트럭이 로드되기를 기다립니다.", persist=False)
+                    self.truck_wait, self.started = True, now
                     continue
             # The window shows events; drive's 1 Hz status and its reasons (what set the speed, the LCC MPC's
             # status), the provider's progress and the map files' minute summaries stay in the files.
@@ -1364,7 +1372,8 @@ class Controller:
         elif wait == "timeout":
             raise TimeoutError("게임 릴레이의 상태 보고가 없습니다. 게임과 relay.log를 확인해 주세요.")
         else:
-            self.update(phase="connecting", foxglove=foxglove, message="게임 릴레이의 상태 보고를 기다립니다.")
+            self.update(phase="connecting", foxglove=foxglove, message="게임에 트럭이 로드되기를 기다립니다." if self.truck_wait else
+                        "게임 릴레이의 상태 보고를 기다립니다.")
 
     def _loop(self):
         last_game = 0.0

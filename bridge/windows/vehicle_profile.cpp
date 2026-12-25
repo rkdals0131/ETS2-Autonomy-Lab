@@ -1,4 +1,5 @@
 #include "vehicle_profile.hpp"
+#include "game_ipc.hpp"
 #include <map>
 #include <set>
 
@@ -19,6 +20,17 @@ json powertrain_configuration(const json& truck) {
         result["forward_ratios"].push_back(ratio);
     }
     return result;
+}
+json await_truck(const std::function<json()>& read,const std::function<bool()>& wait) {
+    do {
+        try {
+            auto truck=read();
+            if(!truck.at("attributes").empty()) return truck;
+        } catch(const CoreError& e) {
+            if(std::string_view(e.what())!=ot::kNoTruckConfiguration) throw;
+        }
+    } while(wait());
+    return nullptr;
 }
 VehicleProfile resolve_vehicle(json rig,const json& truck,const json& selected) {
     auto layout=ot::resolve_mount_layout(std::move(rig),truck,selected);
