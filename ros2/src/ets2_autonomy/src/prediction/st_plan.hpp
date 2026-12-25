@@ -27,6 +27,7 @@ struct StConflict {
     double margin_s=0;
     double arrival_mps=NAN;
     double along=0;              // cosine between the two headings where they first overlap
+    double behind_m=0;           // the rig behind the other's front bumper there, along the other's heading, the truck at s_lo
     std::uint64_t front=0;
     double contact_s=NAN;
 };

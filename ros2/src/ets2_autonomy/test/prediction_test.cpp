@@ -282,6 +282,31 @@ TEST(SpeedDecision,AMergingVehicleKeepsOneSecondBehindTheTruck) {
     EXPECT_NEAR(at(15,27.5,0).first,9,1e-3);
 }
 
+/// @brief 우선인 트럭이 2초 뒤 10 m/s로 40 m 앞에 뒤끝을 두고 들어온다. 15 m/s인 상대가 지금부터 반응하면
+/// 1초 뒤 2.5 m/s²로 2초 줄여 3초에 40 m를 오고, 그때 50 m에 있는 뒤끝과 1초 간격 10 m가 남는다.
+/// 트레일러가 16 m면 겹침 지점은 56 m 앞이고, 그 앞에 서려면 225/82=2.74 m/s²가 든다.
+TEST(SpeedDecision,AVehicleThatSeesTheTruckEarlyBrakesFromThen) {
+    pr::Prediction p;p.hypotheses.resize(1);
+    pr::StConflict cell;cell.hypothesis=0;cell.right=pr::Right::Ours;cell.along=1;cell.behind_m=16;
+    cell.s_lo=20;cell.s_hi=60;cell.t_in=float(56./15);cell.t_out=10;cell.arrival_mps=15;
+    p.hypotheses[0].boxes={{0,0,0,0,15},{float(56./15),56,0,0,15}};
+    const pr::detail::Profile path{{0,10},{0,100},{10,10}};
+    EXPECT_NEAR(pr::occupancy(cell,p,path,false,{}).required_decel_mps2,2.5,1e-3);
+}
+
+/// @brief 옆길에서 돌아 나오는 8 m/s 차가 겹침 지점 24 m 앞에 있다. 트레일러 21 m 뒤로 붙을 간격은 없지만
+/// 반응 8 m 뒤 남은 16 m에서 2 m/s²로 설 수 있으므로 트럭이 들어간다.
+TEST(SpeedDecision,AVehicleWithoutRoomBehindTheTrailerMayStopBeforeTheOverlap) {
+    pr::Prediction p;p.hypotheses.resize(1);
+    pr::StConflict cell;cell.hypothesis=0;cell.right=pr::Right::Equal;cell.along=1;cell.behind_m=21;
+    cell.s_hi=20;cell.t_in=3;cell.t_out=6;cell.arrival_mps=8;
+    p.hypotheses[0].boxes={{0,0,0,0,8},{3,24,0,0,8}};
+    const pr::detail::Profile path{{0,10},{0,80},{8,8}};
+    const auto t=pr::occupancy(cell,p,path,false,{});
+    EXPECT_NEAR(t.required_decel_mps2,2,1e-4);
+    EXPECT_FALSE(t.yields(cell,{}));
+}
+
 /// @brief 한 시정수 뒤 가속도 오차는 처음의 1/e다. 구르기 전후 같은 응답을 쓰고 제동은 바로 적용한다.
 TEST(SpeedDecision,AccelerationRisesFromTheMeasuredValue) {
     const auto next=[](double v,double a,double target) {

@@ -93,7 +93,7 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
         const Actor* a=p.actor(h.actor);
         if(!a) continue;
         const double hl=a->length/2+p.grow_along_m,hw=a->width/2+p.grow_side_m,r=std::hypot(hl,hw);
-        bool open=false,contact=false;StConflict c;double last_t=0;
+        bool open=false,contact=false;StConflict c;double last_t=0;detail::Obb first{};
         const auto close=[&] {
             if(!open) return;
             c.t_out=last_t;
@@ -120,7 +120,7 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
                 };
                 if(behind(now->tractor) || (now->trailer_ok && behind(now->trailer))) {open=false;break;}
             }
-            bool hit=false;double lo=INFINITY,hi_s=-INFINITY,along=0;Space space=Space::Unknown;
+            bool hit=false;double lo=INFINITY,hi_s=-INFINITY,along=0;const Body* at=nullptr;Space space=Space::Unknown;
             if(box.x+r>=x0 && box.x-r<=x1 && box.y+r>=y0 && box.y-r<=y1) {
                 const detail::Obb ob{box.x,box.y,std::cos(double(box.yaw)),std::sin(double(box.yaw)),hl,hw};
                 ++visit;
@@ -146,15 +146,22 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
                             contact=detail::overlap(exact,b.tractor) || (b.trailer_ok && detail::overlap(exact,b.trailer));
                         }
                         if(!hit) space=st.space;
-                        if(st.s<lo) along=ob.ux*b.tractor.ux+ob.uy*b.tractor.uy;
+                        if(st.s<lo) {along=ob.ux*b.tractor.ux+ob.uy*b.tractor.uy;at=&b;}
                         hit=true;lo=std::min(lo,st.s);hi_s=std::max(hi_s,st.s);
                     }
             }
             if(hit) {
+                const bool lower=!open || lo<c.s_lo;
                 if(!open) {
+                    first={box.x,box.y,std::cos(double(box.yaw)),std::sin(double(box.yaw)),a->length/2,a->width/2};
                     c=StConflict{};c.actor=h.actor;c.hypothesis=int(hi);c.source=h.source;c.space=space;
                     c.front=a->front?a->front:a->id;c.s_lo=lo;c.s_hi=hi_s;c.t_in=box.t;c.arrival_mps=std::isfinite(box.speed)?box.speed:a->speed;c.along=along;open=true;
                 } else {c.s_lo=std::min(c.s_lo,lo);c.s_hi=std::max(c.s_hi,hi_s);}
+                if(lower) {
+                    const auto& rear=at->trailer_ok?at->trailer:at->tractor;
+                    const double length=(first.cx+first.ux*first.hl-rear.cx)*rear.ux+(first.cy+first.uy*first.hl-rear.cy)*rear.uy+rear.hl;
+                    c.behind_m=std::max(0.,length)*std::max(0.,first.ux*rear.ux+first.uy*rear.uy);
+                }
                 last_t=box.t;
             } else close();
         }
@@ -187,9 +194,11 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
     return out;
 }
 
-// UN R79 5.6.4.7 solved for the braking: S = dv*t_B + dv^2/(2a) + v_truck*t_G, with the truck's speed taken along
-// the other's heading (a crossing truck: none of it, the other stops).
-static double required_braking(const StConflict& cell,const Prediction& p,double seen,double truck_mps,const SpeedSettings& set) {
+// The least braking that keeps the other vehicle off the truck: a stop before the overlap, or falling in behind the rig,
+// UN R79 5.6.4.7 solved for the braking: S = dv*t_B + dv^2/(2a) + v_truck*t_G, with the truck's speed and length taken
+// along the other's heading. S: from the other's front to the rig's
+// rear end when the other sees the truck; of a truck still to enter, where one ahead at that speed would be then.
+static double required_braking(const StConflict& cell,const Prediction& p,double seen,double enter,double truck_mps,const SpeedSettings& set) {
     if(seen>=cell.t_in || cell.hypothesis<0) return INFINITY;
     const auto& boxes=p.hypotheses[std::size_t(cell.hypothesis)].boxes;
     double distance=0,speed=cell.arrival_mps;
@@ -203,15 +212,16 @@ static double required_braking(const StConflict& cell,const Prediction& p,double
             speed=b.speed+part*(a.speed-b.speed);
     }
     const double ahead=truck_mps*std::max(0.,cell.along),closing=std::max(0.,speed-ahead);
-    const double room=distance-closing*set.reaction_s-ahead*set.gap_s;
-    return room>0?closing*closing/(2*room):INFINITY;
+    const double gap=distance-cell.behind_m-ahead*std::max(0.,enter-seen);
+    const auto braking=[](double dv,double room){return room>0?dv*dv/(2*room):INFINITY;};
+    return std::min(braking(speed,distance-speed*set.reaction_s),braking(closing,gap-closing*set.reaction_s-ahead*set.gap_s));
 }
 
 Occupancy occupancy(const StConflict& cell,const Prediction& p,const detail::Profile& path,
                     bool inside,const SpeedSettings& set,double delay_s) {
     const double enter=path.reach(cell.s_lo)+delay_s;
     const double seen=inside || cell.right==Right::Ours?0:enter;
-    return {enter,path.reach_past(cell.s_hi)+delay_s,required_braking(cell,p,seen,path.speed_at(cell.t_in-delay_s),set)};
+    return {enter,path.reach_past(cell.s_hi)+delay_s,required_braking(cell,p,seen,enter,path.speed_at(cell.t_in-delay_s),set)};
 }
 
 double yield_accel(double distance,double speed,double enter_s) {
