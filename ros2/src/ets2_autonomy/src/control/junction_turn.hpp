@@ -147,7 +147,7 @@ struct Frame {
     double cap_span_mps=INFINITY;      // that span's own cap (cap is its profile before the span)
     std::string wide;                  // the turns ahead that use their outer side: "<uid> +0.85 m right", "" none
     std::vector<std::string> log;      // lines for drive.log
-    std::string plan;                  // "go", "slow", "wait", "blocked" of the span that decides; "" none
+    std::string plan;                  // "go", "wait", "blocked" of the span that decides; "" none
     double conflict_cap=INFINITY;      // m/s: Slow's and Creep's cap, Go's approach cap (drive_speed's cap `conflict`)
     double wait_line_s=NAN;
     bool creep=false;

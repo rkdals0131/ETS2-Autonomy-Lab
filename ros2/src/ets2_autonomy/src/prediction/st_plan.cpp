@@ -186,41 +186,11 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
     return out;
 }
 
-struct Crossing {
-    double begin,end,wait;
-};
-
-static std::vector<Crossing> crossings(const EgoSweep& w,const PointRights* rights,double back) {
-    std::vector<Crossing> result;
-    if(!rights) return result;
-    for(const auto& [_,point]:*rights) {
-        const double begin=point.from-w.front_m,end=point.to+w.rear_m;
-        if(result.empty()) {
-            result.push_back({begin,end,begin-back});
-            continue;
-        }
-        auto& prev=result.back();
-        const auto free=std::find_if(w.stations.begin(),w.stations.end(),[&](const auto& st) {
-            return prev.end<=st.s && st.s<=begin && st.space==Space::Own;
-        });
-        if(free==w.stations.end()) {
-            prev.begin=std::min(prev.begin,begin);
-            prev.end=std::max(prev.end,end);
-        } else {
-            prev.end=free->s;
-            double wait=free->s;
-            for(auto i=free;i!=w.stations.end() && i->s<=begin-back;++i)
-                if(i->space==Space::Own) wait=i->s;
-            result.push_back({begin,end,wait});
-        }
-    }
-    return result;
-}
-
-bool may_enter(const StConflict& cell,double arrival_s,const SpeedSettings& set) {
-    if(arrival_s>=cell.t_out+set.gap_s) return true;
-    const double available=cell.right==Right::Ours?cell.t_in:cell.t_in-arrival_s-set.reaction_s;
-    return available>=cell.arrival_mps/(2*set.yield_decel_mps2);
+Occupancy occupancy(const StConflict& cell,const detail::Profile& path,bool inside,const SpeedSettings& set) {
+    const double enter=path.reach(cell.s_lo);
+    const double seen=inside || cell.right==Right::Ours?0:enter;
+    const double available=cell.t_in-seen-set.reaction_s;
+    return {enter,path.reach_past(cell.s_hi),available>0?cell.arrival_mps/(2*available):INFINITY};
 }
 
 SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,const SpeedSettings& set) {
@@ -229,21 +199,23 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     const double stop=here+braking_distance_m(v,set.wait_max_decel_mps2);
     const auto now=ego_now(w,here);
     d.conflicts=st_conflicts(w,p,in.rights,set.contact_margin_m,&now,std::cos(set.follower_heading_deg*std::numbers::pi/180));
-    const auto spans=crossings(w,in.rights,set.blocked_back_m);
-    const auto first=std::find_if(spans.begin(),spans.end(),[&](const auto& a){return here<a.end;});
-    const bool mapped=first!=spans.end();
-    d.entry_s=mapped?first->begin:w.leave_s;
-    if(!mapped && std::isfinite(w.back_s) && here>=w.back_s) return d;
-    d.inside=here>=d.entry_s;
-    double wait=mapped?first->wait:w.wait_s;
-    if(mapped && first==spans.begin() && w.wait_s+in.stop_margin_m>=here) wait=std::min(wait,w.wait_s);
-    const auto next=mapped?std::next(first):spans.end();
-    const auto last=d.inside && next!=spans.end()?next:first;
+    struct Place {double begin,end,wait;};
+    std::vector<Place> places;
+    for(const auto& st:w.stations) {
+        const bool open=!places.empty() && !std::isfinite(places.back().end);
+        if(!others(st.space)) {
+            if(open) places.back().end=st.s;
+        } else if(!open) {
+            double wait=st.s-set.blocked_back_m;
+            if(!places.empty()) wait=std::max(wait,places.back().end);
+            else if(w.wait_s+in.stop_margin_m>=here) wait=std::min(wait,w.wait_s);
+            places.push_back({st.s,INFINITY,wait});
+        }
+    }
     const auto halt=[&](Plan plan,double at,std::uint64_t id) {
         d.plan=plan;
         d.wait_s=std::max(stop,at);
         d.wait_line_s=w.path_s_at(d.wait_s+w.front_m+in.stop_margin_m);
-        d.cap_mps=INFINITY;
         d.key=std::string(plan_name(plan))+" "+std::to_string(id);
         d.text=in.what+": "+d.key+" at s "+std::to_string(d.wait_line_s);
     };
@@ -251,83 +223,44 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     double contact=in.blocked_s;
     const double bumper=std::isfinite(in.stop_line_s)?w.s_at_path(in.stop_line_s)-w.front_m:NAN;
     const double line=bumper>=here?std::max(here,bumper-in.stop_margin_m):NAN;
-    std::vector<int> cells;
-    double end=here;
+    int obstacle=-1;
     for(int i=0;i<int(d.conflicts.size());++i) {
-        auto& c=d.conflicts[std::size_t(i)];
-        c.margin_s=set.gap_s;
-        if(c.s_hi<here) continue;
-        if(c.source==Source::Standing) {
-            if(std::isfinite(c.contact_s) && (!blocked || c.contact_s<contact)) {
-                blocked=c.front;contact=c.contact_s;d.deciding=i;
-            }
-            continue;
+        auto& cell=d.conflicts[std::size_t(i)];
+        cell.margin_s=set.gap_s;
+        if(cell.source==Source::Standing && cell.s_hi>=here && std::isfinite(cell.contact_s)
+           && (!blocked || cell.contact_s<contact)) {
+            blocked=cell.front;contact=cell.contact_s;obstacle=i;
         }
-        if(c.s_lo<=stop || c.s_lo>=line || (mapped && c.s_lo>=last->end)) continue;
-        cells.push_back(i);
-        end=std::max(end,c.s_hi);
+    }
+    const double end=w.stations.empty()?here:w.stations.back().s+w.step_m;
+    const auto env=detail::envelope(in,end,set.cap_decel_mps2,line,set.stop_decel_mps2);
+    const auto path=detail::drive(here,v,p.horizon_s,set.dt_s,end,set.accel_mps2,in.speed_down_mps2,
+                                  [&](double,double s){return env.at(s);});
+    for(const auto& place:places) {
+        if(place.end<=here) continue;
+        const bool inside=here>=place.begin;
+        if(!std::isfinite(d.entry_s)) {d.entry_s=place.begin;d.inside=inside;}
+        if(blocked && contact<place.end) {
+            if(!inside && stop<place.begin) contact=std::min(contact,place.wait+set.blocked_back_m);
+            break;
+        }
+        for(int i=0;i<int(d.conflicts.size());++i) {
+            auto& cell=d.conflicts[std::size_t(i)];
+            if(cell.source==Source::Standing || cell.s_hi<std::max(here,place.begin)
+               || cell.s_lo>=place.end || cell.s_lo>=line) continue;
+            const auto t=occupancy(cell,path,inside,set);
+            if(!t.yields(cell,set) || stop>=place.begin) continue;
+            d.deciding=i;
+            d.ego_in=t.enter_s;d.ego_out=t.clear_s;
+            halt(Plan::Wait,place.wait,cell.front);
+            return d;
+        }
     }
     if(blocked) {
-        double at=contact-set.blocked_back_m;
-        if(!d.inside && std::isfinite(wait)) at=std::min(at,wait);
-        if(v<standstill::junction_wait) at=here;
-        halt(Plan::Blocked,at,blocked);
-        return d;
+        d.deciding=obstacle;
+        halt(Plan::Blocked,v<standstill::junction_wait?here:contact-set.blocked_back_m,blocked);
     }
-    if(cells.empty() || !std::isfinite(d.entry_s)) return d;
-    const auto cell=[&](int i)->const StConflict& {return d.conflicts[std::size_t(i)];};
-    std::stable_sort(cells.begin(),cells.end(),[&](int i,int j){return cell(i).s_lo<cell(j).s_lo;});
-    const auto env=detail::envelope(in,end+w.step_m,set.cap_decel_mps2,line,set.stop_decel_mps2);
-    const auto run=[&](double cap) {
-        return detail::drive(here,v,p.horizon_s,set.dt_s,end+w.step_m,set.accel_mps2,in.speed_down_mps2,
-                             [&](double,double s){return std::min(cap,env.at(s));});
-    };
-    auto path=run(INFINITY);
-    for(;;) {
-        const auto hit=std::find_if(cells.begin(),cells.end(),[&](int i) {
-            const auto& c=cell(i);
-            const double t=path.reach(c.s_lo);
-            return std::isfinite(t) && !may_enter(c,t,set);
-        });
-        if(hit==cells.end()) return d;
-        const auto& c=cell(*hit);
-        const double clear=c.t_out+set.gap_s;
-        if(v>standstill::junction_wait && clear<=p.horizon_s) {
-            const double average=(c.s_lo-here)/clear;
-            const double target=std::min(average,2*average-v);
-            if(target>standstill::junction_wait && target<d.cap_mps) {
-                auto delayed=run(target);
-                if(delayed.reach(c.s_lo)>=clear) {
-                    d.deciding=*hit;
-                    d.plan=Plan::Slow;d.cap_mps=target;
-                    path=std::move(delayed);
-                    d.ego_in=path.reach(c.s_lo);d.ego_out=path.reach_past(c.s_hi);
-                    d.key="slow "+std::to_string(c.front);
-                    d.text=in.what+": "+d.key+" until "+std::to_string(clear)+" s";
-                    continue;
-                }
-            }
-        }
-        const bool ahead=last!=first && c.s_lo>=first->end;
-        const double before=std::min(c.s_lo,ahead?last->begin:d.entry_s);
-        const double target=std::min(ahead?last->wait:wait,c.s_lo-set.blocked_back_m);
-        double at=NAN;
-        for(const auto& st:w.stations) {
-            if(st.s>=before) break;
-            if(st.s<stop || st.space!=Space::Own) continue;
-            at=st.s;
-            if(at>=target) break;
-        }
-        if(!std::isfinite(at)) {
-            cells.erase(hit);
-            continue;
-        }
-        d.deciding=*hit;
-        d.ego_in=path.reach(c.s_lo);
-        d.ego_out=path.reach_past(c.s_hi);
-        halt(Plan::Wait,at,c.front);
-        return d;
-    }
+    return d;
 }
 
 } // namespace prediction

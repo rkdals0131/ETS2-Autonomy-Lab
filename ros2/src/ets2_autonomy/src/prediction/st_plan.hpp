@@ -30,14 +30,13 @@ struct StConflict {
     double contact_s=NAN;
 };
 
-enum class Plan : std::uint8_t {Go=0,Slow=1,Wait=2,Blocked=4};
+enum class Plan : std::uint8_t {Go=0,Wait=2,Blocked=4};
 inline const char* plan_name(Plan p) {
-    switch(p) {case Plan::Go: return "go";case Plan::Slow: return "slow";case Plan::Wait: return "wait";default: return "blocked";}
+    switch(p) {case Plan::Go: return "go";case Plan::Wait: return "wait";default: return "blocked";}
 }
 
 struct SpeedDecision {
     Plan plan=Plan::Go;
-    double cap_mps=INFINITY;
     double wait_line_s=NAN;
     int deciding=-1;
     double ego_in=NAN,ego_out=NAN;
@@ -81,7 +80,6 @@ struct SpeedSettings {
     double reaction_s=1,yield_decel_mps2=3,gap_s=1;
 };
 
-bool may_enter(const StConflict& cell,double arrival_s,const SpeedSettings& set);
 
 namespace detail {
 struct Obb {double cx,cy,ux,uy,hl,hw;};   // centre, forward unit, half length, half width
@@ -158,6 +156,15 @@ template<class Target> Profile drive(double s,double v,double horizon,double dt,
     return p;
 }
 } // namespace detail
+
+struct Occupancy {
+    double enter_s,clear_s,required_decel_mps2;
+    bool yields(const StConflict& cell,const SpeedSettings& set) const {
+        return std::isfinite(enter_s) && enter_s<cell.t_out+set.gap_s && clear_s+set.gap_s>cell.t_in
+            && required_decel_mps2>set.yield_decel_mps2;
+    }
+};
+Occupancy occupancy(const StConflict& cell,const detail::Profile& path,bool inside,const SpeedSettings& set);
 
 // The truck's body now (43-1b): its outlines at the sweep's station at s_now (no margin).
 struct EgoNow {bool valid=false,trailer_ok=false;detail::Obb tractor{},trailer{};};

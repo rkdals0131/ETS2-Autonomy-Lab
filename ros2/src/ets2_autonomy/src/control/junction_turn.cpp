@@ -330,10 +330,8 @@ void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,c
         if(!c.decided) continue;
         if(!nearest) nearest=&c;
         const auto plan=c.d.plan;
-        if(plan==prediction::Plan::Slow) out.conflict_cap=std::min(out.conflict_cap,c.d.cap_mps);
         if((plan==prediction::Plan::Wait || plan==prediction::Plan::Blocked) && std::isfinite(c.d.wait_line_s)
            && (!deciding || !std::isfinite(deciding->d.wait_line_s) || c.d.wait_line_s<deciding->d.wait_line_s)) deciding=&c;
-        else if(plan==prediction::Plan::Slow && !deciding) deciding=&c;
     }
     Conflict* c=deciding?deciding:nearest;
     if(!c) return;
@@ -468,7 +466,7 @@ nlohmann::json Turns::record(const Conflict& c,const prediction::Prediction& p,c
     const auto r1=[](double v){return std::isfinite(v)?nlohmann::json(std::round(v*10)/10):nlohmann::json();};
     nlohmann::json j={{"c9",prediction::c9_version},{"predictor",p.predictor},{"plan",prediction::plan_name(d.plan)},{"what",what},
         {"leave_s",r1(std::isfinite(d.entry_s)?w.path_s_at(d.entry_s):NAN)},{"back_s",r1(std::isfinite(w.back_s)?w.path_s_at(w.back_s):NAN)},
-        {"wait_line_s",r1(d.wait_line_s)},{"cap_mps",r1(d.cap_mps)},
+        {"wait_line_s",r1(d.wait_line_s)},{"cap_mps",nullptr},
         {"conflicts",d.conflicts.size()},{"hypotheses",p.hypotheses.size()},{"cost_ms",std::round(cost_ms*100)/100},
         {"inside",d.inside},{"crawl",c.crawl}};
     if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) {

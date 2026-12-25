@@ -992,7 +992,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         in.resume=!zone_holding && ((std::isfinite(frame.throttle_manual) && frame.throttle_manual>.2) || stop_frame.resume || release.resume);
         in.accel_max_mps2=style.accel_mps2;
         // Falling back to a gap has to end before the lane beside does: the comfortable braking of a curve.
-        in.set_speed_brakes=lane_change.making_gap || (std::isfinite(junction.conflict_cap) && !junction.creep);
+        in.set_speed_brakes=lane_change.making_gap;
         in.set_speed_down_mps2=lane_change.making_gap?std::max(style.set_speed_down_mps2,style.curve_braking_mps2):style.set_speed_down_mps2;
         if(neural_now) {
             // 유효한 신호 정지선으로 HOLD 중이면 정책의 양의 요청만으로 출발하지 않는다.

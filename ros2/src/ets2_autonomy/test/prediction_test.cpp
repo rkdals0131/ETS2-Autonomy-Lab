@@ -192,15 +192,11 @@ TEST(SpeedDecision,GoWaitBlocked) {
     const auto near=decide({car(4711,120,3,pi,10)});
     EXPECT_EQ(near.plan,pr::Plan::Wait)<<near.text;
     in.s_now=w.wait_s-20;
-    const auto slow=decide({car(4711,120,3,pi,10)});
-    ASSERT_EQ(slow.plan,pr::Plan::Slow)<<slow.text;
-    EXPECT_LT(slow.cap_mps,3);EXPECT_GT(slow.cap_mps,0);
-    ASSERT_GE(slow.deciding,0);
-    {
-        const auto& cell=slow.conflicts[size_t(slow.deciding)];
-        EXPECT_GE(slow.ego_in,cell.t_out+cell.margin_s-1e-6);
-
-    }
+    // 접근 거리가 길어져도 같은 선에 양보하고, 비면 진행한다.
+    const auto farther=decide({car(4711,120,3,pi,10)});
+    ASSERT_EQ(farther.plan,pr::Plan::Wait)<<farther.text;
+    EXPECT_NEAR(farther.wait_s,near.wait_s,1e-6);
+    EXPECT_EQ(decide({}).plan,pr::Plan::Go);
     in.speed=0;
     in.s_now=w.wait_s;
     const auto close=decide({car(4711,120,3,pi,5)});
@@ -225,17 +221,30 @@ TEST(SpeedDecision,GoWaitBlocked) {
 TEST(SpeedDecision,OneRuleAtBothTimeBoundaries) {
     pr::StConflict cell;
     cell.t_in=8;cell.t_out=10;cell.arrival_mps=12;
-    EXPECT_TRUE(pr::may_enter(cell,5,{}));
-    EXPECT_FALSE(pr::may_enter(cell,5.1,{}));
-    EXPECT_FALSE(pr::may_enter(cell,10.9,{}));
-    EXPECT_TRUE(pr::may_enter(cell,11,{}));
+    const auto yields=[&](double arrival,bool inside=false) {
+        const pr::detail::Profile path{{0,20},{0,20},{}};
+        cell.s_lo=arrival;cell.s_hi=15;
+        return pr::occupancy(cell,path,inside,{}).yields(cell,{});
+    };
+    EXPECT_FALSE(yields(5));
+    EXPECT_TRUE(yields(5.1));
+    EXPECT_TRUE(yields(10.9));
+    EXPECT_FALSE(yields(11));
     cell.right=pr::Right::Equal;
-    EXPECT_FALSE(pr::may_enter(cell,6,{}));
+    EXPECT_TRUE(yields(6));
+    cell.t_in=3;
+    EXPECT_FALSE(yields(1,true));
     cell.right=pr::Right::Ours;
-    cell.t_in=2;
-    EXPECT_TRUE(pr::may_enter(cell,1,{}));
-    cell.t_in=1.9;
-    EXPECT_FALSE(pr::may_enter(cell,1,{}));
+    EXPECT_FALSE(yields(1));
+    cell.t_in=2.9;
+    EXPECT_TRUE(yields(1));
+
+    // 상대가 3초 뒤 도착할 때 트레일러가 2초 이내에 벗어나면 제동을 요구하지 않는다.
+    cell.right=pr::Right::Theirs;cell.t_in=3;cell.s_lo=1;cell.s_hi=2;
+    const pr::detail::Profile path{{0,2,3},{0,2.002f,3},{}};
+    EXPECT_FALSE(pr::occupancy(cell,path,false,{}).yields(cell,{}));
+    cell.s_hi=2.1;
+    EXPECT_TRUE(pr::occupancy(cell,path,false,{}).yields(cell,{}));
 }
 
 /// @brief 6 m/s에서 2.5 m/s²로 제동하면 7.2 m가 필요하다. 다른 길을 막기까지 7 m면 통과하고 8 m면 양보한다.
@@ -493,8 +502,13 @@ TEST(SpeedDecision,WaitBetweenCrossingsOnlyIfTheRigFits) {
     // 첫 길을 이미 막고 있다면 10 m 틈에서 정지하지 않는다. 54 m 틈에서는 다시 양보한다.
     EXPECT_EQ(crossing(58,40,0,30).plan,pr::Plan::Go);
     EXPECT_EQ(crossing(102,40,0,65).plan,pr::Plan::Wait);
+    pr::SweepOptions options;options.trailer=true;
+    const auto rig=pr::ego_sweep(c.lane,junction_geometry::Vehicle{},0,&c.scene,0,150,.5,options);
     const auto split=crossing(102,30,0,65);
-    EXPECT_EQ(split.plan,pr::Plan::Go)<<split.text;
+    // 두 번째 길의 선을 미리 내더라도 첫 길을 막지 않고 두 번째 길 앞에서 설 수 있다.
+    ASSERT_EQ(split.plan,pr::Plan::Wait)<<split.text;
+    EXPECT_GT(split.wait_s-rig.rear_m,45);
+    EXPECT_LT(split.wait_s+rig.front_m,99);
     const auto inside=crossing(102,40,3,50);
     EXPECT_TRUE(inside.inside);
     EXPECT_NE(inside.plan,pr::Plan::Go)<<inside.text;
@@ -504,7 +518,7 @@ TEST(SpeedDecision,WaitBetweenCrossingsOnlyIfTheRigFits) {
     EXPECT_LT(gap.wait_s,99);
 }
 
-/// @brief 같은 지도 구역의 먼 교차 차량이 먼저 빠지면 출발하고 진입 뒤 시간이 겹치면 1초 간격이 되도록 늦춘다.
+/// @brief 같은 지도 구역의 먼 교차 차량이 먼저 빠지면 출발하고 이미 진입해 설 곳이 없으면 통과한다.
 TEST(SpeedDecision,TimesTheCrossingRatherThanTheStartOfTheMapZone) {
     const Case c;
     pr::SweepOptions opts;
@@ -521,9 +535,7 @@ TEST(SpeedDecision,TimesTheCrossingRatherThanTheStartOfTheMapZone) {
     in.s_now=40;in.speed=3;
     const auto overlap=crossing(28);
     EXPECT_TRUE(overlap.inside);
-    ASSERT_EQ(overlap.plan,pr::Plan::Slow)<<overlap.text;
-    EXPECT_GE(overlap.ego_in,overlap.conflicts.at(overlap.deciding).t_out+1);
-    EXPECT_LT(overlap.cap_mps,8);
+    EXPECT_EQ(overlap.plan,pr::Plan::Go)<<overlap.text;
 }
 
 /// @brief 트레일러까지 시간 여유를 두고 먼저 지나갈 수 있으면 진입 감속으로 충돌 시간을 만들지 않는다.
@@ -542,7 +554,7 @@ TEST(SpeedDecision,ClearsTheCrossingBeforeTrafficArrives) {
     const auto early=crossing(100);
     ASSERT_EQ(early.plan,pr::Plan::Go)<<early.text;
 
-    EXPECT_TRUE(std::isinf(early.cap_mps));
+    EXPECT_FALSE(std::isfinite(early.wait_line_s));
     // 한 차가 먼저 빠진 뒤 다음 차가 들어오기 전까지 같은 여유가 남는다.
     const auto gap=pr::predict(pr::actors_from({car(30,48,0,-pi/2,10),car(31,48,100,-pi/2,10)},nullptr,0),{},{});
     const auto between=pr::decide(w,gap,in,{});
