@@ -1,4 +1,5 @@
 #include "planning/yard_planner.hpp"
+#include "planning/hybrid_search.hpp"
 
 namespace planning {
 namespace yard_detail {
@@ -214,41 +215,16 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
     const auto t0=std::chrono::steady_clock::now();
     const auto elapsed=[&] {return std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();};
     StageResult out;
-    // rev_turn: the tractor's heading changes summed while reversing since the last forward move of at
-    // least reverse_turn_reset_m; fwd: the forward distance since the last reverse.
-    struct Node {control::RigState s;double front,front0;int dir;double g,f;int parent;double rev_turn,fwd;};
-    std::vector<Node> nodes;nodes.reserve(1<<16);
-    struct Key {
-        std::uint64_t tractor_and_first;
-        std::array<std::uint8_t,control::kMaxRigTrailers-1> following{};
-        bool operator==(const Key&) const=default;
-    };
-    const auto hash=[count=trailer_?m_.following_trailers.size():0](const Key& k) {
-        auto value=k.tractor_and_first;
-        for(std::size_t j=0;j<count;++j) value=value*257+k.following[j];
-        return std::hash<std::uint64_t>{}(value);
-    };
-    std::unordered_map<Key,int,decltype(hash)> best(0,hash);best.reserve(1<<17);
-    std::unordered_set<Key,decltype(hash)> tried(0,hash),tried_dubins(0,hash);
-    using Q=std::pair<double,int>;std::priority_queue<Q,std::vector<Q>,std::greater<>> open;
+    hybrid::Search search;
+    auto& goal_node=search.goal_node;
+    const auto count=trailer_?m_.following_trailers.size():0;
+    const auto hash=[count](const hybrid::Key& k) {return k.hash(count);};
+    std::unordered_set<hybrid::Key,decltype(hash)> tried(0,hash),tried_dubins(0,hash);
     const double amax=p_.front_fraction*m_.front_max();
-    const double hitch_lim=std::max(p_.hitch_max_rad,start.max_articulation(m_)+5*kPi/180);
-    const double reverse_hitch_lim=std::min(hitch_lim,p_.reverse_hitch_limit_rad);
     const auto heur=[&](const control::RigState& s) {
         const auto r=lead(s);
-        if(wp) {const double e=std::hypot(r.x-wp->x,r.y-wp->y);double h2=H.at(r.x,r.y);if(h2>=1e5) return e+20;return std::max(h2-wp->back,e);}
-        const double e=std::hypot(r.x-goal.x,r.y-goal.y);
-        double h2=H.at(r.x,r.y);if(h2>=1e5) h2=e+20;
-        return std::max({h2,std::min(P.at(r.x,r.y,r.yaw),P.cap),e});
-    };
-    const double gx0=w_.grid.x0,gy0=w_.grid.y0;
-    const auto key=[&](const control::RigState& s,int dir) {
-        const auto ix=std::uint64_t(std::int64_t(std::floor((s.x-gx0)/p_.cell_m))+32768)&0xFFFF,iy=std::uint64_t(std::int64_t(std::floor((s.y-gy0)/p_.cell_m))+32768)&0xFFFF;
-        const auto it=std::uint64_t(std::int64_t(std::floor((wrap(s.yaw)+kPi)/p_.yaw_bin_rad)))&0xFF,ib=std::uint64_t(std::int64_t(std::floor((s.hitch+kPi)/p_.hitch_bin_rad)))&0xFF;
-        Key key{(((ix<<16|iy)<<8|it)<<8|ib)<<1|std::uint64_t(dir>0?1:0)};
-        if(trailer_) for(std::size_t j=0;j<m_.following_trailers.size();++j)
-            key.following[j]=std::uint8_t(int(std::floor((s.following_hitches[j]+kPi)/p_.hitch_bin_rad))&0xFF);
-        return key;
+        if(wp) return hybrid::distance_bound(H,r.x,r.y,wp->x,wp->y,wp->back);
+        return std::max(hybrid::distance_bound(H,r.x,r.y,goal.x,goal.y),std::min(P.at(r.x,r.y,r.yaw),P.cap));
     };
     // Bins of the closed-loop tries (each tried once per bin), on absolute coordinates as the study.
     const auto coarse_key=[&](const control::RigState& s,double cell,double bin,int dir) {
@@ -257,22 +233,18 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
         coarse.yaw=std::floor(s.yaw/bin)*bin;coarse.hitch=std::floor(s.hitch/bin)*bin;
         if(trailer_) for(std::size_t j=0;j<m_.following_trailers.size();++j)
             coarse.following_hitches[j]=std::floor(s.following_hitches[j]/bin)*bin;
-        return key(coarse,dir);
+        return hybrid::bin(coarse,w_.grid,p_,dir,count);
     };
     if(!collision_free(start,m_,body_,trailer_,w_,0)) {out.why="start in collision";return out;}
-    nodes.push_back({start,start_front,start_front,start_dir,0,p_.h_weight*heur(start),-1,0,0});
-    open.push({nodes[0].f,0});
-    const std::array<double,7> full{-1,-.66,-.33,0,.33,.66,1};
-    const std::array<double,5> ramps{-1,-.5,0,.5,1};
     const bool cheapest=!wp && (trailer_?p_.cheapest_goal_park:p_.cheapest_goal_couple);
     const double turn_max=trailer_?p_.reverse_turn_max_park_rad:p_.reverse_turn_max_couple_rad;
-    int goal_node=-1;Segment tail;
+    Segment tail;
     double goal_cost=std::numeric_limits<double>::infinity(),first_goal_s=0;int first_goal_expansions=0;
     // A closed-loop path from node i: its cost as primitives are costed; kept when within the reverse
     // turn limit and cheaper than the goal so far. True when kept.
     const auto offer=[&](int i,Segment& seg) {
         if(seg.empty()) return false;
-        const Node& n=nodes[std::size_t(i)];
+        const auto& n=search.nodes[std::size_t(i)];
         const int d=seg.front().dir;
         double c=(n.dir!=d && n.dir!=0)?p_.w_switch:0,front=n.front,yaw=n.s.yaw,turn=n.rev_turn;
         for(const auto& q:seg) {
@@ -285,22 +257,16 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
         goal_node=i;goal_cost=n.g+c;tail=std::move(seg);
         return true;
     };
-    const int subs=int(std::lround(p_.step_m/p_.sub_m));
-    while(!open.empty()) {
-        const auto [f,i]=open.top();open.pop();
-        if(f>nodes[std::size_t(i)].f+1e-9) continue;
-        if(cheapest && goal_node>=0) {
-            if(f>=goal_cost) break;
-            if(double(out.expansions-first_goal_expansions)>std::max(p_.goal_extra_ratio*first_goal_expansions,double(p_.goal_extra_min))) break;
-            if(elapsed()-first_goal_s>p_.goal_extra_s) break;
-        }
-        if(++out.expansions>p_.max_expansions) {out.why="expansion limit";break;}
-        if((out.expansions&255)==0 && elapsed()>p_.time_limit_s) {out.why="time limit";break;}
-        const Node n=nodes[std::size_t(i)];
+    const auto done=[&](double f) {
+        if(!cheapest || goal_node<0) return false;
+        return f>=goal_cost || elapsed()-first_goal_s>p_.goal_extra_s ||
+               double(out.expansions-first_goal_expansions)>std::max(p_.goal_extra_ratio*first_goal_expansions,double(p_.goal_extra_min));
+    };
+    const auto visit=[&](int i,const hybrid::Node& n) {
         const double articulation=n.s.max_articulation(m_);
         if(wp) {   // stage A: at the waypoint
             const auto q=lead(n.s);
-            if(i>0 && std::hypot(q.x-wp->x,q.y-wp->y)<=wp->radius && std::abs(wrap(q.yaw-wp->th))<=wp->yaw_tol && (!trailer_ || articulation<=wp->hitch_tol)) {goal_node=i;break;}
+            if(i>0 && std::hypot(q.x-wp->x,q.y-wp->y)<=wp->radius && std::abs(wrap(q.yaw-wp->th))<=wp->yaw_tol && (!trailer_ || articulation<=wp->hitch_tol)) {goal_node=i;return true;}
         }
         // Closed-loop expansion to the goal.
         const auto r=lead(n.s);
@@ -341,52 +307,14 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
                 }
             }
         }
-        if(goal_node>=0 && !cheapest) break;
-        for(const int d:{1,-1}) {
-            if(wp && d<0 && p_.two_stage_forward_only) continue;
-            if(d<0 && trailer_ && articulation>reverse_hitch_lim) continue;
-            const bool cusp=n.dir!=d;
-            const double rate=(d>0?p_.rate_forward_per_m:p_.rate_reverse_per_m)*p_.step_m;
-            std::vector<double> ends;
-            if(cusp) for(const double a:full) ends.push_back(a*amax);
-            else for(const double a:ramps) {const double e=std::clamp(n.front+a*rate,-amax,amax);if(ends.empty() || std::abs(ends.back()-e)>1e-6) ends.push_back(e);}
-            for(const double a1:ends) {
-                const double a0=cusp?a1:n.front;
-                control::RigState s=n.s;bool ok=true;double hitch_cost=0,turn=n.rev_turn;
-                for(int k=1;k<=subs;++k) {
-                    const double a=a0+(a1-a0)*(k-.5)/subs,yaw=s.yaw;
-                    control::rig_step(s,d,a,p_.sub_m,m_,trailer_);
-                    const double angle=s.max_articulation(m_);
-                    if(trailer_ && angle>(d<0?reverse_hitch_lim:hitch_lim)) {ok=false;break;}
-                    if(d<0 && (turn+=std::abs(wrap(s.yaw-yaw)))>turn_max) {ok=false;break;}
-                    hitch_cost+=angle*p_.sub_m;
-                    if((k%2==0 || k==subs) && !collision_free(s,m_,body_,trailer_,w_,margin)) {ok=false;break;}
-                }
-                if(!ok) continue;
-                const double g=n.g+p_.step_m*(d<0?p_.w_reverse:1)+(cusp && n.dir!=0?p_.w_switch:0)+p_.w_steer*std::abs(a1)/amax*p_.step_m
-                               +p_.w_dsteer*std::abs(a1-n.front)/amax+p_.w_hitch*hitch_cost;
-                const auto k=key(s,d);
-                const auto it=best.find(k);
-                if(it!=best.end() && nodes[std::size_t(it->second)].g<=g) continue;
-                const double fwd=d>0?(n.dir>0?n.fwd:0)+p_.step_m:0;
-                nodes.push_back({s,a1,a0,d,g,g+p_.h_weight*heur(s),i,fwd>=p_.reverse_turn_reset_m?0:turn,fwd});
-                best[k]=int(nodes.size()-1);
-                open.push({nodes.back().f,int(nodes.size()-1)});
-            }
-        }
-    }
-    out.ms=elapsed()*1000;
-    if(goal_node<0) {if(out.why.empty()) out.why="no path";return out;}
+        return goal_node>=0 && !cheapest;
+    };
+    search.run(m_,p_,w_,body_,trailer_,margin,start,start_front,start_dir,wp && p_.two_stage_forward_only,
+               out,elapsed,heur,done,visit,[](const auto&){return 0.;});
+    if(goal_node<0) return out;
     out.why.clear();
-    // Rebuild the points of each primitive from its parent, then the closed-loop tail.
-    std::vector<int> chain;for(int k=goal_node;k>=0;k=nodes[std::size_t(k)].parent) chain.push_back(k);
-    std::reverse(chain.begin(),chain.end());
-    std::vector<PathPoint> pts;
-    pts.push_back({start,start_front,0});
-    for(std::size_t c=1;c<chain.size();++c) {
-        const auto& nd=nodes[std::size_t(chain[c])];control::RigState s=nodes[std::size_t(chain[c-1])].s;
-        for(int k=1;k<=subs;++k) {const double a=nd.front0+(nd.front-nd.front0)*(k-.5)/subs;control::rig_step(s,nd.dir,a,p_.sub_m,m_,trailer_);pts.push_back({s,a,nd.dir});}
-    }
+    std::vector<PathPoint> pts{{start,start_front,0}};
+    search.rebuild(p_.step_m,p_.sub_m,m_,trailer_,[&](const auto& s,double a,int d){pts.push_back({s,a,d});});
     for(const auto& p:tail) pts.push_back(p);
     // Segments split where the direction changes; each starts at the previous segment's end state.
     for(std::size_t k=1;k<pts.size();++k) {

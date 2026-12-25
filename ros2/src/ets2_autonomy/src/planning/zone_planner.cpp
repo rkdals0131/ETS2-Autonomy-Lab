@@ -1,4 +1,5 @@
 #include "planning/zone_planner.hpp"
+#include "planning/hybrid_search.hpp"
 
 namespace planning {
 
@@ -95,22 +96,9 @@ ZonePlan ZonePlanner::plan(const ZoneWorld& zw,const ZoneLane& lane,const YardSt
     const double free_from_s=start_s,free_to_s=block_to_s;
     const auto goal=lane.at(goal_s);
     const auto guide=yard_detail::guide_2d(w.grid,goal.x,goal.y,p_.guide_clearance_m);
-    const double amax=p_.front_fraction*m_.front_max();
-    struct Node {control::RigState s;double front,front0;double g,f;int parent;bool start;};
-    std::vector<Node> nodes;nodes.reserve(1<<15);
-    std::unordered_map<std::uint64_t,int> best;
     std::unordered_set<std::uint64_t> tried;
-    using Q=std::pair<double,int>;std::priority_queue<Q,std::vector<Q>,std::greater<>> open;
     const auto heur=[&](const control::RigState& s) {
-        const double e=std::hypot(s.x-goal.x,s.y-goal.y);
-        const double h=guide.at(s.x,s.y);
-        return h>=1e5?e+20:std::max(h,e);
-    };
-    const auto key=[&](const control::RigState& s,double cell,double ybin,double hbin) {
-        const auto ix=std::uint64_t(std::int64_t(std::floor((s.x-w.grid.x0)/cell))+32768)&0xFFFF,iy=std::uint64_t(std::int64_t(std::floor((s.y-w.grid.y0)/cell))+32768)&0xFFFF;
-        const auto it=std::uint64_t(std::int64_t(std::floor((std::remainder(s.yaw,2*std::numbers::pi)+std::numbers::pi)/ybin)))&0xFF;
-        const auto ib=std::uint64_t(std::int64_t(std::floor((s.hitch+std::numbers::pi)/hbin)))&0xFF;
-        return ((ix<<16|iy)<<8|it)<<8|ib;
+        return hybrid::distance_bound(guide,s.x,s.y,goal.x,goal.y);
     };
     const auto field_at=[&](double x,double y,float& s,float& lat,bool& seen) {
         const auto k=zw.field.index(x,y);
@@ -118,70 +106,28 @@ ZonePlan ZonePlanner::plan(const ZoneWorld& zw,const ZoneLane& lane,const YardSt
         s=zw.field.s[std::size_t(k)];lat=zw.field.lateral[std::size_t(k)];seen=zw.field.seen[std::size_t(k)]!=0;
         return std::isfinite(s);
     };
-    nodes.push_back({s0,start.front_rad,start.front_rad,0,p_.h_weight*heur(s0),-1,true});
-    open.push({nodes[0].f,0});
-    const std::array<double,7> full{-1,-.66,-.33,0,.33,.66,1};
-    const std::array<double,5> ramps{-1,-.5,0,.5,1};
-    const int subs=int(std::lround(p_.step_m/p_.sub_m));
-    int goal_node=-1;
-    while(!open.empty()) {
-        const auto [f,i]=open.top();open.pop();
-        if(f>nodes[std::size_t(i)].f+1e-9) continue;
-        if(++out.expansions>p_.max_expansions) {out.why="expansion limit";break;}
-        if((out.expansions&127)==0 && elapsed()>p_.time_limit_s) {out.why="time limit";break;}
-        const Node n=nodes[std::size_t(i)];
-        // Closed-loop rejoin.
-        {
-            const auto pr=lane.project(n.s.x,n.s.y);
-            const double eth=std::remainder(n.s.yaw-pr.heading,2*std::numbers::pi);
-            if(pr.s<goal_s && goal_s-pr.s<=p_.rejoin_max_m && std::abs(pr.lateral)<=p_.rejoin_lat_m && std::abs(eth)<=p_.rejoin_yaw_rad
-               && (!trailer || std::abs(n.s.hitch)<=p_.rejoin_hitch_rad) && tried.insert(key(n.s,2.0,15*std::numbers::pi/180,15*std::numbers::pi/180)).second) {
-                ++out.rejoin_tries;
-                if(follow_to_goal(zw,lane,lane,n.s,n.front,trailer,goal_s,fs,tail)) {goal_node=i;break;}
-            }
+    const auto lane_cost=[&](const control::RigState& s) {
+        float fsv=0,lat=0;bool seen=true;
+        if(!field_at(s.x,s.y,fsv,lat,seen)) return p_.sub_m*p_.w_lane*p_.rejoin_lat_m;
+        const bool beside=fsv>=free_from_s && fsv<=free_to_s;
+        return p_.sub_m*((beside?p_.w_lane_beside:p_.w_lane)*std::max(0.0,std::abs(double(lat))-p_.lane_free_m)+(seen?0.0:p_.w_unknown));
+    };
+    hybrid::Search search;
+    const auto rejoin=[&](int i,const hybrid::Node& n) {
+        const auto pr=lane.project(n.s.x,n.s.y);
+        const double eth=std::remainder(n.s.yaw-pr.heading,2*std::numbers::pi);
+        if(pr.s<goal_s && goal_s-pr.s<=p_.rejoin_max_m && std::abs(pr.lateral)<=p_.rejoin_lat_m && std::abs(eth)<=p_.rejoin_yaw_rad
+           && (!trailer || std::abs(n.s.hitch)<=p_.rejoin_hitch_rad) && tried.insert(hybrid::cell_key(n.s,w.grid,2.0,15*std::numbers::pi/180,15*std::numbers::pi/180)).second) {
+            ++out.rejoin_tries;
+            if(follow_to_goal(zw,lane,lane,n.s,n.front,trailer,goal_s,fs,tail)) {search.goal_node=i;return true;}
         }
-        std::vector<double> ends;
-        if(n.start) for(const double a:full) ends.push_back(a*amax);
-        else for(const double a:ramps) {
-            const double e=std::clamp(n.front+a*p_.rate_forward_per_m*p_.step_m,-amax,amax);
-            if(ends.empty() || std::abs(ends.back()-e)>1e-6) ends.push_back(e);
-        }
-        for(const double a1:ends) {
-            const double a0=n.start?a1:n.front;
-            control::RigState s=n.s;bool ok=true;double hitch_cost=0,extra=0;
-            for(int k=1;k<=subs;++k) {
-                const double a=a0+(a1-a0)*(k-.5)/subs;
-                control::rig_step(s,1,a,p_.sub_m,m_,trailer);
-                if(trailer && std::abs(s.hitch)>p_.hitch_max_rad) {ok=false;break;}
-                hitch_cost+=std::abs(s.hitch)*p_.sub_m;
-                if((k%2==0 || k==subs) && !yard_detail::collision_free(s,m_,body_,trailer,w,p_.margin_m)) {ok=false;break;}
-                float fsv=0,lat=0;bool seen=true;
-                if(field_at(s.x,s.y,fsv,lat,seen)) {
-                    const bool beside=fsv>=free_from_s && fsv<=free_to_s;
-                    extra+=p_.sub_m*((beside?p_.w_lane_beside:p_.w_lane)*std::max(0.0,std::abs(double(lat))-p_.lane_free_m)+(seen?0.0:p_.w_unknown));
-                }
-                else extra+=p_.sub_m*p_.w_lane*p_.rejoin_lat_m;
-            }
-            if(!ok) continue;
-            const double g=n.g+p_.step_m+extra+p_.w_steer*std::abs(a1)/amax*p_.step_m+p_.w_dsteer*std::abs(a1-n.front)/amax+p_.w_hitch*hitch_cost;
-            const auto k=key(s,p_.cell_m,p_.yaw_bin_rad,p_.hitch_bin_rad);
-            const auto it=best.find(k);
-            if(it!=best.end() && nodes[std::size_t(it->second)].g<=g) continue;
-            nodes.push_back({s,a1,a0,g,g+p_.h_weight*heur(s),i,false});
-            best[k]=int(nodes.size()-1);
-            open.push({nodes.back().f,int(nodes.size()-1)});
-        }
-    }
-    out.ms=elapsed()*1000;
-    if(goal_node<0) {if(out.why.empty()) out.why="no path";return out;}
-    // The points: each primitive rebuilt from its parent, then the rejoin.
-    std::vector<int> chain;for(int k=goal_node;k>=0;k=nodes[std::size_t(k)].parent) chain.push_back(k);
-    std::reverse(chain.begin(),chain.end());
+        return false;
+    };
+    search.run(m_,p_,w,body_,trailer,p_.margin_m,s0,start.front_rad,0,true,
+               out,elapsed,heur,[](double){return false;},rejoin,lane_cost);
+    if(search.goal_node<0) return out;
     std::vector<std::pair<control::RigState,double>> pts;
-    for(std::size_t c=1;c<chain.size();++c) {
-        const auto& nd=nodes[std::size_t(chain[c])];control::RigState s=nodes[std::size_t(chain[c-1])].s;
-        for(int k=1;k<=subs;++k) {const double a=nd.front0+(nd.front-nd.front0)*(k-.5)/subs;control::rig_step(s,1,a,p_.sub_m,m_,trailer);pts.push_back({s,a});}
-    }
+    search.rebuild(p_.step_m,p_.sub_m,m_,trailer,[&](const auto& s,double a,int){pts.push_back({s,a});});
     for(const auto& q:tail) pts.push_back(q);
     const double first_front=pts.empty()?start.front_rad:pts.front().second;
     pts.insert(pts.begin(),{s0,first_front});
