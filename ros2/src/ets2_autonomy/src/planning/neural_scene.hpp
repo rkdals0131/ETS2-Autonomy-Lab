@@ -310,9 +310,9 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     }
     scene["junctions"]=std::move(junctions);
     const double waited=std::isfinite(c.wait_since)?w.t-c.wait_since:0;
-    const prediction::PredictSettings predict;
-    scene["yield_courtesy"]={{"on",true},{"decel_mps2",round_to(prediction::SpeedSettings{}.courtesy_mps2(waited),.001)},{"gap_m",3.0},
-                             {"headway_s",1.0},{"lead_s",predict.margin_s},{"margin_max_s",predict.margin_max_s}};
+    const double v3_decel=1+std::clamp((waited-5)/10,0.0,1.0);
+    scene["yield_courtesy"]={{"on",true},{"decel_mps2",round_to(v3_decel,.001)},{"gap_m",3.0},
+                             {"headway_s",1.0},{"lead_s",1.0},{"margin_max_s",2.0}};
     // 정지 판단이 사용한 GPS 구간에서 목적지까지 남은 거리.
     scene["goal"]=nullptr;
     if(w.lane && w.lane->service_end() && !w.lane->points.empty()) {

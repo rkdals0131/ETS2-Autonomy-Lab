@@ -106,7 +106,7 @@ PlanningOutput PlannerCore::tick(const PlanningInput& input,const BeforeTree& be
     if(w.lane && wait.path_id==w.lane->path_id && std::isfinite(wait.s))
         wait.distance_m=wait.s-w.path_s-w.gap_front_m;
     if(!wait.active() || wait.distance_m<0) wait={};
-    if(!wait.active() || w.speed>=prediction::InteractionSettings{}.standing_ego_mps) c.wait_since=NAN;
+    if(!wait.active() || w.speed>=standstill::junction_wait) c.wait_since=NAN;
     else if(!std::isfinite(c.wait_since) || wait.prefab_uid!=c.junction_wait.prefab_uid || wait.path_id!=c.junction_wait.path_id) c.wait_since=w.t;
     c.junction_wait=wait;
     if(before_tree) before_tree(out);

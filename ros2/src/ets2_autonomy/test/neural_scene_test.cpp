@@ -91,7 +91,7 @@ TEST(NeuralScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
     EXPECT_LE(scene["route"][0][0].get<double>(),-21.);
 }
 
-/// @brief 자차 속도와 도로 및 규칙 입력의 장면 변환
+/// @brief 자차 속도와 도로 규칙을 변환하고, 교차로 대기 시간에 따른 V3 입력을 유지한다.
 TEST(NeuralScene,EgoRouteAndRules) {
     Fixture f;
     const auto scene=f.build({},{});
@@ -125,6 +125,15 @@ TEST(NeuralScene,EgoRouteAndRules) {
     EXPECT_NEAR(scene.at("goal").at("d_m").get<double>(),250,1e-9);
     EXPECT_NEAR(scene.at("goal").at("x").get<double>(),250,1e-9);EXPECT_NEAR(scene.at("goal").at("y").get<double>(),0,1e-9);
     EXPECT_EQ(scene.at("teacher").at("want_side"),0);EXPECT_EQ(scene.at("teacher").at("yield_wait"),false);
+    EXPECT_DOUBLE_EQ(scene.at("yield_courtesy").at("decel_mps2").get<double>(),1);
+    f.c.junction_wait={1,55.2,7,0};
+    f.c.wait_since=0;
+    f.c.w.t=10;
+    const auto waiting=f.build({},{});
+    EXPECT_TRUE(waiting.at("teacher").at("yield_wait").get<bool>());
+    EXPECT_DOUBLE_EQ(waiting.at("yield_courtesy").at("decel_mps2").get<double>(),1.5);
+    f.c.w.t=20;
+    EXPECT_DOUBLE_EQ(f.build({},{}).at("yield_courtesy").at("decel_mps2").get<double>(),2);
 }
 
 /// @brief 고속도로 합류를 교차 충돌 지점에서 제외
