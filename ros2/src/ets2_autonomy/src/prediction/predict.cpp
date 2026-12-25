@@ -226,9 +226,13 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
             if(!launch) continue;
         }
         const auto distance=[&](double t) {return stopped?launch_s(t):speed*t;};
-        // Braking (moving only): on at its deceleration to a stop, then standing there.
-        const double brake=!stopped && s.braking_mps2>0 && std::isfinite(a.accel) && a.accel<-s.braking_mps2?-a.accel:0.0;
-        const auto braking=[&](double t) {const double ts=speed/brake;return t<ts?speed*t-.5*brake*t*t:.5*speed*ts;};
+        constexpr double tau=2.5/std::numbers::ln2;
+        const double loss=!stopped && std::isfinite(a.accel) && a.accel<0?-a.accel*tau:0;
+        const double stop=loss>speed?-tau*std::log1p(-speed/loss):INFINITY;
+        const auto braking=[&](double t) {
+            const double u=std::min(t,stop);
+            return (speed-loss)*u-loss*tau*std::expm1(-u/tau);
+        };
         std::vector<std::pair<detail::Route,int>> paths;
         const bool intent=s.predictor=="intent";
         bool planned=false;
@@ -248,18 +252,23 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
             const auto add=[&](std::string text,auto&& way) {
                 Hypothesis h{a.id,source,false,std::move(text),{}};
                 h.boxes=boxes(route,way,limit,ahead.room);
+                if(loss>0 && speed/(-a.accel)<=out.horizon_s) {
+                    const double t=speed/(-a.accel);
+                    const auto q=route.at(.5*speed*t);
+                    h.emergency_stop={float(t),float(q[0]),float(q[1]),float(q[2])};
+                }
                 out.hypotheses.push_back(std::move(h));
             };
             if(line<0) {
                 add(stopped?"launch from standing":"heading",distance);
-                if(brake>0) add("braking to a stop",braking);
+                if(loss>0) add("easing deceleration",braking);
                 continue;
             }
             char tag[48]="";
             if(planned) {const auto& q=(*c.line_tags)[std::size_t(line)];std::snprintf(tag,sizeof tag," (prefab %llx curve %d)",(unsigned long long)q.prefab,q.curve);}
             std::snprintf(why,sizeof why,"%s%sline %d%s",planned?"intent: ":"",stopped?"launch along ":"",line,tag);
             add(why,distance);
-            if(brake>0) {std::snprintf(why,sizeof why,"%sbraking to a stop along line %d%s",planned?"intent: ":"",line,tag);add(why,braking);}
+            if(loss>0) {std::snprintf(why,sizeof why,"%seasing deceleration along line %d%s",planned?"intent: ":"",line,tag);add(why,braking);}
         }
     }
     return out;

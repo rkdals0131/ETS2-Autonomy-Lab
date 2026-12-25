@@ -299,19 +299,23 @@ TEST(SpeedDecision,NoSlowIntoTheSpaceWhileACellInItLasts) {
     EXPECT_GE(late.ego_in,cell.t_out+cell.margin_s-1e-6)<<late.text;
 }
 
-// 43-1b: a vehicle braking hard also gets the same path braking to a stop, standing where it stops.
-/// @brief 제동 차량이 정차 위치에 계속 머무르는 후보 포함
-TEST(Predict,ABrakingVehicleMayStandWhereItStops) {
+/// @brief 감속이 풀리면 다시 등속에 접근하고 강한 제동으로 멈추면 역주행하지 않는다.
+TEST(Predict,BrakingEasesWithoutReversing) {
     pr::Actor a;a.id=1;a.front=1;a.x=100;a.y=3;a.yaw=pi;a.speed=8;a.accel=-2;a.length=4.5;a.width=1.9;
     const auto p=pr::predict({a},pr::PredictContext{},pr::PredictSettings{});
     ASSERT_EQ(p.hypotheses.size(),2u);
-    EXPECT_EQ(p.hypotheses[0].why,"heading");
-    const auto& b=p.hypotheses[1];
-    EXPECT_EQ(b.why,"braking to a stop");
-    EXPECT_NEAR(b.boxes.back().x,100-8.0*8/(2*2),1e-3);   // 16 m on, then standing
-    EXPECT_NEAR(b.boxes[16].x,b.boxes.back().x,1e-3);      // stopped after 4 s
-    a.accel=-.5;                                           // easing off: no stop hypothesis
-    EXPECT_EQ(pr::predict({a},pr::PredictContext{},pr::PredictSettings{}).hypotheses.size(),1u);
+    EXPECT_NEAR(p.hypotheses[0].boxes[10].x,80,1e-3);
+    const auto& b=p.hypotheses[1].boxes;
+    EXPECT_GT(b[10].x,80);
+    EXPECT_LT(b[10].x,86.25);
+    EXPECT_LT(b.back().x,b[16].x);
+    a.accel=-.5;
+    EXPECT_EQ(pr::predict({a},pr::PredictContext{},pr::PredictSettings{}).hypotheses.size(),2u);
+    a.accel=-4;
+    const auto stopped=pr::predict({a},pr::PredictContext{},pr::PredictSettings{});
+    const auto& path=stopped.hypotheses.at(1).boxes;
+    EXPECT_NEAR(path[16].x,path.back().x,1e-3);
+    EXPECT_LT(path.back().x,92);
 }
 
 // 43-1b: a standing car queued behind another standing one cannot start first: no launch (the head's is the
@@ -496,6 +500,18 @@ TEST(SpeedDecision,InsideTheSpaceItStopsBeforeACrossingVehicle) {
     auto onto=car(31,75,1.5+9,-pi/2,4);onto.accel=-1.5;   // stops 5.3 m on: 3.7 m from the lane's centre
     const auto stops=pr::decide(w,pr::predict(pr::actors_from({onto},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
     EXPECT_EQ(stops.plan,pr::Plan::Wait)<<stops.text;
+}
+
+/// @brief 회전 안쪽에서 시속 57.6 km로 오다가 32 m 뒤 정지할 차를 트럭이 쓸고 지나가지 않는다.
+TEST(SpeedDecision,InsideAHeavyBrakeCanEndOnTheSweep) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedInputs in;in.speed=3;in.s_now=w.leave_s+5;in.caps={{0.f,3.f}};
+    auto other=car(31,75,1.5+32,-pi/2,16);other.accel=-4;
+    const auto p=pr::predict(pr::actors_from({other},nullptr,0),{},{});
+    const auto d=pr::decide(w,p,in,{});
+    EXPECT_TRUE(d.inside);
+    EXPECT_EQ(d.plan,pr::Plan::Wait)<<d.text;
 }
 
 // Inside the space, a vehicle that can stop before the path at inside_yield_decel_mps2 (3) or less does not stop the

@@ -284,6 +284,20 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             if(!crossing && !(a->speed>=set.inside_moving_mps)) continue;
             const bool braking=std::isfinite(a->accel) && a->accel<-set.inside_braking_mps2;
             if(!crossing && set.inside_yield_decel_mps2>0 && std::isfinite(c.t_in) && c.t_in>0 && a->speed*a->speed/(2*a->speed*c.t_in)<=set.inside_yield_decel_mps2) continue;
+            if(v0>=set.interaction.moving_mps && braking && !crossing && c.space!=Space::SameWay && std::isfinite(c.t_out) && c.hypothesis>=0) {
+                const auto& stop=p.hypotheses[std::size_t(c.hypothesis)].emergency_stop;
+                if(std::isfinite(stop.t) && go.reach_past(c.s_hi)>=c.t_in) {
+                    const detail::Obb ob{stop.x,stop.y,std::cos(double(stop.yaw)),std::sin(double(stop.yaw)),
+                                         a->length/2+set.contact_margin_m,a->width/2+set.contact_margin_m};
+                    for(const auto& st:w.stations) {
+                        if(st.s<c.s_lo || st.s>c.s_hi || !others(st.space)) continue;
+                        if(!detail::overlap(ob,detail::obb(st.tractor,w.tractor_margin_m)) &&
+                           !(std::isfinite(st.trailer[0][0]) && detail::overlap(ob,detail::obb(st.trailer,0)))) continue;
+                        if(hit<0 || c.s_lo<d.conflicts[std::size_t(hit)].s_lo) hit=i;
+                        break;
+                    }
+                }
+            }
             if(std::isfinite(c.t_out)?(braking && !crossing):!std::isfinite(c.contact_s)) continue;
             const double t0=go.reach(c.s_lo),t1=go.reach_past(c.s_hi);
             const bool meets=std::isfinite(t0)?t0<=c.t_out && t1>=c.t_in:!std::isfinite(c.t_out);

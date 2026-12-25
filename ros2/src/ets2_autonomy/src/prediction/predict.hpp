@@ -1,30 +1,5 @@
 #pragma once
 #include "control/standstill.hpp"
-// Where the other vehicles will be (docs/43 contract C9-2, stage 3, prediction). No ROS.
-//
-// A prediction is a list of hypotheses, several per vehicle; the decision (st_plan.hpp) keeps its margin
-// against all of them (the union). Predictors, chosen by name (PredictSettings::predictor):
-//   velocity  on along its heading at its speed (the earlier junction_turn occupant's rule). An AI
-//             trailer moves at its combination's front vehicle's speed.
-//   line      along a map line (PredictContext::lines: the scene's junction curves, later the C3 flow
-//             lines) at its speed: every line whose nearest point is within line_match_m (2.5 m) of the
-//             vehicle with its heading within line_heading_deg (30 deg) there, or that starts at most
-//             line_ahead_m (40 m) ahead of it within line_match_m of its heading line and with that
-//             heading (straight on to the start, then along it): one hypothesis each (a branch), past
-//             the line's end straight on. None found: velocity. Trailers: velocity.
-//   intent    along the game's plan for the vehicle (PredictContext::planned, planned_paths: its plan E4
-//             in order, the scene's junction lines named by PredictContext::line_tags; Source Intent). A
-//             prefab part's plan names its first and last curve and the curves of its slots (every
-//             intersection record on its chain, 12-02 probe), not a chain curve between without a record:
-//             between two named curves of one prefab the route takes the chain of the prefab's lines that
-//             joins them (a line's end is the next one's start). Between named curves that do not join
-//             (a road lane, a part not in the scene) it goes straight from one to the next, timed by the
-//             plan's lengths of the segments between (at least the straight distance). The route starts
-//             where the vehicle is on a named or chain line (line's rule), else at the first of them whose
-//             start is ahead of it (within line_match_m of its heading line, or with the straight way to it
-//             within line_heading_deg of its heading; no distance limit: the plan says it goes there), and
-//             goes straight on past the last one. No route (no plan for the vehicle, lines without tags,
-//             none of the plan's curves in the scene or ahead): line's branches (Source Line); none: velocity.
 // Vehicles below stopped_mps (0.5 m/s): a Standing hypothesis (where it is, all the time), and unless
 // parked or farther than waiting_m (15 m) from the zone (PredictContext::zone, the space decided about),
 // a launch now at launch_mps2 (1.5 m/s^2, up to launch_max_mps) along the predictor's paths. A parked
@@ -32,9 +7,6 @@
 // yielding: the creep's confirmation, interaction.hpp) gets one Standing hypothesis with yields true.
 // A vehicle on another level (lane_gap.hpp other_level, along the truck's heading) gets none; one that
 // cannot reach the zone within the horizon (its speed, or the launch) gets none either.
-// A moving vehicle braking harder than braking_mps2 (1 m/s^2, its GT acceleration) gets, beside each of its
-// paths, the same path braking at that rate to a stop and standing there ("braking to a stop", 43-1b: an
-// AI stopping for the truck stands where it stops, which may be on the truck's path).
 // A standing vehicle with another standing vehicle ahead of it (held_gap_m, 10 m, between them, within the
 // wider's width to the side) is queued: it cannot start before that one, so it gets no launch (43-1b; that
 // one's launch is the queue's).
@@ -79,6 +51,7 @@ struct Hypothesis {
     bool yields=false;           // "this vehicle yields to the truck" (made by the interaction rules only)
     std::string why;             // "heading", "junction curve 3", "standing 4.0 s", "launch from standing", "yields to the truck"
     std::vector<BoxAt> boxes;    // t = 0, dt, ..., horizon
+    BoxAt emergency_stop{NAN,0,0,0};
 };
 struct Prediction {
     double stamp_s=NAN,dt_s=.25,horizon_s=30;
@@ -87,7 +60,7 @@ struct Prediction {
     std::vector<Hypothesis> hypotheses;   // several per vehicle (branches, a standing one's stay and launch)
     // Beyond docs/43: the overlap test's growth and the time margin the decision keeps (PredictSettings').
     double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2,margin_max_s=3;
-    double braking_mps2=0;       // a moving vehicle braking harder than this has its stop hypothesis (PredictSettings'); 0 none
+    double braking_mps2=0;
     const Actor* actor(std::uint64_t id) const {
         for(const auto& a:actors) if(a.id==id) return &a;
         return nullptr;
@@ -118,7 +91,7 @@ struct PredictSettings {
     double launch_max_mps=13.9;
     double line_match_m=2.5,line_heading_deg=30,line_ahead_m=40;
     int max_branches=6;
-    double braking_mps2=1;       // 43-1b: braking harder than this, a moving vehicle also gets a stop hypothesis; 0 none
+    double braking_mps2=1;
     double held_gap_m=10;        // 43-1b: a standing vehicle this close behind another standing one gets no launch; 0 off
 };
 
