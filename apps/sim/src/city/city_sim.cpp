@@ -99,8 +99,6 @@ driving_style::Values city_style(const CityConfig& cfg) {
 junction_turn::Settings turn_settings(const CityConfig& cfg) {
     junction_turn::Settings s;
     s.cap=driving_style::junction_cap(city_style(cfg),s.cap);
-    if(std::isfinite(cfg.inside_yield_decel)) s.speed.inside_yield_decel_mps2=cfg.inside_yield_decel;
-    if(std::isfinite(cfg.first_yield_decel)) s.speed.first_yield_decel_mps2=cfg.first_yield_decel;
     return s;
 }
 
@@ -1416,9 +1414,8 @@ void CitySim::measure_stops() {
         const auto stop=c.stop_in_force();
         const auto& lead=planner_->out.lead;
         const bool real_lead=lead.valid && lead.id!=stop_point_lead_id && lead.id!=lane_end_lead_id && lead.gap_m<15;
-        // At a turn conflict's wait (Wait, Blocked) or a creep's end (turn_conflicts).
         double turn_ahead=NAN;std::string turn_detail;
-        if(const auto& J=planner_->out.junction;cfg_.turn_conflicts && planner_->drive.lane && std::isfinite(J.wait_line_s) && (J.plan=="wait" || J.plan=="blocked" || J.plan=="creep")) {
+        if(const auto& J=planner_->out.junction;cfg_.turn_conflicts && planner_->drive.lane && std::isfinite(J.wait_line_s) && (J.plan=="wait" || J.plan=="blocked")) {
             turn_ahead=planner_->drive.lane->lane_s(J.wait_line_s)-lane_s_-ego_front;
             turn_detail="turn "+J.turn+": "+J.plan+" for "+std::to_string(J.deciding)+" ("+J.phase+")";
         }
@@ -1570,7 +1567,6 @@ void CitySim::watch_ai_for_ego() {
         else if(w->why=="released") end="released";
         else if(ego_stand_since_<0) {
             end="truck went";
-            if(planner_ && planner_->out.junction.plan=="creep") end="creep";
         } else if(!ai_stands) end="ai went";
         else end="other";
         metrics_.deadlocks[it->second].end=end;
@@ -1713,8 +1709,6 @@ void CitySim::watch_turns() {
         if(J.inside) u.c9["inside_s"]=round_to(u.c9.value("inside_s",0.0)+.1,.1);
         if(J.prediction.is_object()) {
             u.c9["last"]=J.prediction;
-            const int creeps=J.prediction.contains("interaction")?J.prediction["interaction"].value("creeps",0):0;
-            u.c9["creeps"]=std::max(u.c9.value("creeps",0),creeps);
         }
     }
     if(c1_lane_<0) return;

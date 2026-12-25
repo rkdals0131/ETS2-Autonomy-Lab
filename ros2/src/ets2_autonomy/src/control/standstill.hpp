@@ -25,8 +25,6 @@ inline constexpr double lead_stopped=.5;
 inline constexpr double lead_moving=1;
 inline constexpr double other_make_room=.3;
 inline constexpr double predicted_vehicle=.5;
-inline constexpr double crossing_motion=.5;
-inline constexpr double inside_crossing=1;
 inline constexpr double yard_traffic=.3;
 
 // Yard and coupling

@@ -1,5 +1,6 @@
 #pragma once
 #include "control/standstill.hpp"
+#include "control/driving_style.hpp"
 #include "prediction/ego_sweep.hpp"
 #include "prediction/predict.hpp"
 #include <algorithm>
@@ -25,37 +26,26 @@ struct StConflict {
     double t_in=0,t_out=0;       // the first and last time that range is taken (s from now), without the margin
     double margin_s=0;
     double arrival_mps=NAN;
-    double first_by=-INFINITY;   // a profile in [s_lo, s_hi] by this time (from now) goes first (decide fills it)
-    std::uint64_t front=0;       // the vehicle's combination front (the interaction's other)
-    bool clearing=false;
-    bool yields=false;
-    // 43-1b: a cell without an end (the vehicle stays where its last box is): the first s where its box itself,
-    // grown only by SpeedSettings::contact_margin_m, touches the body (the tractor with its tracking margin);
-    // NaN: it does not (only the prediction's growth meets the path).
+    std::uint64_t front=0;
     double contact_s=NAN;
 };
 
-enum class Plan : std::uint8_t {Go=0,Slow=1,Wait=2,Creep=3,Blocked=4};
+enum class Plan : std::uint8_t {Go=0,Slow=1,Wait=2,Blocked=4};
 inline const char* plan_name(Plan p) {
-    switch(p) {case Plan::Go: return "go";case Plan::Slow: return "slow";case Plan::Wait: return "wait";case Plan::Creep: return "creep";default: return "blocked";}
+    switch(p) {case Plan::Go: return "go";case Plan::Slow: return "slow";case Plan::Wait: return "wait";default: return "blocked";}
 }
 
 struct SpeedDecision {
     Plan plan=Plan::Go;
     double cap_mps=INFINITY;
-    double wait_line_s=NAN;      // provider s, StopPoint meaning (Wait, Creep: the creep's end, Blocked)
-    double go_in_s=NAN;
-    std::vector<std::array<float,2>> profile;   // the chosen profile (s, v), every 1 m
+    double wait_line_s=NAN;
     int deciding=-1;
     double ego_in=NAN,ego_out=NAN;
     std::vector<StConflict> conflicts;
-    std::vector<int> live;
     std::string key,text;
-    double wait_s=NAN;           // the reference point's s at the wait (Wait, Creep's end, Blocked)
+    double wait_s=NAN;
     bool inside=false;
     double entry_s=NAN;
-    double go_ego_in=NAN,go_ego_out=NAN;   // Go's time in and out of the deciding cell (the log's "the truck there")
-    bool approach=false;
 };
 
 inline Right stronger(Right a,Right b) {
@@ -72,81 +62,26 @@ using PointRights=std::map<double,PointRight>;
 Right right_at(const PointRights& rights,std::uint64_t front,double lo,double hi,const EgoSweep& sweep,bool buffer_only=false);
 
 struct SpeedInputs {
-    double t=0,speed=0,accel=0;
+    double speed=0,speed_down_mps2=driving_style::relaxed.set_speed_down_mps2;
     double s_now=0;
     double stop_line_s=NAN;
     std::vector<std::array<float,2>> caps;   // (s, v): from s on at most v (until the next); empty: max(speed, 30 km/h)
     std::string what;
     const PointRights* rights=nullptr;
-    double waited_s=NAN;         // the truck stands waiting this long
     double stop_margin_m=2;      // StopPoint meaning: the front bumper stops this far before a line
-    bool must_stop=false;        // a stop the truck keeps on its side (red light, stop sign before its stop, barrier): no creep
     std::uint64_t blocked_by=0;  // stage 1: no path around this standing vehicle; 0 none
     double blocked_s=NAN;        // the first s (EgoSweep::s) where the body would touch it
-    const SpeedDecision* previous=nullptr;
-    Plan last=Plan::Go;          // the decision before (a Slow turns to Go only with SpeedSettings::slow_keep_s of slack)
-};
-
-struct InteractionSettings {
-    double creep_after_s=4;      // the truck waited at the wait this long
-    double standing_s=2;         // its vehicle below moving_mps this long
-    double creep_mps=1.0;        // the creep's speed (drive_speed: CrawlSpeed)
-    double creep_confirm_s=1.5;  // standing at the creep's end this long, the vehicle still standing: it yields
-    int max_creeps=3;            // creeps broken off by the vehicle moving: then Deadlock (waits on)
-    double deadlock_s=6;         // both standing this long: "waiting for each other" (recorded)
-    double creep_max_m=3,creep_leave_m=.5;   // a creep goes at most this far, and ends this far before leave_s
-    double creep_room_m=.8;      // 43-1b: less room than this before the space: the creep goes on into it (interaction.hpp)
-    double moving_mps=standstill::crossing_motion,moving_accel_mps2=.3;   // the vehicle moves: faster, or accelerating more
-    double ahead_clear_m=10;     // no standing vehicle this close ahead of it (it would wait for that one)
-    double near_m=15;            // it stands this close to the space
-    double at_line_m=1.5;        // the truck is at the wait within this
-    double standing_ego_mps=standstill::junction_wait;  // the truck stands below this
 };
 
 struct SpeedSettings {
-    double dt_s=.1,grid_s=.25;
-    double accel_mps2=.7;                 // Go, and after a Slow
-    double cap_decel_mps2=.45;            // toward a lower cap ahead (the curve rule's)
-    double stop_decel_mps2=1.0;           // the profiles' stop at a line or the wait
-    double wait_max_decel_mps2=2.5;       // Wait needs at most this
-    std::array<double,2> slow_decel_mps2{.5,1.0};
-    std::array<double,3> slow_fraction{.75,.5,.25};
-    double slow_min_mps=1.0;
-    double launch_delay_s=.75,launch_accel_mps2=.7;
-    double release_s=.5,release_moving_s=1.5;   // a Wait holds this long after its cells are gone, standing and moving
-    double slow_keep_s=.5;                // a Slow before: Go only with this much slack to every cell
-    double blocked_back_m=2;              // Blocked: the reference point this far before the first touch
-    double blocked_still_mps=standstill::junction_wait;          // A blocked truck below this speed stays where it is.
-    double inside_m=.05;
-    InteractionSettings interaction;
-    double contact_margin_m=.3;           // a staying vehicle's own box grown this much touches the body: in the way
-    double follower_heading_deg=60;
-    double approach_floor_mps=2,approach_decel_mps2=1.5;
-    double approach_window_s=10;
-    double approach_lookahead_s=1;
-    double hold_in_m=3;
-    double inside_moving_mps=standstill::inside_crossing,inside_braking_mps2=1;
-    // In the space, a vehicle that can stop before the cell at this deceleration or less does not stop the truck: the game's
-    // AI stops for a truck in its path (external: 1.62.3.3 measured -4.2 to -4.8 m/s^2 for a turning truck). 0: off.
-    double inside_yield_decel_mps2=3;
-    // Before the space, the truck goes first into a cell whose moving vehicle could still stop before it at this deceleration or
-    // less (the header's first_by): the game's AI stops for the truck in its path (external: 1.62.3.3 measured 0.8-1.2 m/s^2 at a
-    // roundabout). 0: off.
-    // From courtesy_from_s to courtesy_to_s of the truck waiting it rises to first_yield_decel_max_mps2.
-    double first_yield_decel_mps2=1,first_yield_decel_max_mps2=2,courtesy_from_s=5,courtesy_to_s=15;
-    double courtesy_mps2(double waited_s) const {
-        const double f=waited_s>courtesy_from_s?std::min(1.0,(waited_s-courtesy_from_s)/std::max(1e-9,courtesy_to_s-courtesy_from_s)):0.0;
-        return first_yield_decel_mps2+f*std::max(0.0,first_yield_decel_max_mps2-first_yield_decel_mps2);
-    }
+    double dt_s=.1;
+    double accel_mps2=.7,cap_decel_mps2=.45;
+    double stop_decel_mps2=1,wait_max_decel_mps2=2.5;
+    double blocked_back_m=2,contact_margin_m=.3,follower_heading_deg=60;
+    double reaction_s=1,yield_decel_mps2=3,gap_s=1;
 };
 
-// The truck's own decelerations above (its stops, Wait's limit, Slow's, the approach cap's) times factor
-// (World::brake_factor: a heavier rig brakes less); the other vehicles' stay.
-inline SpeedSettings with_brake_factor(SpeedSettings s,double factor) {
-    s.stop_decel_mps2*=factor;s.wait_max_decel_mps2*=factor;s.approach_decel_mps2*=factor;
-    for(auto& a:s.slow_decel_mps2) a*=factor;
-    return s;
-}
+bool may_enter(const StConflict& cell,double arrival_s,const SpeedSettings& set);
 
 namespace detail {
 struct Obb {double cx,cy,ux,uy,hl,hw;};   // centre, forward unit, half length, half width
@@ -243,5 +178,3 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
 SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,const SpeedSettings& set);
 
 } // namespace prediction
-
-#include "prediction/interaction.hpp"

@@ -62,6 +62,48 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 
 ## 도시 주행의 차량과 가상 시간
 
+<details>
+<summary>sim_city 실행 인자</summary>
+
+~~~text
+  sim_city --graph <C1 lane graph> [--junctions <provider --dump-junction JSON>] [--signals <plans>]
+           --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
+           --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
+           [--start-base x,y,yaw_deg,steering_applied[,hitch_deg]] [--start-limit-kmh km/h] [--speed-offset-percent 10]
+           [--start-speed 30] [--start-offset-m 0] [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
+           [--closed-tolls [--manual-toll-delay-s 4]]
+           [--no-samples] [--no-goal] [--ai-speed 50|map] [--ai-style normal|yielding|assertive|mixed]
+           [--recorded-traffic <python/bag_replay.py's traffic.json> (with --no-traffic: the recorded vehicles and speed limits)]
+           [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
+           [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
+           [--rig solo|solo-lowered|single|single-lowered] [--mass-kg kg] [--start-gear SDK] [--actuation-delay-ms 0] [--policy-latency-ms 0]
+           [--policy-service-us <JSON array of measured worker times>]
+           [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
+            axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
+           [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
+           [--route-ahead 120] [--lane-radius 80] [--object-radius 80]
+            --traj-policy 사용 시 관측 범위의 기본값은 planning/neural_scene.hpp의 policy_settings를 따른다.
+           [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
+           [--commit-dirty 0|1 (with --commit: the tree had changes to tracked files)]
+           [--provider-pipe <name> (a resident provider, map_lane_provider --follow --snapshot - --serve <name>, in place of a child)]
+           [--inject "<spec>" (repeatable: an AI vehicle put on the lanes at a set time, city_traffic.hpp Injection:
+            lane=<C1 id>;back=<m>|s=<m> or pos=<x>,<y>[,<heading_deg>]; at=<s> or near=<x>,<y>,<m>; delay=<s>; speed=<km/h>;
+            kind=car|van|bus; length=<m>; stand=1; name=<text>; it may drive no_vehicles roads)]
+           [--turn-conflicts (drive_speed's turn_conflicts)]
+           [--turn-predictor velocity|line|intent (drive_speed's turn_predictor; default L3's)]
+           [--make-room (reverse along the driven path when the AI waits in front at a turn)]
+           [--ai-ego-timing game|s47 (the AI times the truck for right of way as game 1.62.3.3 times the player;
+            s47: as an AI vehicle)] [--ai-ego-far-m 5] [--ai-ego-accel 0.7] [--ai-ego-margin-s 2] [--ai-move-aside 1 (0: no move
+            aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
+            its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
+           [--ai-merge-headway-s 3] [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
+           [--traj-policy "<command line>"] [--direct-control]
+           [--ets2-parity] [--no-driver-taps] (직접 제어의 명령 경로는 CityConfig::direct_control 참조)
+~~~
+
+</details>
+
+
 [전진 플랜트의 반영 범위](../../docs/vehicle/31_plant_parameters.md)를 참고한다. 고속도로 합성 실험의 가속도 상한과 저속 양보 후진은 별도 모형을 쓴다.
 
 | sim_city 옵션 | 설정 |

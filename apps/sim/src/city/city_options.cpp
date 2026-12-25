@@ -134,8 +134,7 @@ city::CityConfig city::parse_options(int argc,const char* const* argv,bool batch
     cfg.planner_debug=opt.count("--planner-debug")>0;cfg.complete_prefabs=opt.count("--complete-prefabs")>0;
     cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.turn_conflicts=opt.count("--turn-conflicts")>0;cfg.overtake_policy=get("--overtake","confirm");
     cfg.lane_departure_s=std::stod(get("--lane-departure-s","1"));
-    cfg.turn_predictor=get("--turn-predictor");cfg.make_room=opt.count("--make-room")>0;if(opt.count("--inside-yield-decel")) cfg.inside_yield_decel=std::stod(opt.at("--inside-yield-decel"));
-    if(opt.count("--first-yield-decel")) cfg.first_yield_decel=std::stod(opt.at("--first-yield-decel"));
+    cfg.turn_predictor=get("--turn-predictor");cfg.make_room=opt.count("--make-room")>0;
     if(!cfg.turn_predictor.empty() && cfg.turn_predictor!="velocity" && cfg.turn_predictor!="line" && cfg.turn_predictor!="intent")
         throw std::runtime_error("--turn-predictor is velocity, line or intent");
     {

@@ -3,8 +3,7 @@
 // Vehicles below stopped_mps (0.5 m/s): a Standing hypothesis (where it is, all the time), and unless
 // parked or farther than waiting_m (15 m) from the zone (PredictContext::zone, the space decided about),
 // a launch now at launch_mps2 (1.5 m/s^2, up to launch_max_mps) along the predictor's paths. A parked
-// vehicle (the GT's kind) gets Standing alone. A vehicle the interaction confirmed (PredictContext::
-// yielding: the creep's confirmation, interaction.hpp) gets one Standing hypothesis with yields true.
+// vehicle (the GT's kind) gets Standing alone.
 // A vehicle on another level (lane_gap.hpp other_level, along the truck's heading) gets none; one that
 // cannot reach the zone within the horizon (its speed, or the launch) gets none either.
 // A standing vehicle with another standing vehicle ahead of it (held_gap_m, 10 m, between them, within the
@@ -48,10 +47,8 @@ struct Actor {                   // TrafficObject with its acceleration and kind
 struct BoxAt {float t=0,x=0,y=0,yaw=0;double speed=NAN;};   // the box's size is the Actor's
 struct Hypothesis {
     std::uint64_t actor=0;Source source=Source::Velocity;
-    bool yields=false;           // "this vehicle yields to the truck" (made by the interaction rules only)
-    std::string why;             // "heading", "junction curve 3", "standing 4.0 s", "launch from standing", "yields to the truck"
+    std::string why;             // "heading", "junction curve 3", "standing 4.0 s", "launch from standing"
     std::vector<BoxAt> boxes;    // t = 0, dt, ..., horizon
-    BoxAt emergency_stop{NAN,0,0,0};
 };
 struct Prediction {
     double stamp_s=NAN,dt_s=.25,horizon_s=30;
@@ -59,7 +56,7 @@ struct Prediction {
     std::vector<Actor> actors;
     std::vector<Hypothesis> hypotheses;   // several per vehicle (branches, a standing one's stay and launch)
     // Beyond docs/43: the overlap test's growth and the time margin the decision keeps (PredictSettings').
-    double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2,margin_max_s=3;
+    double grow_along_m=2,grow_side_m=.5;
     const Actor* actor(std::uint64_t id) const {
         for(const auto& a:actors) if(a.id==id) return &a;
         return nullptr;
@@ -79,13 +76,12 @@ struct PredictContext {          // what is there; the rest stays empty
     // Beyond docs/43:
     double ego_x=NAN,ego_y=NAN,ego_yaw=NAN;   // other_level's distance along the truck's heading
     const std::vector<Xy>* zone=nullptr;      // the space decided about (the sweep's stations in someone else's space)
-    std::vector<std::uint64_t> yielding;      // front ids the interaction confirmed (one yielding Standing hypothesis)
     double stamp_s=NAN;
 };
 struct PredictSettings {
     std::string predictor="velocity";
     double dt_s=.25,horizon_s=30,stopped_mps=standstill::predicted_vehicle,standing_s=2,launch_mps2=1.5,waiting_m=15;
-    double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2,margin_max_s=2;
+    double grow_along_m=2,grow_side_m=.5;
     double launch_until_s=3;     // a vehicle standing longer than this is parked or lets the truck go: no launch
     double launch_max_mps=13.9;
     double line_match_m=2.5,line_heading_deg=30,line_ahead_m=40;

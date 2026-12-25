@@ -122,7 +122,7 @@ namespace prediction {
 Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,const PredictSettings& s) {
     Prediction out;
     out.stamp_s=c.stamp_s;out.dt_s=s.dt_s>0?s.dt_s:.25;out.horizon_s=std::max(0.0,s.horizon_s);out.predictor=s.predictor;
-    out.grow_along_m=s.grow_along_m;out.grow_side_m=s.grow_side_m;out.margin_s=s.margin_s;out.margin_per_s=s.margin_per_s;out.margin_max_s=s.margin_max_s;
+    out.grow_along_m=s.grow_along_m;out.grow_side_m=s.grow_side_m;
     out.actors=actors;
     const int steps=int(std::floor(out.horizon_s/out.dt_s+1e-9));
     // The zone's circle.
@@ -143,7 +143,6 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
     };
     const auto front_of=[](const Actor& a) {return a.front?a.front:a.id;};
     const auto speed_of=[](const Actor& a) {return std::isfinite(a.speed)?std::max(0.0,a.speed):0.0;};
-    const auto yields=[&](const Actor& a) {return std::find(c.yielding.begin(),c.yielding.end(),front_of(a))!=c.yielding.end();};
     const auto boxes=[&](const detail::Route& r,auto&& distance,const std::vector<double>* limit=nullptr,double room=0) {
         std::vector<BoxAt> b;b.reserve(std::size_t(steps)+1);
         double prior=0;
@@ -157,7 +156,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         return b;
     };
     const auto launches=[&](const Actor& a) {
-        return a.kind!=ParkedKind && !yields(a) && !(a.stopped_s>s.launch_until_s) && (zr<0 || zone_distance(a)-a.length/2<=s.waiting_m);
+        return a.kind!=ParkedKind && !(a.stopped_s>s.launch_until_s) && (zr<0 || zone_distance(a)-a.length/2<=s.waiting_m);
     };
     // The room to the vehicle ahead on a path, bumper to bumper, and that vehicle.
     struct Ahead {const Actor* actor=nullptr;double room=INFINITY;};
@@ -199,7 +198,6 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         }
         const double speed=speed_of(a);
         const bool stopped=speed<s.stopped_mps;
-        const bool yielding=yields(a);
         const bool parked=a.kind==ParkedKind;
         // Queued behind another standing vehicle (not of its own combination): no launch.
         const auto held=[&] {
@@ -218,10 +216,9 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
             const double reach=stopped?(launch?launch_s(out.horizon_s):0.0):speed*out.horizon_s;
             if(std::hypot(a.x-zx,a.y-zy)-std::hypot(a.length,a.width)/2-s.grow_along_m-reach>zr) continue;
         }
-        if(stopped || parked || yielding) {
-            Hypothesis h{a.id,Source::Standing,yielding,"",{}};
-            if(yielding) h.why="yields to the truck";
-            else if(parked) h.why="parked";
+        if(stopped || parked) {
+            Hypothesis h{a.id,Source::Standing,"",{}};
+            if(parked) h.why="parked";
             else {std::snprintf(why,sizeof why,"standing %.1f s",a.stopped_s);h.why=why;}
             h.boxes=boxes(detail::straight(a.x,a.y,a.yaw),[](double){return 0.0;});
             out.hypotheses.push_back(std::move(h));
@@ -252,13 +249,8 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
             const auto ahead=ahead_on(a,route);
             const auto* limit=ahead.actor?&reach_of(*ahead.actor):nullptr;
             const auto add=[&](std::string text,auto&& way) {
-                Hypothesis h{a.id,source,false,std::move(text),{}};
+                Hypothesis h{a.id,source,std::move(text),{}};
                 h.boxes=boxes(route,way,limit,ahead.room);
-                if(loss>0 && speed/(-a.accel)<=out.horizon_s) {
-                    const double t=speed/(-a.accel);
-                    const auto q=route.at(.5*speed*t);
-                    h.emergency_stop={float(t),float(q[0]),float(q[1]),float(q[2])};
-                }
                 out.hypotheses.push_back(std::move(h));
             };
             if(line<0) {

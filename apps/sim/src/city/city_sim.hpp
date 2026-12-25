@@ -68,7 +68,6 @@ struct CityConfig {
     double sample_past_step_s=.5,sample_past_s=1,sample_lane_radius_m=80,sample_junction_m=150,sample_route_ahead_m=120;
     std::string map_name,commit;
     bool commit_dirty=false;   // samples.meta.json's commit_dirty when commit is given
-    // The ego's lateral model: "drive" (drive_speed's chain on the measured plant) or "snap" (the drive axle on the lane).
     std::string lateral="drive";
     // drive_speed's junction_paths (the launcher's wide turn trial switch, off by default) and the
     // planner's overtake_policy (confirm: proposed only, the launcher's default; auto: also back to the
@@ -78,9 +77,7 @@ struct CityConfig {
     // LCC not steering (searching: the truck off the lane it follows) for this long while moving ends the
     // episode (lane_departure): the autopilot brakes to a stop and hands over when nobody steers.
     double lane_departure_s=1;
-    // End the episode ("standing") after standing still this long; 0 off.
     double max_standing_s=0;
-    // The planner's switches (all of the launcher's traffic rules switch).
     bool closed_tolls=false; // Development gates, initially closed.
     double manual_toll_delay_s=4;
     bool signals=true,barriers=true,destination=true,stop_signs=true,turn_blinkers=true;
@@ -89,8 +86,6 @@ struct CityConfig {
     // (control/acc_leads.hpp).
     double virtual_lead_range_m=0;
     bool intent_uid=true;size_t intent_vehicles=48;
-    // The planner's debug record (planner_debug.hpp, with the yield's trace) on every tick with a junction
-    // watched, to <out>/planner_debug.jsonl.
     bool planner_debug=false;
     // Graph::load's complete_prefabs: a strip prefab's curves the strip left out (a roundabout's exits)
     // from the junction dump, so the AI can leave a roundabout before the ego's entry.
@@ -98,17 +93,9 @@ struct CityConfig {
     // AI vehicles put on the lanes at set times (sim_city --inject, CityTraffic::inject); only these
     // drive no_vehicles roads.
     std::vector<Injection> injections;
-    // drive_speed's turn_conflicts (C9: the space a turn takes outside the own lane, the traffic predicted
-    // into it, go / slow / wait / creep / blocked). Needs the prediction headers.
     bool turn_conflicts=false;
-    // drive_speed's turn_predictor ("velocity", "line", "intent"; junction_turn::Inputs::predictor); empty: L3's default.
     std::string turn_predictor;
-    // Making room at a turn: reverse along the driven path (control/make_room.hpp).
     bool make_room=false;
-    // st_plan.hpp SpeedSettings::inside_yield_decel_mps2 (0 off); NaN: its default.
-    double inside_yield_decel=NAN;
-    // st_plan.hpp SpeedSettings::first_yield_decel_mps2 (0 off); NaN: its default.
-    double first_yield_decel=NAN;
     // 외부 정책은 traj와 controls를 같이 보낸다. 주행 명령은 DriveCore에서만 정한다.
     std::string traj_policy;
     bool direct_control=false,ets2_parity=false,in_process=false;
@@ -208,8 +195,6 @@ struct CityMetrics {
         double t_first=NAN,t_last=NAN;
         double out_m=0,tractor_out_m=0,trailer_out_m=0,others_m=0,oncoming_m=0,others_s=0,t_in=NAN,t_out=NAN;
         double lane_tractor_out_m=0,lane_trailer_out_m=0,error_max_m=0;   // against the followed lane (CityMetrics::Lateral's)
-        // C9 (turn_conflicts): the turn's EgoSweeps while the record was open, their largest out_m (any space, 0 when
-        // inside) and their largest out in someone else's space (EgoSweep::max_out_m); NaN without.
         double planned_out_m=NAN,planned_others_m=NAN;
         // The AI boxes against the truck's points in the others' space: closest box distance (to the truck's boxes,
         // while it is in their space), the least time between a point and a box over it (raw, grown 2 m along and
@@ -237,16 +222,10 @@ struct CityMetrics {
     }
     // The truck standing over 10 s for an AI vehicle (its ACC lead, the junction yield's or the turn conflict's vehicle)
     // while that vehicle, held by the truck (as above), stands over 10 s: waiting for each other.
-    // How it ended: "forced" (the vehicle's forced go, TrafficParams::wait_force_s, the simulator's deadlock guard),
-    // "released" (it gave up its hold because the truck stopped coming: TrafficParams::ego_game_timing), "creep" (the
-    // truck moved creeping, C9), "truck went", "ai went", "ai gone", "other" (the truck
-    // waits no more for it, standing); "" still open at the end (never resolved).
     struct Deadlock {double t0=0,t1=0;uint64_t ai=0;std::string end;};
     std::vector<Deadlock> deadlocks;
     std::vector<nlohmann::json> injections;    // What each injection did
     double prediction_ms=0;std::vector<float> prediction_call_ms;   // C9's own time (turn_conflicts)
-    // C9's time of every span decided per update (junction_turn::Frame::cost_ms), updates with any; and the
-    // frames whose deciding span's body was in someone else's space (Frame::inside).
     double span_cost_ms=0;std::vector<float> span_cost_call_ms;long long inside_frames=0;bool span_cost_known=false;
     double realtime_factor() const {return wall_s>0?sim_s/wall_s:0;}
 };

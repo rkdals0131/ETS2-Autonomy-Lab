@@ -1529,6 +1529,7 @@ struct TurnRun {
     std::string end;int collisions=0;double turn_conflict_s=0,other_stops_s=0,entered_t=NAN,car_past_t=NAN,exit_t=NAN;
     std::set<std::string> plans;double planned_out=NAN,out=NAN,min_distance=INFINITY;
     double space_t=NAN;            // the body first in someone else's space (the turn record's t_in)
+    double gap_s=NAN;
     double slowest=INFINITY;       // the truck's lowest speed while 900001 is in and not past
 };
 // The truck from x = -150 at 30 km/h through the right turn (radius r), with these injections, for up to 90 s.
@@ -1567,7 +1568,7 @@ TurnRun right_turn_run(const std::string& name,double r,const std::vector<std::s
     out.end=m.end_reason;out.collisions=m.collisions;
     for(const auto& s:m.stops) (s.cause=="turn conflict"?out.turn_conflict_s:out.other_stops_s)+=s.duration;
     for(const auto& u:m.turns) if(u.prefab==prefab) {
-        out.planned_out=u.planned_out_m;out.out=u.out_m;out.min_distance=u.min_distance_m;out.space_t=u.t_in;
+        out.planned_out=u.planned_out_m;out.out=u.out_m;out.min_distance=u.min_distance_m;out.space_t=u.t_in;out.gap_s=u.time_gap_grown_s;
         if(u.c9.is_object() && u.c9.contains("plans")) for(const auto& p:u.c9["plans"]) out.plans.insert(p[1].get<std::string>());
     }
     std::string plans;for(const auto& p:out.plans) plans+=p+" ";
@@ -1578,17 +1579,12 @@ TurnRun right_turn_run(const std::string& name,double r,const std::vector<std::s
     return out;
 }
 #if __has_include("prediction/st_plan.hpp")
-// An oncoming bus (15 km/h) on the northbound lane reaches the T as the truck would turn: the truck waits (slows
-// to a crawl at the wait line; it need not stand, the wait may end first) and its body enters the northbound lane
-// only after the bus has passed. The bus comes when the truck's front is 40 m from the turn, so the wait is
-// decided some 30 m before the wait line. Decided 12 m before it at 6 m/s (1.4 m/s^2 needed), the truck did not
-// stop: below 2 m/s the ACC's brake (0.07-0.19) gives 0.2-0.7 m/s^2 against the idle creep, the wait line went
-// with it to the space and "inside the space" let it go on (S50 and S51, 2026-12-05).
+/// @brief 맞은편 버스가 먼저 통과하며, 트럭의 실제 통과 궤적과 여유를 포함한 버스 차체 사이에 1초 이상 남는다.
 void CityTurnWaitsForOncoming() {
     const auto r=right_turn_run("oncoming",8,{"lane=r:c:f:0;back=32;near=-8,0,40;speed=15;kind=bus;name=oncoming"});
     CHECK(r.collisions==0 && r.end.empty());
     CHECK(r.plans.count("wait"));
-    CHECK(r.slowest<1.0);
+    CHECK(std::isfinite(r.gap_s) && r.gap_s>=1.0);
     CHECK(std::isfinite(r.car_past_t) && std::isfinite(r.space_t) && r.space_t>r.car_past_t);
     CHECK(std::isfinite(r.exit_t) && r.exit_t>r.car_past_t);
     CHECK(r.min_distance>.3);

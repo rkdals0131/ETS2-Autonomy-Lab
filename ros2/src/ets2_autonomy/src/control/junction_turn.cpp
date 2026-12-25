@@ -330,9 +330,8 @@ void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,c
         if(!c.decided) continue;
         if(!nearest) nearest=&c;
         const auto plan=c.d.plan;
-        // Slow's and Creep's cap, and Go's approach cap.
-        if(plan==prediction::Plan::Slow || plan==prediction::Plan::Creep || plan==prediction::Plan::Go) out.conflict_cap=std::min(out.conflict_cap,c.d.cap_mps);
-        if((plan==prediction::Plan::Wait || plan==prediction::Plan::Creep || plan==prediction::Plan::Blocked) && std::isfinite(c.d.wait_line_s)
+        if(plan==prediction::Plan::Slow) out.conflict_cap=std::min(out.conflict_cap,c.d.cap_mps);
+        if((plan==prediction::Plan::Wait || plan==prediction::Plan::Blocked) && std::isfinite(c.d.wait_line_s)
            && (!deciding || !std::isfinite(deciding->d.wait_line_s) || c.d.wait_line_s<deciding->d.wait_line_s)) deciding=&c;
         else if(plan==prediction::Plan::Slow && !deciding) deciding=&c;
     }
@@ -340,8 +339,8 @@ void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,c
     if(!c) return;
     const auto& d=c->d;
     out.plan=prediction::plan_name(d.plan);out.turn=c->span.prefab;out.prefab_uid=c->span.junction?c->span.junction->prefab_uid:0;out.inside=d.inside;
-    if(d.plan==prediction::Plan::Wait || d.plan==prediction::Plan::Creep || d.plan==prediction::Plan::Blocked) {
-        out.wait_line_s=d.wait_line_s;out.creep=d.plan==prediction::Plan::Creep;
+    if(d.plan==prediction::Plan::Wait || d.plan==prediction::Plan::Blocked) {
+        out.wait_line_s=d.wait_line_s;
     }
     // The last crawl_m to a Wait's or a Blocked's line, reached at crawl_mps or slower: CrawlSpeed's pedals to it
     // and its brake there, until the plan changes.
@@ -354,14 +353,14 @@ void Turns::turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,c
     else {
         const double v=std::isfinite(in.speed)?std::max(0.0,in.speed):0.0;
         out.creep=true;
-        out.conflict_cap=std::min(out.conflict_cap,std::max(s_.speed.interaction.creep_mps,std::min(v,s_.crawl_mps)));
-        const bool fast=v>std::max(s_.speed.interaction.creep_mps,std::sqrt(2*s_.crawl_profile_mps2*std::max(0.0,to)));
+        out.conflict_cap=std::min(out.conflict_cap,std::max(s_.crawl_target_mps,std::min(v,s_.crawl_mps)));
+        const bool fast=v>std::max(s_.crawl_target_mps,std::sqrt(2*s_.crawl_profile_mps2*std::max(0.0,to)));
         if(v<s_.crawl_still_mps) c->crawl_s=INFINITY;
         else if(fast) c->crawl_s=std::min(c->crawl_s,std::max(x,d.wait_s-(braking_distance_m(v,s_.crawl_hold_mps2)+v*s_.crawl_lag_s)));
         if(std::isfinite(c->crawl_s)) out.wait_line_s=c->sweep.path_s_at(std::min(d.wait_s,c->crawl_s)+c->sweep.front_m+s_.stop_margin_m);
     }
     if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) out.deciding=d.conflicts[size_t(d.deciding)].front;
-    out.waited_s=c->ia.waited(in.t);out.phase=prediction::Interaction::phase_name(c->ia.phase);
+    out.waited_s=std::isfinite(c->wait_since)?in.t-c->wait_since:0;out.phase=stop?"waiting":"none";
     out.prediction=c->record;
 }
 
@@ -436,19 +435,13 @@ void Turns::decide_conflict(const LanePath& lane,Conflict& c,double la,double en
         for(const auto& q:st.tractor) zone.push_back(q);
         if(std::isfinite(st.trailer[0][0])) for(const auto& q:st.trailer) zone.push_back(q);
     }
-    c.ia.forget_moved([&](uint64_t id) {
-        for(const auto& a:actors) if(a.id==id) return c.ia.moves(a.speed,a.accel,s_.speed.interaction);
-        return true;
-    });
-    ctx.zone=&zone;ctx.yielding=c.ia.yielded;
+    ctx.zone=&zone;
     const auto pred=prediction::predict(actors,ctx,*ps);
     prediction::SpeedInputs si;
-    si.t=in.t;si.speed=in.speed;si.accel=std::isfinite(in.accel)?in.accel:0.0;si.s_now=x;si.stop_line_s=in.stop_s;
-    si.what=what;si.waited_s=c.ia.waited(in.t);si.stop_margin_m=s_.stop_margin_m;si.must_stop=in.must_stop;
+    si.speed=in.speed;si.speed_down_mps2=in.speed_down_mps2;si.s_now=x;si.stop_line_s=in.stop_s;
+    si.what=what;si.stop_margin_m=s_.stop_margin_m;
     update_rights(lane,c,in);
     si.rights=&c.rights;
-    si.previous=c.decided?&c.d:nullptr;
-    si.last=c.decided?c.d.plan:prediction::Plan::Go;
     const double vset=std::isfinite(in.set_speed)?in.set_speed:std::max(std::isfinite(in.speed)?in.speed:0.0,30/3.6);
     double vj=INFINITY;
     {
@@ -460,7 +453,10 @@ void Turns::decide_conflict(const LanePath& lane,Conflict& c,double la,double en
     // Blocked while that vehicle still stands there and the truck has not passed the place.
     if(c.touched && in.actors && !(c.touched_s<x))
         for(const auto& o:*in.actors) if(o.id==c.touched && (o.parked || standing_.stopped_s(o.id,in.t)>=s_.predict.standing_s)) {si.blocked_by=c.touched;si.blocked_s=c.touched_s;}
-    c.d=prediction::plan_speed(c.sweep,pred,si,c.ia,s_.speed);c.decided=true;
+    c.d=prediction::decide(c.sweep,pred,si,s_.speed);c.decided=true;
+    if((c.d.plan!=prediction::Plan::Wait && c.d.plan!=prediction::Plan::Blocked) || in.speed>=standstill::junction_wait)
+        c.wait_since=NAN;
+    else if(!std::isfinite(c.wait_since)) c.wait_since=in.t;
     if(c.d.key!=c.said) {if(!c.d.text.empty()) out.log.push_back(c.d.text);c.said=c.d.key;}
     const double cost=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     out.cost_ms+=cost;
@@ -472,9 +468,9 @@ nlohmann::json Turns::record(const Conflict& c,const prediction::Prediction& p,c
     const auto r1=[](double v){return std::isfinite(v)?nlohmann::json(std::round(v*10)/10):nlohmann::json();};
     nlohmann::json j={{"c9",prediction::c9_version},{"predictor",p.predictor},{"plan",prediction::plan_name(d.plan)},{"what",what},
         {"leave_s",r1(std::isfinite(d.entry_s)?w.path_s_at(d.entry_s):NAN)},{"back_s",r1(std::isfinite(w.back_s)?w.path_s_at(w.back_s):NAN)},
-        {"wait_line_s",r1(d.wait_line_s)},{"cap_mps",r1(d.cap_mps)},{"go_in_s",r1(d.go_in_s)},
+        {"wait_line_s",r1(d.wait_line_s)},{"cap_mps",r1(d.cap_mps)},
         {"conflicts",d.conflicts.size()},{"hypotheses",p.hypotheses.size()},{"cost_ms",std::round(cost_ms*100)/100},
-        {"inside",d.inside},{"approach",d.approach},{"crawl",c.crawl}};
+        {"inside",d.inside},{"crawl",c.crawl}};
     if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) {
         const auto& k=d.conflicts[size_t(d.deciding)];
         const std::string why=k.hypothesis>=0 && size_t(k.hypothesis)<p.hypotheses.size()?p.hypotheses[size_t(k.hypothesis)].why:std::string();
@@ -482,9 +478,9 @@ nlohmann::json Turns::record(const Conflict& c,const prediction::Prediction& p,c
                        {"space",prediction::space_name(k.space)},{"s",{r1(w.path_s_at(k.s_lo)),r1(w.path_s_at(k.s_hi))}},
                        {"t",{r1(k.t_in),r1(k.t_out)}},{"margin_s",r1(k.margin_s)},{"ego",{r1(d.ego_in),r1(d.ego_out)}},{"why",why}};
     } else j["deciding"]=nullptr;
-    const auto& ia=c.ia;
-    j["interaction"]={{"phase",prediction::Interaction::phase_name(ia.phase)},{"other",ia.other},{"waited_s",r1(ia.waited(p.stamp_s))},
-                      {"other_standing_s",r1(ia.other_standing(p.stamp_s))},{"creeps",ia.creeps}};
+    j["interaction"]={{"phase",std::isfinite(d.wait_s)?"waiting":"none"},
+                      {"other",d.deciding>=0?d.conflicts[std::size_t(d.deciding)].front:0},
+                      {"waited_s",r1(std::isfinite(c.wait_since)?p.stamp_s-c.wait_since:0)}};
     return j;
 }
 

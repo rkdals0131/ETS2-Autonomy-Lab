@@ -11,7 +11,7 @@ set(ETS2_AUTONOMY_CORE_SOURCES
   ${ETS2_AUTONOMY_SRC}/planning/barrier_stop.cpp ${ETS2_AUTONOMY_SRC}/planning/destination_stop.cpp
   ${ETS2_AUTONOMY_SRC}/planning/obstacle_stop.cpp ${ETS2_AUTONOMY_SRC}/planning/junction_intent.cpp
   ${ETS2_AUTONOMY_SRC}/prediction/st_plan.cpp ${ETS2_AUTONOMY_SRC}/prediction/predict.cpp
-  ${ETS2_AUTONOMY_SRC}/prediction/ego_sweep.cpp ${ETS2_AUTONOMY_SRC}/prediction/interaction.cpp
+  ${ETS2_AUTONOMY_SRC}/prediction/ego_sweep.cpp
   ${ETS2_AUTONOMY_SRC}/control/junction_turn.cpp ${ETS2_AUTONOMY_SRC}/control/rig_path.cpp ${ETS2_AUTONOMY_SRC}/control/maneuver.cpp
   ${ETS2_AUTONOMY_SRC}/control/autopilot.cpp ${ETS2_AUTONOMY_SRC}/control/yard_follow.cpp
   ${ETS2_AUTONOMY_SRC}/planning/yard_map.cpp ${ETS2_AUTONOMY_SRC}/planning/yard_library.cpp

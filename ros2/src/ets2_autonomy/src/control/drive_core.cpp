@@ -543,7 +543,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         junction_turns.set_rig(frame.rig);
         junction_turn::Inputs in;
         in.t=frame.signal_t;in.front_m=frame.axles.front_x+settings->front_overhang_m-axles.rear_x;
-        in.speed=frame.speed;in.deceleration=style.curve_deceleration_mps2;
+        in.speed=frame.speed;in.deceleration=style.curve_deceleration_mps2;in.speed_down_mps2=style.set_speed_down_mps2;
         in.cap=cap_on;junction_turns.cap_settings(driving_style::junction_cap(style,junction_turns.settings().cap));in.paths=paths_on;
         in.actors=&frame.actors;in.ego_z=frame.ego_z;in.grade=grade.grade;in.stop_s=junction_stop_line(stop_points,last_stop_s);
         in.scene=[&] {return frame.map?frame.map->scene():junction_turn::Scene{};};
@@ -553,9 +553,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             return offset?std::optional(*offset-decided(owner,s,false).offset):std::nullopt;
         };
         in.path_end_s=rig_path.end_s();
-        // Turn conflicts: the truck's acceleration and hitch angle, its cap before the curve and
-        // junction caps (set speed and road limit) for the decision's Go profile, and a planner stop the truck
-        // keeps within 150 m (any reason but a yield or an obstacle: no creep past it). last_stop_s stays the planner's line.
         in.conflicts=conflicts_on;
         if(conflicts_on) {
             in.accel=frame.acceleration;
@@ -563,8 +560,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             if(in.trailer) in.hitch=frame.hitch;
             in.set_speed=speed_target;
             in.predictor=frame.turn_predictor;in.planned=frame.planned;in.signals=frame.signals;
-            in.must_stop=stop_points.active() && stop_points.stop().reason!=stop_reason::yield && std::isfinite(in.stop_s)
-                         && in.stop_s-lane->provider_s(lane->progress)<150;
         }
         junction=junction_turns.update(*lane,junction_events,in);
         for(const auto& line:junction.log) log<<line<<'\n';
@@ -997,8 +992,8 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         in.resume=!zone_holding && ((std::isfinite(frame.throttle_manual) && frame.throttle_manual>.2) || stop_frame.resume || release.resume);
         in.accel_max_mps2=style.accel_mps2;
         // Falling back to a gap has to end before the lane beside does: the comfortable braking of a curve.
-        in.set_speed_brakes=lane_change.making_gap;
-        in.set_speed_down_mps2=in.set_speed_brakes?std::max(style.set_speed_down_mps2,style.curve_braking_mps2):style.set_speed_down_mps2;
+        in.set_speed_brakes=lane_change.making_gap || (std::isfinite(junction.conflict_cap) && !junction.creep);
+        in.set_speed_down_mps2=lane_change.making_gap?std::max(style.set_speed_down_mps2,style.curve_braking_mps2):style.set_speed_down_mps2;
         if(neural_now) {
             // 유효한 신호 정지선으로 HOLD 중이면 정책의 양의 요청만으로 출발하지 않는다.
             // 신호 해제나 운전자 입력으로 들어온 재출발 요청은 보존한다.

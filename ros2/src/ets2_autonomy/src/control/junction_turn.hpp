@@ -111,7 +111,7 @@ struct Settings {
     // or slower, go with its pedals. A truck faster than the creep's speed and than sqrt(2 crawl_profile_mps2 d) to
     // the line is given the wait less its stop from the present speed at crawl_hold_mps2 after crawl_lag_s (not
     // behind the truck; until it nearly stands, crawl_still_mps, never forward again).
-    double crawl_m=6,crawl_mps=3,crawl_profile_mps2=.5,crawl_hold_mps2=1.5,crawl_lag_s=.4,crawl_still_mps=standstill::crawl_hold;
+    double crawl_target_mps=1,crawl_m=6,crawl_mps=3,crawl_profile_mps2=.5,crawl_hold_mps2=1.5,crawl_lag_s=.4,crawl_still_mps=standstill::crawl_hold;
     prediction::SweepOptions sweep;    // tolerance, wait_back_m (provider_s, offset, front_m, trailer are set per call)
     prediction::PredictSettings predict{.predictor="intent"};
     prediction::SpeedSettings speed;
@@ -121,6 +121,7 @@ struct Inputs {
     double t=0;                        // s, monotonic
     double front_m=control::RigModel{}.front_m;   // reference point to the front bumper, m
     double speed=0;                    // m/s
+    double speed_down_mps2=driving_style::relaxed.set_speed_down_mps2;
     double deceleration=driving_style::relaxed.curve_deceleration_mps2;   // the curve speed rule's (drive_speed: its driving style's)
     bool cap=false,paths=false;        // junction_speed_cap, junction_paths
     const std::vector<TrafficObject>* actors=nullptr;
@@ -134,7 +135,6 @@ struct Inputs {
     double accel=NAN;                  // m/s^2 along the heading
     double hitch=NAN;                  // tractor yaw - trailer yaw, rad (NaN: straight)
     bool trailer=true;                 // a trailer is coupled
-    bool must_stop=false;              // the stop line in force is one the truck keeps (red, stop sign, barrier): no creep
     std::string predictor;             // "velocity" | "line" | "intent" (drive_speed's turn_predictor); empty: Settings::predict's
     const std::vector<planning::SemaphoreEntry>* signals=nullptr;   // the game's traffic lights now; nullptr: unknown
     const prediction::PlannedPaths* planned=nullptr;    // intent: the AI's plans (TrafficState's E4)
@@ -147,18 +147,17 @@ struct Frame {
     double cap_span_mps=INFINITY;      // that span's own cap (cap is its profile before the span)
     std::string wide;                  // the turns ahead that use their outer side: "<uid> +0.85 m right", "" none
     std::vector<std::string> log;      // lines for drive.log
-    std::string plan;                  // "go", "slow", "wait", "creep", "blocked" of the span that decides; "" none
+    std::string plan;                  // "go", "slow", "wait", "blocked" of the span that decides; "" none
     double conflict_cap=INFINITY;      // m/s: Slow's and Creep's cap, Go's approach cap (drive_speed's cap `conflict`)
-    double wait_line_s=NAN;            // provider s, StopPoint meaning: Wait's line, Creep's end, Blocked's
-    bool creep=false;                  // drive_speed crawls to the wait line (CrawlSpeed) and holds there: a creep's end, or the
-                                       // last crawl_m of a Wait or a Blocked (the plan says which)
+    double wait_line_s=NAN;
+    bool creep=false;
     bool inside=false;                 // the deciding span's body is in someone else's space (SpeedDecision::inside)
     double cost_ms=0;                  // the time of every span decided in this update (0: none this frame)
     uint64_t prefab_uid=0;
     std::string turn;                  // the span that decides (its prefab uid)
     uint64_t deciding=0;               // the vehicle it decides on (front of its combination)
     double waited_s=0;                 // the truck stood at the wait this long
-    std::string phase;                 // the interaction's phase ("none", "waiting", ...)
+    std::string phase;
     nlohmann::json prediction;         // the decision's record (null: none)
 };
 
@@ -186,7 +185,6 @@ public:
     };
     State state(const std::string& prefab) const;
     const prediction::SpeedDecision* decision(const std::string& prefab) const {const auto* c=conflict(prefab);return c && c->decided?&c->d:nullptr;}
-    const prediction::Interaction* interaction(const std::string& prefab) const {const auto* c=conflict(prefab);return c?&c->ia:nullptr;}
     const prediction::EgoSweep* sweep(const std::string& prefab) const {const auto* c=conflict(prefab);return c && c->swept?&c->sweep:nullptr;}
 
 private:
@@ -212,7 +210,7 @@ private:
         uint64_t touched=0;double touched_s=NAN;   // the first standing vehicle its bodies meet
         std::vector<prediction::SweepOptions::Zone> zones;Mark zone_lane;double stop_s=NAN;   // the map's zones and stop position, provider s
         prediction::PointRights rights;
-        prediction::Interaction ia;
+        double wait_since=NAN;
         prediction::SpeedDecision d;bool decided=false;
         bool crawl=false;              // the last metres to its Wait's or Blocked's line go with CrawlSpeed
         double crawl_s=INFINITY;       // the crawl's line (sweep s) while the truck moves
