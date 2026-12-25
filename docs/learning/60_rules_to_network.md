@@ -62,6 +62,10 @@ V3와 V4는 아직 바꾸지 않은 [코드](59_v4_architecture.md)와 [동결 �
 | 가속 요청의 변화율 | C++ `policy_drive.hpp` `RequestJerk`, `cruise.py` `plan`, 채점기의 저크 항 |
 | 좋은 주행의 점수 | `v3_teacher.py`, `v4.py`, `v4_train.py` `branch_return`, `v4_empty.py` `expert_targets`, `cruise.py` `prefer` |
 
+주차와 저속 구역 우회는 [하나의 Hybrid A* 탐색기](../../ros2/src/ets2_autonomy/src/planning/hybrid_search.hpp)를 쓴다. 주차면에 맞춰 서는 조건과 원래 차로에 복귀하는 조건은 각 계획기가 정한다.
+
+커브 감속은 두 기능을 유지한다. 멀리서 보이는 커브는 속도 상한으로 일찍부터 부드럽게 감속하고, 차로 변경 뒤 갑자기 보이는 진입로는 가상 앞차로 더 강하게 감속한다. [녹화 진입로와 교차로 시험](../../ros2/src/ets2_autonomy/test/curve_lead_test.cpp)에서 두 상황을 구분한다.
+
 정책이 운전하는 동안에는 정책의 가속 요청이 ACC가 계산한 가속을 대신한다. 그래서 C++의 커브, 제한속도, 빈틈 맞추기 목표 속도는 이때 작용하지 않는다. C++에서 함께 작용하는 것은 [아래 표](#c에서-옮길-것과-남길-것)의 보호와 제한이고, 나머지는 정책이 답하지 못할 때 이어받는 주행에 쓰인다.
 
 ## 룰베이스와 지금 방식
