@@ -316,7 +316,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
         return approach && s<w.wait_s?std::sqrt(set.approach_floor_mps*set.approach_floor_mps+2*set.approach_decel_mps2*(w.wait_s-s)):INFINITY;
     };
     const auto env_at=[&](double s) {return std::min(env.at(s),approach_at(s));};
-    if(approach) go=detail::drive(in.s_now,v0,horizon,set.dt_s,s_end,set.accel_mps2,INFINITY,[&](double,double s){return env_at(s);});
+    if(approach) go=detail::drive(in.s_now,v0,horizon,set.dt_s,s_end,set.accel_mps2,set.cap_decel_mps2,[&](double,double s){return env_at(s);});
     const double approach_cap=approach_at(in.s_now+v0*set.approach_lookahead_s);
     const auto sample=[&](const detail::Profile& pr) {
         std::vector<std::array<float,2>> out;double next=in.s_now;
