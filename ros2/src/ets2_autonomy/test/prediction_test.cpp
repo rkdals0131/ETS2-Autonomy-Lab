@@ -1,4 +1,10 @@
 /// 검증 수준: 구성요소 시험
+/// @covers ../src/prediction/st_plan.hpp
+/// @covers ../src/prediction/st_plan.cpp
+/// @covers ../src/prediction/interaction.cpp
+/// @covers ../src/prediction/ego_sweep.hpp
+/// @covers ../src/prediction/ego_sweep.cpp
+/// @covers ../src/prediction/predict.cpp
 // Turn conflicts without ROS (prediction/*.hpp): the truck's occupancy on a path that
 // leaves its lane (where it leaves, the space, the wait), the predictions (moving, standing near the space,
 // parked, yielding, a trailer at its tractor's speed) and the distance-time decision (go when the other is
@@ -760,4 +766,32 @@ TEST(SpeedDecision,StopsForTheCrossingRatherThanTheStartOfTheMapZone) {
     EXPECT_TRUE(overlap.inside);
     ASSERT_EQ(overlap.plan,pr::Plan::Wait)<<overlap.text;
     EXPECT_LT(overlap.wait_s,75);
+}
+
+/// @brief 트레일러까지 시간 여유를 두고 먼저 지나갈 수 있으면 진입 감속으로 충돌 시간을 만들지 않는다.
+TEST(SpeedDecision,ClearsTheCrossingBeforeTrafficArrives) {
+    const Case c;
+    pr::SweepOptions opts;
+    opts.zones.push_back({30,100,true});
+    opts.trailer=true;
+    const auto w=pr::ego_sweep(c.lane,junction_geometry::Vehicle{},0,&c.scene,0,150,.5,opts);
+    pr::SpeedInputs in;
+    in.speed=9;in.caps={{0,9}};
+    const auto crossing=[&](double y) {
+        const auto p=pr::predict(pr::actors_from({car(31,48,y,-pi/2,10)},nullptr,0),{},{});
+        return pr::decide(w,p,in,{});
+    };
+    const auto early=crossing(100);
+    ASSERT_EQ(early.plan,pr::Plan::Go)<<early.text;
+    ASSERT_GE(early.deciding,0);
+    const auto& hit=early.conflicts[size_t(early.deciding)];
+    EXPECT_LT(early.ego_out,hit.t_in-hit.margin_s);
+    EXPECT_FALSE(early.approach);
+    // 한 차가 먼저 빠진 뒤 다음 차가 들어오기 전까지 같은 여유가 남는다.
+    const auto gap=pr::predict(pr::actors_from({car(30,48,0,-pi/2,10),car(31,48,100,-pi/2,10)},nullptr,0),{},{});
+    const auto between=pr::decide(w,gap,in,{});
+    EXPECT_EQ(between.plan,pr::Plan::Go)<<between.text;
+    EXPECT_FALSE(between.approach);
+    const auto overlap=crossing(65);
+    EXPECT_NE(overlap.plan,pr::Plan::Go)<<overlap.text;
 }

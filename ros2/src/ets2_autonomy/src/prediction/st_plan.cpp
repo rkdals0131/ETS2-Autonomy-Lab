@@ -312,6 +312,20 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             const double before=c.t_in-c.margin_s-t1,after=std::isfinite(t0)?t0-(c.t_out+c.margin_s):std::isfinite(c.t_out)?INFINITY:-INFINITY;
             if(std::max(before,after)<set.approach_window_s) {approach=true;break;}
         }
+    // Slowing can put the truck in the next crossing's time window. Keep its normal profile
+    // if earlier traffic clears before the wait and the whole rig clears before the rest.
+    if(approach && w.leave_space==Space::Junction && v0>=set.interaction.moving_mps) {
+        const double at_wait=go.reach(w.wait_s);
+        bool before=false;
+        for(const int i:live) {
+            const auto& c=d.conflicts[std::size_t(i)];
+            if(c.space!=Space::Junction) {before=false;break;}
+            if(at_wait>c.t_out+c.margin_s) continue;
+            before=go.reach_past(c.s_hi)<c.t_in-c.margin_s;
+            if(!before) break;
+        }
+        if(before) approach=false;
+    }
     const auto approach_at=[&](double s) {
         return approach && s<w.wait_s?std::sqrt(set.approach_floor_mps*set.approach_floor_mps+2*set.approach_decel_mps2*(w.wait_s-s)):INFINITY;
     };
