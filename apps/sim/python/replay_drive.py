@@ -73,11 +73,24 @@ def command_indices(seq, assists, debug):
     return pos
 
 
+def intents(m):
+    """AI 차마다 계획: 조각 [kind, 길이, item uid, 들어오는 노드, 나가는 노드, 첫 곡선, 끝 곡선]과 예약 [조각, 곡선]."""
+    out = []
+    for i, front in enumerate(m.id):
+        a, b = m.path_first[i], m.slot_first[i]
+        parts = [[int(m.path_kind[k]), m.path_length_m[k] if math.isfinite(m.path_length_m[k]) else None, int(m.path_item_uid[k]),
+                  int(m.path_node_in[k]), int(m.path_node_out[k]), int(m.path_curve_first[k]), int(m.path_curve_last[k])]
+                 for k in range(a, a+m.path_count[i])]
+        if parts:
+            out.append([int(front), parts, [[int(m.slot_segment[k]), int(m.slot_curve[k])] for k in range(b, b+m.slot_count[i])]])
+    return out
+
+
 def observations(bag, frames, commands, out, messages, stamp):
     """두 주행 기록의 자동 주행 주기를 drive/assist의 SDK 시각에 연결한다."""
     updates, answers, assists, debug = [], [], [], {}
     topics = ("sensors/config map/lane_file/main map/lane_file/left map/lane_file/right map/scene "
-              "drive/debug drive/assist planning/neural planning/stop planning/turn_signal planning/activate planning/speed_cap")
+              "drive/debug drive/assist planning/neural planning/stop planning/turn_signal planning/activate planning/speed_cap ground_truth/semaphores")
     for t, topic, m in messages(bag, topics):
         if topic == "drive/debug":
             r = recorded_names.debug(json.loads(m.data))
@@ -94,6 +107,9 @@ def observations(bag, frames, commands, out, messages, stamp):
             answer = json.loads(m.data)
             if answer.get("kind") == "answer":
                 answers.append(answer)
+        elif topic == "ground_truth/semaphores":
+            if m.available:
+                updates.append((t, "signals", [[int(u), int(n), int(s)] for u, n, s in zip(m.prefab_uid, m.number, m.state)]))
         elif topic == "planning/stop":
             updates.append((t, "stop", [m.path_id, m.s if math.isfinite(m.s) else None, m.reason, m.prefab_uid,
                                         m.number, m.other_path_id, m.other_s]))
@@ -150,7 +166,7 @@ def observations(bag, frames, commands, out, messages, stamp):
             previous_pose = frame
     traffic = messages(bag, "ground_truth/traffic")
     current = next(traffic)[2]
-    previous = None
+    previous, planned = None, None
     with (out/"drive.jsonl").open("x", encoding="utf8") as f, (out/"commands.jsonl").open("x", encoding="utf8") as refs:
         for i, (t, c, ns, a) in enumerate(turns):
             while current is not None and stamp(current) < ns:
@@ -181,6 +197,8 @@ def observations(bag, frames, commands, out, messages, stamp):
             if c["epoch"] in engage:
                 inputs["engage"] = engage.pop(c["epoch"])
             m = traffic_frame
+            if (now := intents(m)) != planned:
+                write(f, ["intents", t, planned := now])
             actors = [[obj, m.x[n], m.y[n], m.yaw[n], m.speed_mps[n], m.length_m[n], m.width_m[n], m.z[n],
                        m.height_m[n], m.towed_by[n], m.accel_mps2[n] if math.isfinite(m.accel_mps2[n]) else None,
                        m.kind[n] in ("parked_vehicle", "parked_trailer")] for n, obj in enumerate(m.id)]

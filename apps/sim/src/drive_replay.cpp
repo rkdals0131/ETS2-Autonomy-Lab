@@ -26,6 +26,9 @@ struct Replay {
     double signal_time=-INFINITY;
     AxleConfig axles;
     std::vector<TrafficObject> actors;
+    prediction::PlannedPaths planned;
+    std::vector<planning::SemaphoreEntry> signals;
+    double signals_time=-INFINITY;
 
     Replay(const fs::path& source,const fs::path& scratch)
         :folder(scratch),lanes((folder/"lane.json").string()),grid(source/"near.bin",std::ios::binary),
@@ -65,6 +68,21 @@ struct Replay {
         } else if(event=="config") axles=axle_config({{"vehicle",{{"wheels",r}}}});
         else if(event=="activate") activate=r.get<uint32_t>();
         else if(event=="turn_signal") {signal=r.get<int>();signal_time=t;}
+        else if(event=="intents") {
+            std::vector<planning::AiIntent> intents;
+            for(const auto& a:r) {
+                auto& v=intents.emplace_back();v.id=a.at(0);
+                for(const auto& p:a.at(1)) v.segments.push_back({p.at(0),p.at(1).is_null()?NAN:p.at(1).get<double>(),p.at(2),p.at(3),p.at(4),p.at(5),p.at(6)});
+                for(const auto& s:a.at(2)) v.slots.push_back({s.at(0),s.at(1)});
+            }
+            planned=prediction::planned_paths(intents);
+        } else if(event=="signals") {
+            signals.clear();signals_time=t;
+            for(const auto& s:r) {
+                auto& e=signals.emplace_back();
+                e.prefab_uid=s.at(0);e.number=s.at(1);e.state=s.at(2);
+            }
+        }
         else if(event=="stop") {
             core.stop_points.receive({r.at(0),r.at(1).is_null()?NAN:r.at(1).get<double>(),r.at(2),r.at(3),r.at(4),
                 r.at(5).get<std::vector<uint64_t>>(),r.at(6).get<std::vector<double>>()},t);
@@ -86,6 +104,7 @@ struct Replay {
         control::DriveInput in(policy,actors);
         in.replay_pre_546c216=historical;
         in.axes=r.at("axes");in.direct=true;in.pilot_mode=true;in.paths_on=in.conflicts_on=in.make_room_on=true;
+        in.planned=&planned;if(t-signals_time<=.5) in.signals=&signals;
         in.settings.engage="autopilot";in.settings.speed_offset_percent=9;
         in.map=&lanes;
         in.signal_t=in.zone_t=t;

@@ -51,6 +51,19 @@ struct SemaphoreEntry {
     double time_remaining_s=NAN,green_s=NAN,amber_s=NAN,red_s=NAN,red_amber_s=NAN,cycle_s=NAN,offset_s=NAN;
     double x=NAN,y=NAN,yaw=NAN;
 };
+// The game's lights and barriers from its message (SemaphoreState). None for one that is not available or misaligned: no
+// list of what the game has. Places and headings are NaN when the message lacks them.
+template<class M> std::optional<std::vector<SemaphoreEntry>> semaphores_from_message(const M& m) {
+    const auto n=m.prefab_uid.size();
+    if(!m.available || m.number.size()!=n || m.kind.size()!=n || m.state.size()!=n || m.time_remaining_s.size()!=n || m.green_s.size()!=n ||
+       m.amber_s.size()!=n || m.red_s.size()!=n || m.red_amber_s.size()!=n || m.cycle_s.size()!=n || m.offset_s.size()!=n) return std::nullopt;
+    const bool placed=m.x.size()==n && m.y.size()==n,turned=placed && m.yaw.size()==n;
+    std::vector<SemaphoreEntry> out;
+    for(size_t i=0;i<n;++i)
+        out.push_back({m.prefab_uid[i],m.number[i],m.kind[i],m.state[i],m.time_remaining_s[i],m.green_s[i],m.amber_s[i],
+                       m.red_s[i],m.red_amber_s[i],m.cycle_s[i],m.offset_s[i],placed?m.x[i]:NAN,placed?m.y[i]:NAN,turned?m.yaw[i]:NAN});
+    return out;
+}
 
 // A barrier on the followed lane (toll gate booth, level crossing, ...): the provider's toll_gate
 // event (s where the first curve carrying the semaphore starts, s_locator where the barrier

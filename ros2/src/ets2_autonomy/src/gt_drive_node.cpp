@@ -5,6 +5,7 @@
 #include <ets2_msgs/msg/drive_command.hpp>
 #include <ets2_msgs/msg/drive_state.hpp>
 #include <ets2_msgs/msg/vehicle_state.hpp>
+#include <ets2_msgs/msg/semaphore_state.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <std_msgs/msg/float64.hpp>
@@ -231,7 +232,7 @@ int GtDrive::run() {
     // Connected trailer (relay: SDK placement, only while connected) for the MPC's hitch angle.
     drive_io::Subscription trs;
     // The SDK job's cargo (latched) for the ACC's mass prior.
-    drive_io::Subscription cargo_sub;
+    drive_io::Subscription cargo_sub,signals_sub;
     // An invalid GT message ends a session (the exception leaves its spin). Outside a session (the
     // resident standby, discovery) it is dropped and reported at most every 5 s: one bad message
     // must not end the process.
@@ -285,6 +286,9 @@ int GtDrive::run() {
             if(msg->lift.size()==msg->index.size()) for(size_t i=0;i<msg->index.size();++i) live.lift[msg->index[i]]=msg->lift[i];
             live.wheels_received=true;
             geometry.grounded=live.grounded;geometry.lift=live.lift;
+        });
+        signals_sub=drive_io::subscribe<ets2_msgs::msg::SemaphoreState>(*node,"/ets2/ground_truth/semaphores",rclcpp::QoS(1),[&](ets2_msgs::msg::SemaphoreState::SharedPtr msg) {
+            if(auto entries=planning::semaphores_from_message(*msg)) {live.signals=std::move(*entries);live.signals_time=Clock::now();}
         });
         ts=drive_io::subscribe<ets2_msgs::msg::TrafficState>(*node,"/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr msg) {
             if(!msg->available || msg->header.frame_id!="world") return invalid_gt("GT traffic unavailable: "+msg->error);

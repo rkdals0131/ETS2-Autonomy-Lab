@@ -155,7 +155,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         return b;
     };
     const auto launches=[&](const Actor& a) {
-        return a.kind!=ParkedKind && !yields(a) && (zr<0 || zone_distance(a)-a.length/2<=s.waiting_m);
+        return a.kind!=ParkedKind && !yields(a) && !(a.stopped_s>s.launch_until_s) && (zr<0 || zone_distance(a)-a.length/2<=s.waiting_m);
     };
     // The room to the vehicle ahead on a path, bumper to bumper, and that vehicle.
     struct Ahead {const Actor* actor=nullptr;double room=INFINITY;};

@@ -5,6 +5,7 @@
 // a far standing one, blocked by one standing in the space, the creep and its confirmation, and three broken
 // creeps as a deadlock.
 #include "control/junction_turn.hpp"
+#include "planning/signal_stop.hpp"
 #include "control/stop_point.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
@@ -166,11 +167,11 @@ TEST(JunctionTurn,SpeedCapBeforeAndInTheSpan) {
 /// @brief 차로와 장면, 서 있는 차가 바뀔 때만 회전 경로 재계산
 TEST(JunctionTurn,PlansOncePerLaneSceneOrStandingVehicle) {
     auto d=left_turn();d.conflicts=true;
-    // Not before the span is within 100 m of the front bumper (4.66 m ahead of the reference point).
-    d.drive(1000,1150-100-4.66-.5);
+    // Not before the span is within 150 m of the front bumper (4.66 m ahead of the reference point).
+    d.drive(980,1150-150-4.66-.5);
     EXPECT_FALSE(d.turns.state(uid).known);
     // Then once, however many frames.
-    d.drive(1150-100-4.66+.5,1150-60);
+    d.drive(1150-150-4.66+.5,1150-60);
     const auto st=d.turns.state(uid);
     EXPECT_TRUE(st.turn);
     EXPECT_EQ(st.plans,1u);
@@ -388,6 +389,7 @@ struct ConflictDrive {
     double acc_line=NAN;     // the line the ACC stops the front bumper 2 m before (provider s), whatever the turn is given
     bool paths=true;
     std::string predictor;   // Inputs::predictor (empty: the Settings')
+    std::vector<planning::SemaphoreEntry> signals;
     jt::Frame f;
     std::string trace;   // plan changes, for failure messages
     explicit ConflictDrive(Drive drive):d(std::move(drive)) {}
@@ -397,7 +399,7 @@ struct ConflictDrive {
         in.t=d.t;in.front_m=front_m;in.speed=v;in.accel=0;in.cap=true;in.paths=paths;in.conflicts=true;in.actors=&d.actors;in.set_speed=v_set;
         in.stop_s=stop_s;
         in.scene=[this] {return d.has_scene?jt::Scene{&d.scene,d.scene_version}:jt::Scene{};};
-        in.predictor=predictor;
+        in.predictor=predictor;in.signals=&signals;
         const auto before=f.plan+(f.creep?"*":"");
         f=d.turns.update(d.lane,d.spans,in);
         d.log.insert(d.log.end(),f.log.begin(),f.log.end());
@@ -456,10 +458,12 @@ TEST(TurnConflicts,WaitsForAnOncomingCarThenTurns) {
 }
 
 // The scene above with the oncoming flow in the map's conflict: 34 m before the junction at 8 m/s the car needs
-// 8^2/(2*34) = 0.9 m/s^2 to stop. Below the truck's priority it is not waited for; equal or above it is.
+// 8^2/(2*34) = 0.9 m/s^2 to stop. Below the truck's priority it is not waited for, above it is;
+// of equal priority the one there first goes first: the truck, 8 m before its space, ahead of the car 34 m away but not of one 6 m away.
 /// @brief 지도에서 우선순위가 낮은 흐름의 차량에는 양보하지 않음
 TEST(TurnConflicts,AFlowBelowTheTrucksPriorityGivesWay) {
-    for(const int theirs:{0,1,2}) {
+    struct Case {int theirs;double car_x;bool go;};
+    for(const auto& [theirs,car_x,go]:{Case{0,200,true},Case{1,200,true},Case{1,172,false},Case{2,200,false}}) {
         ConflictDrive c(right_turn());
         planning::Conflict k;k.s=1156;k.prefab_uid=*planning::prefab_uid_from_hex(uid);k.kind="cross";k.radius_m=8;k.own_priority=1;
         planning::ConflictFlow f;f.priority=theirs;f.approach={{300,3},{155,3}};
@@ -467,10 +471,46 @@ TEST(TurnConflicts,AFlowBelowTheTrucksPriorityGivesWay) {
         c.d.spans[0].conflicts=std::make_shared<const std::vector<planning::Conflict>>(std::vector<planning::Conflict>{k});
         c.s=1100;c.step();
         c.s=c.leave()-2-6;c.v=2;
-        c.d.actors={vehicle(4711,200,3,pi,8)};
+        c.d.actors={vehicle(4711,car_x,3,pi,8)};
         c.step();
-        EXPECT_EQ(c.f.plan=="go",theirs<1)<<"priority "<<theirs<<": "<<c.f.plan<<c.trace;
+        EXPECT_EQ(c.f.plan=="go",go)<<"priority "<<theirs<<", car at "<<car_x<<": "<<c.f.plan<<c.trace;
     }
+}
+
+// Straight over a crossing road, the whole body in its own lane: only the map says that others cross here. The truck
+// (front bumper 4.66 m ahead) waits with its bumper 2 m before the stop line at 1140, not where the 8 m zone begins (1152).
+/// @brief 차체가 차로를 벗어나지 않는 직진 교차로에서도 지도의 교차 흐름에 양보
+TEST(TurnConflicts,YieldsAtACrossingItsBodyStaysInTheLaneOf) {
+    Points straight;
+    for(int i=0;i<=300;++i) straight.push_back({double(i),0});
+    const auto drive=[&](std::optional<uint32_t> light,int theirs,bool car) {
+        Drive d(straight,4.5,1000,jt::Span{1145,1170,uid},scene_with({}));
+        planning::Junction j;j.s=1145;j.s_end=1170;j.prefab_uid=*planning::prefab_uid_from_hex(uid);j.stop_line_s=1140;
+        d.spans[0].junction=std::make_shared<const planning::Junction>(j);
+        planning::Conflict k;k.s=1156;k.prefab_uid=j.prefab_uid;k.kind="cross";k.radius_m=8;k.own_priority=1;
+        planning::ConflictFlow f;f.priority=theirs;f.approach={{156,300},{156,0}};
+        if(light) {f.signal=true;f.signal_prefab_uid=j.prefab_uid;f.signal_number=3;}
+        k.others={f};
+        d.spans[0].conflicts=std::make_shared<const std::vector<planning::Conflict>>(std::vector<planning::Conflict>{k});
+        ConflictDrive c(std::move(d));
+        if(light) {planning::SemaphoreEntry e;e.prefab_uid=j.prefab_uid;e.number=3;e.state=*light;c.signals={e};}
+        c.s=1110;c.v=8;
+        if(car) for(int i=0;i<8;++i) c.d.actors.push_back(vehicle(4711+uint64_t(i),156,40+25*i,-pi/2,10));   // one every 2.5 s, to 21.5 s
+        c.step();
+        return c;
+    };
+    auto waits=drive(std::nullopt,2,true);
+    EXPECT_EQ(waits.f.plan,"wait")<<waits.trace;
+    EXPECT_NEAR(waits.f.wait_line_s,1140,.6)<<waits.trace;
+    double stood_at=-INFINITY;
+    for(int k=0;k<400 && waits.s<1190;++k) {waits.step();if(waits.v<.05) stood_at=std::max(stood_at,waits.s);}
+    EXPECT_NEAR(stood_at,1140-2-4.66,1)<<waits.trace;
+    EXPECT_GE(waits.s,1190)<<waits.trace;           // and went on once the cars had passed
+    const auto red=drive(planning::signal_state::red,2,true);
+    EXPECT_EQ(red.f.plan,"go")<<red.trace;
+    EXPECT_EQ(drive(planning::signal_state::green,2,true).f.plan,"wait");
+    EXPECT_EQ(drive(std::nullopt,0,true).f.plan,"go");
+    EXPECT_EQ(drive(std::nullopt,2,false).f.plan,"go");
 }
 
 /// @brief 감속해 맞은편 차량을 먼저 보내고 회전
@@ -529,9 +569,16 @@ TEST(TurnConflicts,AStandingCarInTheSpaceBlocks) {
     EXPECT_TRUE(c.d.said("blocked by standing vehicle 4711"))<<c.trace;
 }
 
+// The scene of the creep: a standing car is taken to be about to start however long it has stood.
+ConflictDrive creep_drive() {
+    jt::Settings settings;settings.predict.launch_until_s=INFINITY;
+    ConflictDrive c(right_turn());c.d.turns=jt::Turns(settings);
+    return c;
+}
+
 /// @brief 상대가 계속 멈춰 있으면 서행 후 통과
 TEST(TurnConflicts,CreepsThenGoesWhenTheOtherStaysStanding) {
-    ConflictDrive c(right_turn());
+    ConflictDrive c=creep_drive();
     c.s=1100;
     c.step();
     const double leave=c.leave();
@@ -556,7 +603,7 @@ TEST(TurnConflicts,CreepsThenGoesWhenTheOtherStaysStanding) {
 // way, the truck creeps on into the space; the car stays, the truck turns (it waited for ever before).
 /// @brief 회전 공간 가장자리에서 서행 진입
 TEST(TurnConflicts,CreepsIntoTheSpaceFromItsEdge) {
-    ConflictDrive c(right_turn());
+    ConflictDrive c=creep_drive();
     c.s=1100;
     c.step();
     const double leave=c.leave();
@@ -574,7 +621,7 @@ TEST(TurnConflicts,CreepsIntoTheSpaceFromItsEdge) {
 
 /// @brief 서행을 세 차례 중단한 뒤 교착 상태 판단
 TEST(TurnConflicts,CreepsBrokenOffThreeTimesAreADeadlock) {
-    ConflictDrive c(right_turn());
+    ConflictDrive c=creep_drive();
     c.s=1100;
     c.step();
     const double leave=c.leave();
@@ -662,7 +709,7 @@ TEST(TurnConflicts,ThePredictorIsAnInput) {
         c.s=1120;c.v=3;
         c.step();
         ASSERT_TRUE(c.f.prediction.is_object())<<predictor;
-        EXPECT_EQ(c.f.prediction.value("predictor",""),predictor.empty()?"velocity":predictor);
+        EXPECT_EQ(c.f.prediction.value("predictor",""),predictor.empty()?"intent":predictor);
     }
 }
 

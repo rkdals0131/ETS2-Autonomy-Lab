@@ -565,7 +565,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             in.trailer=frame.trailer;
             if(in.trailer) in.hitch=frame.hitch;
             in.set_speed=speed_target;
-            in.predictor=frame.turn_predictor;in.planned=frame.planned;
+            in.predictor=frame.turn_predictor;in.planned=frame.planned;in.signals=frame.signals;
             in.must_stop=stop_points.active() && stop_points.stop().reason!=stop_reason::yield && std::isfinite(in.stop_s)
                          && in.stop_s-lane->provider_s(lane->progress)<150;
         }

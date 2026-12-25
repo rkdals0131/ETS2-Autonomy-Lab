@@ -186,6 +186,7 @@ End DriveSession::session(double set_speed) {
         input.cap_on=junction_cap_on.load();input.paths_on=junction_paths_on.load();input.conflicts_on=turn_conflicts_on.load();
         input.make_room_on=pilot_mode && make_room_on.load();
         input.turn_predictor=turn_predictors[size_t(std::clamp(turn_predictor.load(),0,2))];input.planned=ai_planned.get();
+        if(now-frame.signals_time<=500ms) input.signals=&frame.signals;
         input.speed=frame.vehicle->speed_mps;input.acceleration=frame.vehicle->acceleration_base_mps2[0];
         input.engine_rpm=frame.vehicle->engine_rpm;
         input.steering_applied=frame.drive->steering_applied;input.steering_manual=frame.drive->steering_manual;

@@ -226,31 +226,59 @@ double Turns::radius(const LanePath& lane,const Span& span) {
     return known.m;
 }
 
-// The vehicles on flows of lower priority alone, up to each flow's conflict point the truck has not left yet.
-std::vector<uint64_t> Turns::below_us(const LanePath& lane,const Span& span,const Inputs& in) const {
-    std::map<uint64_t,bool> below;
-    if(!in.actors || !span.conflicts) return {};
+// The conflict zones the map has on the path through the junction, and where the truck stops for them.
+void Turns::map_zones(const LanePath& lane,Conflict& c) const {
+    const auto mark=Mark::of(lane);
+    if(c.zone_lane==mark) return;
+    c.zone_lane=mark;c.zones.clear();c.stop_s=NAN;
+    if(!c.span.junction || !c.span.conflicts) return;
+    static const planning::YieldSettings match;
+    std::vector<planning::Conflict> crossing;
+    for(const auto& k:*c.span.conflicts) {
+        if(planning::yield_detail::on_ramp_merge(lane,*c.span.junction,k,match)) continue;
+        crossing.push_back(k);
+        const bool waits=std::any_of(k.others.begin(),k.others.end(),[&](const auto& f) {return f.priority>=k.own_priority;});
+        c.zones.push_back({k.s-k.radius_m/2-lane.start_s,k.s+k.radius_m/2-lane.start_s,waits});
+    }
+    if(crossing.empty()) return;
+    std::vector<planning::Junction> at{*c.span.junction};
+    planning::junction_conflict_stops(at,crossing,lane);
+    c.stop_s=at.front().stop_s();
+}
+
+// Who has priority over each vehicle on a conflicting flow, up to the conflict points the truck has not left yet. One
+// seen on several flows takes the highest right among them; one off them keeps what it had.
+void Turns::update_rights(const LanePath& lane,Conflict& c,const Inputs& in) const {
+    if(!in.actors || !c.span.conflicts) {c.rights.clear();return;}
+    std::erase_if(c.rights,[&](const auto& known) {return std::none_of(in.actors->begin(),in.actors->end(),[&](const auto& o) {return o.id==known.first;});});
     static const planning::YieldSettings match;
     const double rear=lane.start_s+lane.progress-s_.rear_m;
-    for(const auto& c:*span.conflicts) {
-        if(rear>c.s+c.radius_m/2) continue;
-        for(const auto& f:c.others) {
-            const auto line=planning::yield_detail::flow_line(&lane,match,c,f);
+    const auto rank=[](prediction::Right r) {return r==prediction::Right::Ours?0:r==prediction::Right::Equal?1:2;};
+    const auto red=[&](const planning::ConflictFlow& f) {
+        return f.signal && in.signals && std::any_of(in.signals->begin(),in.signals->end(),[&](const auto& e) {
+            return e.prefab_uid==f.signal_prefab_uid && e.number==f.signal_number && (e.state==planning::signal_state::red || e.state==planning::signal_state::amber_to_green);
+        });
+    };
+    std::map<uint64_t,prediction::Right> now;
+    for(const auto& k:*c.span.conflicts) {
+        if(rear>k.s+k.radius_m/2) continue;
+        for(const auto& f:k.others) {
+            const auto line=planning::yield_detail::flow_line(&lane,match,k,f);
             if(line.points.empty()) continue;
+            const bool gives_way=c.span.junction && c.span.junction->give_way_sign;
+            const auto right=f.priority<k.own_priority || red(f)?prediction::Right::Ours:f.priority==k.own_priority && !gives_way?prediction::Right::Equal:prediction::Right::Theirs;
             const auto& end=line.points.back();
             const double reach=planning::yield_detail::polyline_length(line.points)+line.extend_m+match.lateral_m;
             for(const auto& o:*in.actors) {
                 if(o.towed_by || std::hypot(o.x-end[0],o.y-end[1])>reach) continue;
                 const auto on=planning::yield_detail::flow_match(line,match,o.x,o.y,o.yaw);
                 if(!on || on->left+o.length/2<0) continue;
-                const auto [it,first]=below.try_emplace(o.id,true);
-                it->second=it->second && f.priority<c.own_priority;
+                const auto [it,first]=now.try_emplace(o.id,right);
+                if(!first && rank(right)>rank(it->second)) it->second=right;
             }
         }
     }
-    std::vector<uint64_t> out;
-    for(const auto& [id,lower]:below) if(lower) out.push_back(id);
-    return out;
+    for(const auto& [id,right]:now) c.rights[id]=right;
 }
 
 double Turns::last_follower_s(const LanePath& lane,const Inputs& in) const {
@@ -347,6 +375,7 @@ void Turns::sweep_turn(const LanePath& lane,Conflict& c,double la,double end,con
     o.front_m=in.front_m;o.stop_margin_m=s_.stop_margin_m;o.trailer=in.trailer;
     o.roll_from_s=std::max(0.0,roll_from);
     o.own_from_s=follower_s_;
+    o.zones=c.zones;
     c.sweep=prediction::ego_sweep(lane,s_.vehicle,std::isfinite(in.hitch)?in.hitch:0.0,&scene_space_,std::max(0.0,from),to,.5,o);
     c.swept=true;c.sweep_from=from;c.sweep_roll=roll_from;c.sweep_own_from=follower_s_;c.sweep_lane=mark;c.sweep_plans=plans;
     c.touched=0;c.touched_s=NAN;
@@ -368,7 +397,15 @@ void Turns::decide_conflict(const LanePath& lane,Conflict& c,double la,double en
     const auto started=std::chrono::steady_clock::now();
     const double x=lane.progress;
     const std::string what="turn "+c.span.prefab;
+    map_zones(lane,c);
     sweep_turn(lane,c,la,end,in,out);
+    // At the junction's stop position, unless the truck is past it or the body needs the space before it.
+    if(std::isfinite(c.sweep.leave_s)) {
+        const double at=c.stop_s-lane.start_s-in.front_m-s_.stop_margin_m;
+        c.sweep.wait_s=c.sweep.leave_s-s_.sweep.wait_back_m;
+        if(at<c.sweep.wait_s && x<=at+s_.stop_margin_m) c.sweep.wait_s=at;
+        c.sweep.wait_line_s=c.sweep.path_s_at(c.sweep.wait_s+c.sweep.front_m+s_.stop_margin_m);
+    }
     std::vector<prediction::Actor> actors;
     if(in.actors) actors=prediction::actors_from(*in.actors,&standing_,in.t);
     const prediction::PredictSettings* ps=&s_.predict;
@@ -394,7 +431,10 @@ void Turns::decide_conflict(const LanePath& lane,Conflict& c,double la,double en
     const auto pred=prediction::predict(actors,ctx,*ps);
     prediction::SpeedInputs si;
     si.t=in.t;si.speed=in.speed;si.accel=std::isfinite(in.accel)?in.accel:0.0;si.s_now=x;si.stop_line_s=in.stop_s;
-    si.what=what;si.below=below_us(lane,c.span,in);si.stop_margin_m=s_.stop_margin_m;si.must_stop=in.must_stop;
+    si.what=what;si.waited_s=c.ia.waited(in.t);si.stop_margin_m=s_.stop_margin_m;si.must_stop=in.must_stop;
+    update_rights(lane,c,in);
+    for(const auto& [id,right]:c.rights) if(right!=prediction::Right::Theirs) (right==prediction::Right::Ours?si.below:si.equal).push_back(id);
+    si.previous=c.decided?&c.d:nullptr;
     si.last=c.decided?c.d.plan:prediction::Plan::Go;
     const double vset=std::isfinite(in.set_speed)?in.set_speed:std::max(std::isfinite(in.speed)?in.speed:0.0,30/3.6);
     double vj=INFINITY;

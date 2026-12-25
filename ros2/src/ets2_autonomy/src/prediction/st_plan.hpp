@@ -23,16 +23,14 @@
 // and that could still stop before it at first_yield_decel_mps2 then (first_by = t_in - margin -
 // speed / (2 first_yield_decel_mps2) - launch_delay_s, the truck's lag behind its profile) lets the truck go first. A cell whose vehicle has priority (Theirs) may only be passed before by leaving it before t_in - margin, which
 // is the same test. A cell the truck has priority in (Ours) counts only when its vehicle could not stop
-// for it at 2.5 m/s^2 or less (speed / (2 t_in), the defence of docs/43, who goes first).
+// for it at 2.5 m/s^2 or less (speed / (2 t_in)). In the order of arrival
+// (Equal) one counts only when it moves and is there before the truck.
 // Candidates, the first without a conflict wins:
 //   Go     the speed drive_speed would drive (SpeedInputs::caps, from s on at most v; 0.7 m/s^2 up, down
 //          toward a lower cap ahead at cap_decel_mps2, a stop line in force not passed)
 //   Slow   (moving at slow_min_mps - 0.2 or more) the present speed held, or down at 0.5 or 1.0 m/s^2 to
 //          75, 50, 25 % of it (at least slow_min_mps, 1 m/s), held until the cells passed after are over
-//          (t_out + margin), then as Go; the faster first; a truck that can still stop before the space only
-//          on a profile that enters it no earlier than that (the cells it yields to are over when it is
-//          inside, where it no longer stops). After a Slow, Go needs slow_keep_s (0.5 s) of slack to every
-//          cell (no Slow-Go-Slow at the boundary)
+//          (t_out + margin), then as Go. Leave room to brake before each crossing until it clears.
 //   Wait   stopped with the reference point at the wait (EgoSweep::wait_s; nearer when the truck is past
 //          it: as soon as it can, before leave_s) if that needs at most 2.5 m/s^2; then off at the
 //          earliest 0.25 s step whose launch (0.75 s, then 0.7 m/s^2: junction_yield's YieldProfile)
@@ -101,6 +99,7 @@ struct StConflict {
     double first_by=-INFINITY;   // a profile in [s_lo, s_hi] by this time (from now) goes first (decide fills it)
     // Beyond docs/43:
     std::uint64_t front=0;       // the vehicle's combination front (the interaction's other)
+    bool clearing=false;
     bool yields=false;           // the hypothesis yields
     // 43-1b: a cell without an end (the vehicle stays where its last box is): the first s where its box itself,
     // grown only by SpeedSettings::contact_margin_m, touches the body (the tractor with its tracking margin);
@@ -138,11 +137,15 @@ struct SpeedInputs {
     std::vector<std::array<float,2>> caps;   // (s, v): from s on at most v (until the next); empty: max(speed, 30 km/h)
     // Beyond docs/43:
     std::string what;            // "turn 8a475262": the log line's start
-    std::vector<std::uint64_t> below;   // the fronts of the vehicles that give way to the truck (cells Ours); the others Theirs
+    // The fronts of the vehicles that give way to the truck (cells Ours) and of those that go in the order of arrival
+    // (Equal); the others Theirs.
+    std::vector<std::uint64_t> below,equal;
+    double waited_s=NAN;         // the truck stands waiting this long
     double stop_margin_m=2;      // StopPoint meaning: the front bumper stops this far before a line
     bool must_stop=false;        // a stop the truck keeps on its side (red light, stop sign before its stop, barrier): no creep
     std::uint64_t blocked_by=0;  // stage 1: no path around this standing vehicle; 0 none
     double blocked_s=NAN;        // the first s (EgoSweep::s) where the body would touch it
+    const SpeedDecision* previous=nullptr;
     Plan last=Plan::Go;          // the decision before (a Slow turns to Go only with SpeedSettings::slow_keep_s of slack)
 };
 
@@ -173,7 +176,7 @@ struct SpeedSettings {
     std::array<double,3> slow_fraction{.75,.5,.25};
     double slow_min_mps=1.0;
     double launch_delay_s=.75,launch_accel_mps2=.7;   // junction_yield's YieldProfile
-    double release_s=.5;                  // a Wait holds this long after its cells are gone
+    double release_s=.5,release_moving_s=1.5;   // a Wait holds this long after its cells are gone, standing and moving
     double slow_keep_s=.5;                // a Slow before: Go only with this much slack to every cell
     double blocked_back_m=2;              // Blocked: the reference point this far before the first touch
     double blocked_still_mps=.3;          // 43-1b: Blocked, a truck slower than this short of its line stays where it is
@@ -194,7 +197,12 @@ struct SpeedSettings {
     // Before the space, the truck goes first into a cell whose moving vehicle could still stop before it at this deceleration or
     // less (the header's first_by): the game's AI stops for the truck in its path (external: 1.62.3.3 measured 0.8-1.2 m/s^2 at a
     // roundabout). 0: off.
-    double first_yield_decel_mps2=1;
+    // From courtesy_from_s to courtesy_to_s of the truck waiting it rises to first_yield_decel_max_mps2.
+    double first_yield_decel_mps2=1,first_yield_decel_max_mps2=2,courtesy_from_s=5,courtesy_to_s=15;
+    double courtesy_mps2(double waited_s) const {
+        const double f=waited_s>courtesy_from_s?std::min(1.0,(waited_s-courtesy_from_s)/std::max(1e-9,courtesy_to_s-courtesy_from_s)):0.0;
+        return first_yield_decel_mps2+f*std::max(0.0,first_yield_decel_max_mps2-first_yield_decel_mps2);
+    }
 };
 
 // The truck's own decelerations above (its stops, Wait's limit, Slow's, the approach cap's) times factor
@@ -298,7 +306,7 @@ inline EgoNow ego_now(const EgoSweep& w,double s_now) {
 // (StConflict::contact_s). now (optional): the truck's body now; a moving hypothesis (a launch, a path) whose box
 // itself meets it before any cell gives no cells when its vehicle stands, or heads within follower_cos (its cosine)
 // of the part it meets: it cannot come to the space before the truck.
-std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below={},double contact_margin_m=.3,
+std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below={},const std::vector<std::uint64_t>& equal={},double contact_margin_m=.3,
                                             const EgoNow* now=nullptr,double follower_cos=.5);
 
 namespace detail {

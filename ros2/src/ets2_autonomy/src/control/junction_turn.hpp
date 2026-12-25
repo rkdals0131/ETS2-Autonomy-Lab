@@ -8,8 +8,10 @@
 //  - Speed: control/junction_speed.hpp's rule on the path's radius, every span up to cap_horizon_m ahead, each
 //    sqrt(v^2 + 2 decel d) at d metres before it.
 //  - Going (turn_conflicts): the bodies' sweep of the path, the traffic's predictions and the s-t decision
-//    (prediction/*.hpp). A vehicle on a flow the map puts below the path at the conflict point gives way to
-//    the truck, any other has priority. The nearest wait line, the lowest cap.
+//    (prediction/*.hpp), in the map's conflict zones on the lane and wherever a body leaves the lane. A vehicle on
+//    a flow the map puts below the path at the conflict point, or whose light is red, gives way to the truck; one
+//    of the same priority goes in the order of arrival (at a give way sign first); any other has priority. The wait
+//    is at the junction's stop position, or nearer when the body needs the space before. The nearest wait line, the lowest cap.
 #include "defaults.hpp"
 #include "junction_speed.hpp"
 #include "lane_gap.hpp"
@@ -43,7 +45,7 @@ using junction_geometry::Xy;
 
 // A junction event (contract C3): the followed path's span through a prefab, provider arc length,
 // the prefab's uid (hex, for the log) and the points where other flows meet the path there.
-struct Span {double s=0,s_end=0;std::string prefab;bool toll=false;std::shared_ptr<const std::vector<planning::Conflict>> conflicts;};
+struct Span {double s=0,s_end=0;std::string prefab;bool toll=false;std::shared_ptr<const std::vector<planning::Conflict>> conflicts;std::shared_ptr<const planning::Junction> junction;};
 
 inline bool in_toll_plaza(const std::vector<Span>& spans,double front,double rear) {
     return std::any_of(spans.begin(),spans.end(),[&](const Span& span) {
@@ -57,7 +59,9 @@ inline std::optional<Span> span_event(const nlohmann::json& e) {
     if(!e.contains("s") || !e.at("s").is_number() || !e.contains("s_end") || !e.at("s_end").is_number()) return std::nullopt;
     const double s=e.at("s").get<double>(),s_end=e.at("s_end").get<double>();
     if(!std::isfinite(s) || !std::isfinite(s_end) || s_end<s) return std::nullopt;
-    return Span{s,s_end,e.contains("prefab") && e.at("prefab").is_string()?e.at("prefab").get<std::string>():std::string()};
+    Span out{s,s_end,e.contains("prefab") && e.at("prefab").is_string()?e.at("prefab").get<std::string>():std::string()};
+    if(auto junction=planning::junction_event(e)) out.junction=std::make_shared<const planning::Junction>(std::move(*junction));
+    return out;
 }
 // The junction events of a lane file's events array, in s order.
 std::vector<Span> span_events(const nlohmann::json& events);
@@ -114,7 +118,7 @@ private:
 struct Settings {
     JunctionCapSettings cap;
     double cap_horizon_m=700;          // spans capped this far ahead of the reference point
-    double plan_ahead_m=100;           // a span is planned once its start is this close to the front bumper
+    double plan_ahead_m=150;           // a span is planned once its start is this close to the front bumper
     double near_m=60;                  // scene lines this close to the lane over the span are its space
     double fixed_m=3;                  // this close to the turn's stretch the choice of its outer side stays
     double outside_gain_m=.3;          // the outer side is used when it brings the bodies this much less over the edges
@@ -131,7 +135,7 @@ struct Settings {
     // behind the truck; until it nearly stands, crawl_still_mps, never forward again).
     double crawl_m=6,crawl_mps=3,crawl_profile_mps2=.5,crawl_hold_mps2=1.5,crawl_lag_s=.4,crawl_still_mps=.3;
     prediction::SweepOptions sweep;    // tolerance, wait_back_m (provider_s, offset, front_m, trailer are set per call)
-    prediction::PredictSettings predict;
+    prediction::PredictSettings predict{.predictor="intent"};
     prediction::SpeedSettings speed;
 };
 
@@ -155,6 +159,7 @@ struct Inputs {
     bool trailer=true;                 // a trailer is coupled
     bool must_stop=false;              // the stop line in force is one the truck keeps (red, stop sign, barrier): no creep
     std::string predictor;             // "velocity" | "line" | "intent" (drive_speed's turn_predictor); empty: Settings::predict's
+    const std::vector<planning::SemaphoreEntry>* signals=nullptr;   // the game's traffic lights now; nullptr: unknown
     const prediction::PlannedPaths* planned=nullptr;    // intent: the AI's plans (TrafficState's E4)
 };
 
@@ -231,6 +236,8 @@ private:
         Span span;
         prediction::EgoSweep sweep;bool swept=false;double sweep_from=NAN,sweep_roll=NAN,sweep_own_from=INFINITY;Mark sweep_lane;size_t sweep_plans=0;
         uint64_t touched=0;double touched_s=NAN;   // the first standing vehicle its bodies meet
+        std::vector<prediction::SweepOptions::Zone> zones;Mark zone_lane;double stop_s=NAN;   // the map's zones and stop position, provider s
+        std::map<uint64_t,prediction::Right> rights;   // by the flows a vehicle was last matched to
         prediction::Interaction ia;
         prediction::SpeedDecision d;bool decided=false;
         bool crawl=false;              // the last metres to its Wait's or Blocked's line go with CrawlSpeed
@@ -269,7 +276,8 @@ private:
     std::vector<control::StandingVehicle> standing_beside(const LanePath& lane,const Span& span,const Inputs& in) const;
     void plan(const LanePath& lane,Turn& t,const Inputs& in,Frame& out);
     void plan_turns(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,Frame& out);
-    std::vector<uint64_t> below_us(const LanePath& lane,const Span& span,const Inputs& in) const;
+    void map_zones(const LanePath& lane,Conflict& c) const;
+    void update_rights(const LanePath& lane,Conflict& c,const Inputs& in) const;
     double last_follower_s(const LanePath& lane,const Inputs& in) const;
     void turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,bool look,Frame& out);
     void sweep_turn(const LanePath& lane,Conflict& c,double la,double end,const Inputs& in,Frame& out);

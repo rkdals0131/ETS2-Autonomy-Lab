@@ -50,8 +50,9 @@ struct DriveInput {
     double set_speed=0;
     bool preview_on=true,cap_on=true,paths_on=false,conflicts_on=false,make_room_on=false;
     double preview_deceleration=LimitPreviewSettings{}.deceleration_mps2;
-    std::string turn_predictor="velocity";
+    std::string turn_predictor;                                     // junction_turn::Inputs::predictor
     const prediction::PlannedPaths* planned=nullptr;
+    const std::vector<planning::SemaphoreEntry>* signals=nullptr;   // junction_turn::Inputs::signals
     bool direct=false;
     bool replay_pre_546c216=false; // Historical RoadMppi replay only.
     neural::Settings policy_settings;

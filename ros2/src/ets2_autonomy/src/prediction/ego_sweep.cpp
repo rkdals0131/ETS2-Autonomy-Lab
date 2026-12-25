@@ -184,6 +184,7 @@ EgoSweep ego_sweep(const LanePath& lane,const junction_geometry::Vehicle& vehicl
     std::vector<std::size_t> hint_t(tractor_points.size(),SIZE_MAX),hint_r(trailer_points.size(),SIZE_MAX);
     auto roll_set=set;roll_set.body_every_m=out.step_m;
     const double half=own_width/2;
+    std::vector<bool> waits;       // per station: a place to wait before
     const auto world=[](double x,double y,double ca,double sa,const Xy& b){return Xy{x+ca*b[0]-sa*b[1],y+sa*b[0]+ca*b[1]};};
     jd::roll(p,vehicle,roll_set,from_s,to_s,[&](std::size_t i,double x,double y,double ca,double sa,double hx,double hy,double cb,double sb) {
         Station st;
@@ -213,16 +214,21 @@ EgoSweep ego_sweep(const LanePath& lane,const junction_geometry::Vehicle& vehicl
         if(std::isfinite(counted)) {st.space=counted_space;st.side=std::int8_t(counted_side);}
         else if(worst>options.tolerance_m) {st.space=Space::OffRoad;st.side=std::int8_t(worst_side);}
         else {st.space=Space::Own;st.side=0;}
+        bool yields=false;
+        if(!others(st.space)) for(const auto& z:options.zones) if(st.s+out.front_m>z.from && st.s-out.rear_m<z.to) {st.zone=true;yields|=z.waits;}
+        if(st.zone) st.space=Space::Junction;
+        waits.push_back(others(st.space) && (!st.zone || yields));
         out.own_hint.push_back(std::uint32_t(jd::project(track,{x,y},track.index(st.s)).k/2));
         out.stations.push_back(st);
         if(std::isfinite(counted)) out.max_out_m=std::max(out.max_out_m,float(counted));
     },options.trailer?hitch_now:0.0);
-    for(const auto& st:out.stations) {
+    for(std::size_t i=0;i<out.stations.size();++i) {
+        const auto& st=out.stations[i];
         if(!std::isfinite(out.leave_s)) {
-            if(others(st.space)) {out.leave_s=st.s;out.leave_space=st.space;}
+            if(waits[i]) {out.leave_s=st.s;out.leave_space=st.space;}
             continue;
         }
-        if(st.out_m<=options.tolerance_m) {out.back_s=st.s;break;}
+        if(st.out_m<=options.tolerance_m && !st.zone) {out.back_s=st.s;break;}
     }
     if(std::isfinite(out.leave_s)) {
         out.wait_s=out.leave_s-options.wait_back_m;

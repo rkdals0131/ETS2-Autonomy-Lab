@@ -519,15 +519,9 @@ int main(int argc,char** argv) {
         // World::semaphores_reach_m 0), so no light is taken for one the game does not have.
         auto& semaphores=input.semaphores;Clock::time_point semaphores_time{};bool semaphores_received=false,semaphores_usable=false;
         auto ss=node_io::subscribe<ets2_msgs::msg::SemaphoreState>(*node,"/ets2/ground_truth/semaphores",rclcpp::QoS(1),[&](ets2_msgs::msg::SemaphoreState::SharedPtr m) {
-            semaphores.clear();semaphores_time=Clock::now();semaphores_received=true;semaphores_usable=false;
-            const auto n=m->prefab_uid.size();
-            if(!m->available || m->number.size()!=n || m->kind.size()!=n || m->state.size()!=n || m->time_remaining_s.size()!=n || m->green_s.size()!=n ||
-               m->amber_s.size()!=n || m->red_s.size()!=n || m->red_amber_s.size()!=n || m->cycle_s.size()!=n || m->offset_s.size()!=n) return;
-            semaphores_usable=true;
-            const bool placed=m->x.size()==n && m->y.size()==n,turned=placed && m->yaw.size()==n;
-            for(size_t i=0;i<n;++i)
-                semaphores.push_back({m->prefab_uid[i],m->number[i],m->kind[i],m->state[i],m->time_remaining_s[i],m->green_s[i],m->amber_s[i],
-                                      m->red_s[i],m->red_amber_s[i],m->cycle_s[i],m->offset_s[i],placed?m->x[i]:NAN,placed?m->y[i]:NAN,turned?m->yaw[i]:NAN});
+            auto entries=planning::semaphores_from_message(*m);
+            semaphores_time=Clock::now();semaphores_received=true;semaphores_usable=entries.has_value();
+            semaphores=entries?std::move(*entries):std::vector<planning::SemaphoreEntry>{};
         });
         auto status=node_io::advertise<ets2_msgs::msg::BehaviorStatus>(*node,"/ets2/planning/behavior",rclcpp::QoS(1));
         auto stop_point=node_io::advertise<ets2_msgs::msg::StopPoint>(*node,"/ets2/planning/stop",rclcpp::QoS(1));

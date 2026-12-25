@@ -193,11 +193,12 @@ SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const SpeedInputs
             d.text=head+ia.why;
         } else if(d.plan==Plan::Go || d.plan==Plan::Slow) {
             // Released: hold release_s, then go.
-            if(std::isfinite(ia.clear_since) && in.t-ia.clear_since<set.release_s && std::isfinite(ia.wait_s) && !d.inside) {
+            const double release=in.speed>=set.interaction.moving_mps?set.release_moving_s:set.release_s;
+            if(std::isfinite(ia.clear_since) && in.t-ia.clear_since<release && std::isfinite(ia.wait_s) && !d.inside) {
                 const double waited=ia.waited(in.t);
                 d.plan=Plan::Wait;d.wait_s=ia.wait_s;d.wait_line_s=line_of(ia.wait_s);d.cap_mps=INFINITY;
                 d.key="wait "+std::to_string(ia.other);   // the wait's key: no new line for the release
-                std::snprintf(text,sizeof text,"vehicle %llu gone, leaving in %.1f s (waited %.1f s)",(unsigned long long)ia.other,set.release_s-(in.t-ia.clear_since),waited);
+                std::snprintf(text,sizeof text,"vehicle %llu gone, leaving in %.1f s (waited %.1f s)",(unsigned long long)ia.other,release-(in.t-ia.clear_since),waited);
                 d.text=head+text;
             } else {
                 const double waited=ia.waited(in.t);

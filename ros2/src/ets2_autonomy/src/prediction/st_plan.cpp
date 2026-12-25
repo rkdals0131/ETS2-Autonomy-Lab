@@ -25,7 +25,7 @@ Envelope envelope(const SpeedInputs& in,double s1,double decel,double stop_s,dou
 
 namespace prediction {
 
-std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below,double contact_margin_m,
+std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const std::vector<std::uint64_t>& below,const std::vector<std::uint64_t>& equal,double contact_margin_m,
                                             const EgoNow* now,double follower_cos) {
     std::vector<StConflict> out;
     const double alongside_cos=std::cos(SceneSpace::aligned_deg*std::numbers::pi/180);
@@ -110,7 +110,7 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
             if(hit) {
                 if(!open) {
                     c=StConflict{};c.actor=h.actor;c.hypothesis=int(hi);c.source=h.source;c.space=space;
-                    c.front=a->front?a->front:a->id;c.right=std::find(below.begin(),below.end(),c.front)!=below.end()?Right::Ours:Right::Theirs;c.yields=h.yields;c.s_lo=lo;c.s_hi=hi_s;c.t_in=box.t;open=true;
+                    c.front=a->front?a->front:a->id;c.right=std::find(below.begin(),below.end(),c.front)!=below.end()?Right::Ours:std::find(equal.begin(),equal.end(),c.front)!=equal.end()?Right::Equal:Right::Theirs;c.yields=h.yields;c.s_lo=lo;c.s_hi=hi_s;c.t_in=box.t;open=true;
                 } else {c.s_lo=std::min(c.s_lo,lo);c.s_hi=std::max(c.s_hi,hi_s);}
                 last_t=box.t;
             } else close();
@@ -147,7 +147,7 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,const
 SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in,const SpeedSettings& set) {
     SpeedDecision d;
     const auto now=ego_now(w,in.s_now);
-    d.conflicts=st_conflicts(w,p,in.below,set.contact_margin_m,&now,std::cos(set.follower_heading_deg*std::numbers::pi/180));
+    d.conflicts=st_conflicts(w,p,in.below,in.equal,set.contact_margin_m,&now,std::cos(set.follower_heading_deg*std::numbers::pi/180));
     const std::string head=in.what.empty()?std::string():in.what+": ";
     char text[320];
     const double v0=std::max(0.0,std::isfinite(in.speed)?in.speed:0.0);
@@ -184,17 +184,22 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             const double v=a?std::max(0.0,a->speed):0.0;
             if(c.t_in>0 && v/(2*c.t_in)<=set.wait_max_decel_mps2) continue;
         }
+        if(c.right==Right::Equal && !staying(c)) {
+            const Actor* a=p.actor(c.actor);
+            if(a && !(a->speed>set.interaction.moving_mps)) continue;
+        }
         live.push_back(i);
     }
     d.live=live;
     // A moving vehicle, not accelerating, that could still stop before its cell (one with an end) at first_yield_decel_mps2
     // lets a truck already in the cell's range go first (the header's first_by).
-    if(set.first_yield_decel_mps2>0) for(const int i:live) {
+    const double courtesy=set.first_yield_decel_mps2>0?set.courtesy_mps2(in.waited_s):0;
+    if(courtesy>0) for(const int i:live) {
         auto& c=d.conflicts[std::size_t(i)];
         const Actor* a=p.actor(c.actor);
         if(!a || c.source==Source::Standing || !std::isfinite(c.t_out) || !(a->speed>set.interaction.moving_mps)
            || !(a->accel<=set.interaction.moving_accel_mps2)) continue;
-        c.first_by=c.t_in-c.margin_s-a->speed/(2*set.first_yield_decel_mps2)-set.launch_delay_s;
+        c.first_by=c.t_in-c.margin_s-a->speed/(2*courtesy)-set.launch_delay_s;
     }
     const auto goes_first=[&](const detail::Profile& pr,const StConflict& c) {return pr.reach(c.s_lo)<=c.first_by;};
     const bool has_leave=std::isfinite(w.leave_s);
@@ -203,7 +208,8 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     d.inside=in_space;
     // In the space, a truck that was stopping and slid at most hold_in_m in still stops, as soon as it can.
     const bool stopping_before=in.last==Plan::Wait || in.last==Plan::Blocked || in.last==Plan::Creep;
-    const bool hold=in_space && stopping_before && in.s_now<w.leave_s-set.inside_m+set.hold_in_m;
+    const bool stopping_inside=in.previous && in.previous->inside && in.previous->wait_s>w.leave_s;
+    const bool hold=in_space && stopping_before && !stopping_inside && in.s_now<w.leave_s-set.inside_m+set.hold_in_m;
     // A standing vehicle no path goes around: stage 1's (blocked_by), or a parked one, or one standing
     // standing_s, whose own box touches the path ahead (contact_s). In the space too: the truck stops before it
     // where it would rather not, not into it (a truck that slid in while stopping: where it can).
@@ -245,11 +251,18 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     const double stop_ref=std::isfinite(stop_s) && stop_s>=in.s_now-.5?stop_s:NAN;
     const auto env=detail::envelope(in,s_end+5,set.cap_decel_mps2,stop_ref,set.stop_decel_mps2);
     const double horizon=p.horizon_s>0?p.horizon_s:30;
-    const auto first_meeting=[&](const detail::Profile& pr) {
-        for(const int i:live) if(detail::meets(pr,d.conflicts[std::size_t(i)])) return i;
-        return -1;
-    };
     auto go=detail::drive(in.s_now,v0,horizon,set.dt_s,s_end,set.accel_mps2,INFINITY,[&](double,double s){return env.at(s);});
+    // In the order of arrival the truck, there first, goes first.
+    std::erase_if(live,[&](int i) {
+        const auto& c=d.conflicts[std::size_t(i)];
+        return c.right==Right::Equal && std::isfinite(c.t_out) && !(c.t_in<go.reach(c.s_lo));
+    });
+    d.live=live;
+    if(in.previous && in_space) {
+        for(auto& c:d.conflicts)
+            c.clearing=std::any_of(in.previous->conflicts.begin(),in.previous->conflicts.end(),
+                                   [&](const auto& old){return old.clearing && old.front==c.front;});
+    }
     if(in_space && !hold) {
         // A vehicle the path meets with no margin at all (grown boxes, no time margin), far enough ahead to stop
         // before it: stop before it, as soon as it can.
@@ -264,10 +277,12 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             // to stop in the space (drive4-road3: both stood), its stop in the swing is (drive4-rb: it stopped there
             // and the truck ran into it).
             const Actor* a=p.actor(c.actor);
-            if(!a || !(a->speed>=set.inside_moving_mps)) continue;
+            if(!a) continue;
+            const bool crossing=c.clearing && c.source!=Source::Standing && a->speed>0;
+            if(!crossing && !(a->speed>=set.inside_moving_mps)) continue;
             const bool braking=std::isfinite(a->accel) && a->accel<-set.inside_braking_mps2;
-            if(set.inside_yield_decel_mps2>0 && std::isfinite(c.t_in) && c.t_in>0 && a->speed*a->speed/(2*a->speed*c.t_in)<=set.inside_yield_decel_mps2) continue;
-            if(std::isfinite(c.t_out)?braking:!std::isfinite(c.contact_s)) continue;
+            if(!crossing && set.inside_yield_decel_mps2>0 && std::isfinite(c.t_in) && c.t_in>0 && a->speed*a->speed/(2*a->speed*c.t_in)<=set.inside_yield_decel_mps2) continue;
+            if(std::isfinite(c.t_out)?(braking && !crossing):!std::isfinite(c.contact_s)) continue;
             const double t0=go.reach(c.s_lo),t1=go.reach_past(c.s_hi);
             const bool meets=std::isfinite(t0)?t0<=c.t_out && t1>=c.t_in:!std::isfinite(c.t_out);
             if(meets && (hit<0 || c.s_lo<d.conflicts[std::size_t(hit)].s_lo)) hit=i;
@@ -320,15 +335,33 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     // The last point before the space; a truck that was stopping and slid a little in (hold): where it can stop.
     const double latest=hold?in.s_now+stopping:w.leave_s-set.inside_m;
     const bool can_stop=hold || !(in.s_now+stopping>latest+1e-6 && v0>.3);
-    int go_hit=first_meeting(go);
-    // Capped for the approach, a Go that comes after a cell is a Slow: not into the space before that cell is over
-    // while the truck can still stop before it (the Slow's rule below).
-    if(go_hit<0 && approach && can_stop) for(const int i:live) {
-        const auto& c=d.conflicts[std::size_t(i)];
-        if(goes_first(go,c)) continue;
-        const double end=c.t_out+c.margin_s;
-        if(go.reach(c.s_lo)>end && go.reach(latest)<end-1e-6) {go_hit=i;break;}
-    }
+    const bool crossing_entry=w.leave_space==Space::Junction;
+    const auto forbidden_departures=[&](const detail::Profile& pr,const StConflict& c,bool reserve) {
+        const double tin=pr.reach(c.s_lo),tout=pr.reach_past(c.s_hi);
+        if(!std::isfinite(tin)) return std::pair<double,double>{-INFINITY,std::isfinite(c.t_out)?-INFINITY:INFINITY};
+        const double before=std::max(c.t_in-c.margin_s-tout,c.first_by-tin);
+        double commit=tin;
+        if(reserve && can_stop && std::isfinite(c.t_out)) {
+            const double limit=c.s_lo-set.blocked_back_m;
+            const double enter=pr.reach(latest);
+            for(std::size_t k=0;k<pr.s.size();++k) {
+                const double v=pr.v[k];
+                if(pr.s[k]+v*v/(2*set.wait_max_decel_mps2)<limit) continue;
+                commit=std::min(tin,crossing_entry?std::max(enter,double(pr.t[k?k-1:0])):enter);
+                break;
+            }
+        }
+        return std::pair{before,c.t_out+c.margin_s-commit};
+    };
+    const auto first_meeting=[&](const detail::Profile& pr,bool reserve) {
+        for(const int i:live) {
+            const auto& c=d.conflicts[std::size_t(i)];
+            const auto [before,after]=forbidden_departures(pr,c,reserve);
+            if(before<0 && after>=0) return i;
+        }
+        return -1;
+    };
+    int go_hit=first_meeting(go,approach);
     // The nearest cell's slack (the log; a Slow before keeps on below slow_keep_s).
     double slack=INFINITY;int nearest=-1,first=-1;
     if(go_hit<0) for(const int i:live) {
@@ -339,7 +372,16 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
         const double sl=std::max(before,after);
         if(sl<slack) {slack=sl;nearest=i;}
     }
+    const auto watch_crossings=[&](const detail::Profile& pr) {
+        const double entry=pr.reach(latest);
+        for(const int i:live) {
+            auto& c=d.conflicts[std::size_t(i)];
+            const double end=c.t_out+c.margin_s;
+            c.clearing=entry<end && pr.reach(c.s_lo)>end;
+        }
+    };
     const auto go_decision=[&] {
+        if(crossing_entry && can_stop) watch_crossings(go);
         d.plan=Plan::Go;d.profile=sample(go);d.key="go";
         if(std::isfinite(approach_cap) && approach_cap<env.at(in.s_now)) {d.cap_mps=approach_cap;d.approach=true;}
         char cap[160]="";
@@ -384,7 +426,7 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     for(const double vk:speeds) {
         for(const double ak:set.slow_decel_mps2) {
             const auto held=detail::drive(in.s_now,v0,horizon,set.dt_s,s_end,set.accel_mps2,ak,[&](double,double s){return std::min(vk,env_at(s));});
-            if(first_meeting(held)>=0) continue;
+            if(first_meeting(held,true)>=0) continue;
             double release=0;
             for(const int i:live) {
                 const auto& c=d.conflicts[std::size_t(i)];
@@ -392,10 +434,8 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
             }
             const auto pr=detail::drive(in.s_now,v0,horizon,set.dt_s,s_end,set.accel_mps2,ak,
                                         [&](double t,double s){return t<release?std::min(vk,env_at(s)):env_at(s);});
-            if(first_meeting(pr)>=0) continue;
-            // Not into the space before the cells it comes after are over: a truck that can still stop before
-            // the space decides there (inside it no longer stops); one that cannot takes the slower profile.
-            if(can_stop && pr.reach(latest)<release-1e-6) continue;
+            if(first_meeting(pr,true)>=0) continue;
+            if(crossing_entry && can_stop) watch_crossings(pr);
             d.plan=Plan::Slow;d.cap_mps=std::min(vk,approach_cap);d.approach=approach_cap<vk;d.profile=sample(pr);d.deciding=go_hit;
             d.ego_in=pr.reach(gc.s_lo);d.ego_out=pr.reach_past(gc.s_hi);
             d.key="slow "+std::to_string(gc.front);
@@ -432,28 +472,23 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     const double a_stop=std::max(set.stop_decel_mps2,wait>in.s_now+.01?v0*v0/(2*(wait-in.s_now)):set.stop_decel_mps2);
     const auto to_wait=detail::drive(in.s_now,v0,horizon,set.dt_s,wait+.01,set.accel_mps2,INFINITY,
                                      [&](double,double s){return std::min(env.at(s),std::sqrt(2*a_stop*std::max(0.0,wait-s)));});
-    double arrive=0;
+    double arrive=to_wait.t.back();
     for(std::size_t k=0;k<to_wait.t.size();++k) if(to_wait.v[k]<=.05 && k>0) {arrive=to_wait.t[k];break;}
     const auto launch=detail::drive(wait,0,horizon+5,set.dt_s,s_end,set.accel_mps2,INFINITY,
                                     [&](double t,double s){return t<set.launch_delay_s?0.0:env.at(s);});
     // launch from rest: the delay is the profile's first launch_delay_s (target 0).
-    std::vector<std::array<double,2>> forbidden;
-    for(const int i:live) {
-        const auto& c=d.conflicts[std::size_t(i)];
-        const double tin=launch.reach(c.s_lo),tout=launch.reach_past(c.s_hi);
-        if(!std::isfinite(tin)) continue;
-        forbidden.push_back({std::max(c.t_in-c.margin_s-tout,c.first_by-tin),c.t_out+c.margin_s-tin});
-    }
+    std::vector<std::pair<double,double>> forbidden;
+    for(const int i:live) forbidden.push_back(forbidden_departures(launch,d.conflicts[std::size_t(i)],approach));
     double go_at=NAN;int blocking=go_hit;
     for(double T=std::ceil(arrive/set.grid_s)*set.grid_s;T<=horizon+1e-9;T+=set.grid_s) {
         bool ok=true;
-        for(std::size_t k=0;k<forbidden.size();++k) if(T>forbidden[k][0] && T<forbidden[k][1]) {ok=false;break;}
+        for(std::size_t k=0;k<forbidden.size();++k) if(T>forbidden[k].first && T<=forbidden[k].second) {ok=false;break;}
         if(ok) {go_at=T;break;}
     }
     // The cell that pushed the launch latest; the decision's cell is the one that blocked the Go.
     if(std::isfinite(go_at)) {
         double latest_end=-INFINITY;
-        for(std::size_t k=0;k<forbidden.size();++k) if(forbidden[k][1]<=go_at+1e-9 && forbidden[k][1]>latest_end && forbidden[k][1]>arrive) {latest_end=forbidden[k][1];blocking=live[k];}
+        for(std::size_t k=0;k<forbidden.size();++k) if(forbidden[k].second<=go_at+1e-9 && forbidden[k].second>latest_end && forbidden[k].second>arrive) {latest_end=forbidden[k].second;blocking=live[k];}
     }
     d.go_in_s=go_at;d.deciding=go_hit;
     d.ego_in=std::isfinite(go_at)?go_at+launch.reach(gc.s_lo):INFINITY;d.ego_out=std::isfinite(go_at)?go_at+launch.reach_past(gc.s_hi):INFINITY;

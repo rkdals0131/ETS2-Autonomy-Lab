@@ -8,6 +8,7 @@
 #include <ets2_msgs/msg/job_info.hpp>
 #include <ets2_msgs/msg/job_target.hpp>
 #include <ets2_msgs/msg/powertrain_state.hpp>
+#include <ets2_msgs/msg/semaphore_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
 #include <ets2_msgs/msg/trailer_state.hpp>
@@ -41,6 +42,7 @@ NODE_IO_SUBSCRIBE(ets2_msgs::msg::DriveState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::JobInfo)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::JobTarget)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::PowertrainState)
+NODE_IO_SUBSCRIBE(ets2_msgs::msg::SemaphoreState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::StopPoint)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::TrafficState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::TrailerState)

@@ -27,8 +27,12 @@
 // The station's space is that of its farthest point in someone else's space (SameWay, Oncoming,
 // Junction, Unknown), else of its farthest point out (OffRoad), else Own.
 //
-// leave_s: the first station with a point in someone else's space; back_s: the first one after it
-// with the whole body back in the band. The wait: the reference point wait_back_m before leave_s, as a StopPoint line (provider s, the front
+// A junction's conflict zone on the own lane (SweepOptions::zones: where the map has other flows cross or join it) is
+// someone else's space too while the body is in it (Junction), inside the lane's band as well. A zone whose flows all
+// give way to the truck gives cells but no place to wait.
+//
+// leave_s: the first station with a point in someone else's space, other than such a zone's; back_s: the first one after it
+// with the whole body back in the band and out of the zones. The wait: the reference point wait_back_m before leave_s, as a StopPoint line (provider s, the front
 // bumper stop_margin_m before it): wait_line_s.
 #include "control/junction_geometry.hpp"
 #include "control/path_following.hpp"
@@ -100,6 +104,7 @@ struct Station {
     float out_m=-INFINITY;       // largest distance outside the own lane's band (negative: inside)
     std::int8_t side=0;          // the side of that point: +1 left, -1 right, 0 inside
     Space space=Space::Own;      // where the body is out (the header's rule)
+    bool zone=false;             // Junction by a conflict zone alone: the body is in its own band
 };
 
 struct EgoSweep {
@@ -167,6 +172,9 @@ struct SweepOptions {
     double wait_back_m=2;
     bool trailer=true;                         // a trailer is coupled
     double tractor_margin_m=.35;               // tracking error allowance on the tractor
+    // A conflict zone's stretch of the own lane (lane distance); waits: a flow there does not give way to the truck.
+    struct Zone {double from=0,to=0;bool waits=true;bool operator==(const Zone&) const=default;};
+    std::vector<Zone> zones;
     junction_geometry::Settings path;          // headings (fit_half_m, curvature_window_m), trailer step, outline spacing
 };
 

@@ -1145,7 +1145,7 @@ void CitySim::plan_tick() {
         P.last_c9_change=y.junction?y.change:std::string();
     }
     // The AI's planned junction curves for the intent predictor (the nearest intent_vehicles, as the core).
-    if(cfg_.turn_predictor=="intent") {
+    if(cfg_.turn_predictor.empty() || cfg_.turn_predictor=="intent") {
         std::vector<std::pair<double,size_t>> order;
         for(size_t i=0;i<traffic_.vehicles.size();++i) {const auto b=traffic_.box(traffic_.vehicles[i]);order.push_back({std::hypot(b.x-x_,b.y-y_),i});}
         const size_t n=std::min(order.size(),cfg_.intent_vehicles);
@@ -1285,7 +1285,7 @@ void CitySim::control() {
     input.direct=cfg_.direct_control && has_policy() && !stack_turn_;
     input.pilot_mode=cfg_.direct_control;
     input.settings=P.obs.speed_settings;
-    input.map=P.map;input.planned=P.planned.get();
+    input.map=P.map;input.planned=P.planned.get();input.signals=&P.obs.semaphores;
     input.cap_on=cfg_.junction_cap;input.paths_on=cfg_.junction_paths;input.conflicts_on=cfg_.turn_conflicts;
     input.turn_predictor=cfg_.turn_predictor;input.preview_on=cfg_.limit_preview;
     input.make_room_on=drive_ && cfg_.make_room;

@@ -8,6 +8,7 @@
 // (SDK, through the relay), the relay's drive state and the truck's geometry, which stay.
 #include "kinematic_axles.hpp"
 #include "lane_gap.hpp"
+#include "planning/world.hpp"
 #include <builtin_interfaces/msg/time.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
 #include <ets2_msgs/msg/drive_state.hpp>
@@ -45,6 +46,8 @@ struct FrameInputs {
     double trailer_yaw=0;Clock::time_point trailer_time{};
     std::vector<TrafficObject> actors;bool traffic_received=false;Clock::time_point traffic_time{};
     builtin_interfaces::msg::Time traffic_stamp;
+    // The game's traffic lights and barriers near the truck, as last sent; none known without a usable message.
+    std::vector<planning::SemaphoreEntry> signals;Clock::time_point signals_time{};
     // The truck's geometry (/ets2/sensors/config, the relay's latched configuration: wheel
     // positions, steering axle) and the wheels' ground contact (SDK, /ets2/wheels/state), for
     // the rear point and wheelbase (kinematic_axles.hpp: a lowered lift axle moves them), and the

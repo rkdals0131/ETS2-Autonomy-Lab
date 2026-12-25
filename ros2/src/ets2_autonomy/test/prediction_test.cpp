@@ -385,7 +385,7 @@ TEST(SpeedDecision,AStandingVehicleHeldByTheTrailerDoesNotMakeItWait) {
     ASSERT_TRUE(now.valid && now.trailer_ok);
     const auto front=[&](double x) {
         auto actors=pr::actors_from({car(56,x,now.trailer.cy-now.trailer.hw-1-2.25,pi/2,0)},nullptr,0);
-        actors[0].stopped_s=5;
+        actors[0].stopped_s=2.5;
         return pr::decide(w,pr::predict(actors,pr::PredictContext{},pr::PredictSettings{}),in,set);
     };
     const auto held=front(now.trailer.cx);
@@ -738,4 +738,26 @@ TEST(SpeedDecision,AVehicleBrakingToAStopBeforeTheCellDoesNotMakeItWait) {
     EXPECT_NEAR(cc->t_in,5.5,1.0);
     EXPECT_EQ(cruise.plan,pr::Plan::Wait)<<cruise.text;
     EXPECT_EQ(decide(3.0,-1.6).plan,pr::Plan::Wait);
+}
+
+/// @brief 같은 지도 구역의 먼 교차 차량이 먼저 빠지면 출발하고 진입 뒤 실제로 시간이 겹치면 그 앞에서 멈춘다.
+TEST(SpeedDecision,StopsForTheCrossingRatherThanTheStartOfTheMapZone) {
+    const Case c;
+    pr::SweepOptions opts;
+    opts.zones.push_back({30,100,true});
+    const auto w=pr::ego_sweep(c.lane,junction_geometry::Vehicle{},0,&c.scene,0,150,.5,opts);
+    pr::SpeedInputs in;
+    in.s_now=w.wait_s;in.speed=0;in.caps={{0,8}};
+    const auto crossing=[&](double y) {
+        const auto p=pr::predict(pr::actors_from({car(31,75,y,-pi/2,4)},nullptr,0),{},{});
+        return pr::decide(w,p,in,{});
+    };
+    const auto early=crossing(24);
+    EXPECT_EQ(early.plan,pr::Plan::Go)<<early.text;
+    in.previous=&early;
+    in.s_now=40;in.speed=3;
+    const auto overlap=crossing(28);
+    EXPECT_TRUE(overlap.inside);
+    ASSERT_EQ(overlap.plan,pr::Plan::Wait)<<overlap.text;
+    EXPECT_LT(overlap.wait_s,75);
 }
