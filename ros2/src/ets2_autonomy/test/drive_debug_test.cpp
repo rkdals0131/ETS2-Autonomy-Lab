@@ -56,18 +56,6 @@ TEST(DriveDebug,WinnerWithTheMpcFollowsItsMode) {
     EXPECT_EQ(lead_kind(uint64_t(42)),LeadKind::Vehicle);
 }
 
-/// @brief 우회 정지선이 기존 정지선을 대체하면 최종 ACC 간격과 원래 간격, 정지할 거리를 구분한다.
-/// [구성요소 시험](../../../../docs/safety_basis.md#req-ets-port-obstacle)
-TEST(DriveDebug,ZoneHoldReplacesPlannerGap) {
-    Frame f;
-    f.zone_hold_m=15.;f.zone_override=true;f.previous_stop_gap=36.5;f.stop_line_gap=20.;
-    const auto line=to_json(f).at("speed").at("leads").at("stop_line");
-    EXPECT_EQ(line.at("source"),"zone_detour");
-    EXPECT_DOUBLE_EQ(line.at("gap").get<double>(),20.);
-    EXPECT_DOUBLE_EQ(line.at("previous_gap").get<double>(),36.5);
-    EXPECT_DOUBLE_EQ(line.at("zone_hold_m").get<double>(),15.);
-}
-
 /// @brief 현재 적용 중인 제어 사유와 수치만 기록
 TEST(DriveDebug,JsonCarriesTheReasonsRoundedAndOnlyWhatApplies) {
     auto f=full_frame();

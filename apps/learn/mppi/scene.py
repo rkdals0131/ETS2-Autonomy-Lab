@@ -1,7 +1,7 @@
 """Scenes for the zone MPPI: a straight lane, obstacle boxes, their 0.25 m world-aligned occupancy grid,
 and an exact clearance check of the rig's rectangles that does not use the grid or the circle cover.
 
-The synthetic toll checkpoint is the one of ros2 zone_planner_test.cpp: on the straight of the real
+The synthetic toll checkpoint is on the straight of the real
 toll lane (heading 119 deg), booth islands 1.5 m wide centred at lateral -8.25, -2.75, 2.75, 8.25 m
 (left +) from s 560 to 575, the middle booth blocked (s 563-567, +-1.5 m), a truck in the right booth
 (s 558-574, -6.75..-4.25 m). Kerbs line the road from the outer islands' outer faces (+-9.0 m) out.

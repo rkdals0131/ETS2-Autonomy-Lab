@@ -16,22 +16,6 @@ def write(stream, item):
     stream.write(json.dumps(item, separators=(",", ":"), allow_nan=False)+"\n")
 
 
-def grids(bag, out, messages):
-    """월드 좌표의 근거리 격자와 보존 반경 중심을 가져온다. 격자 셀은 원래 int8 순서다."""
-    ego = None
-    with (out/"near.bin").open("xb") as f:
-        for t, topic, m in messages(bag, "ground_truth/ego/pose perception/occupancy_near"):
-            if topic == "ground_truth/ego/pose":
-                ego = m.pose.position
-                continue
-            if ego is None:
-                continue
-            p, q = m.info.origin.position, m.info.origin.orientation
-            h = (t, m.info.width, m.info.height, p.x, p.y, 2*math.atan2(q.z, q.w), m.info.resolution, ego.x, ego.y)
-            f.write((json.dumps(h)+"\n").encode("ascii"))
-            f.write(np.asarray(m.data, dtype=np.int8).tobytes())
-
-
 def sampling_clock(turns, debug):
     """주기 시작과 송신을 구분한다. debug.frame_ms는 직전 주기에 걸린 시간이다."""
     sent = np.array([q["sent"] for _, q, *_ in turns], dtype=np.int64)
@@ -215,7 +199,6 @@ def observations(bag, frames, commands, out, messages, stamp):
             write(refs, ref)
             stats["ticks"] += 1
     traffic.close()
-    grids(bag, out, messages)
     print("관측 조립", stats, flush=True)
 
 
@@ -223,8 +206,8 @@ def classify(ref, actual):
     # 변경 구간은 명령의 일치 여부를 보지 않고 지도 가용성과 제어기 상태로 정한다.
     if not ref["has_map"]:
         return "missing_map"
-    if actual["zone"] is not None:
-        return "zone"
+    if actual["obstacle"]:
+        return "obstacle"
     if "vehicle_brake" in (actual["policy"] or {}):
         return "protect"
     if ref["lane"] and abs(ref["lateral"]) > ref["width"]/2:

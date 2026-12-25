@@ -60,7 +60,7 @@ inline std::optional<Answer> answer_from(const nlohmann::json& m,std::string& wh
     } catch(const std::exception& e) {why=std::string("unreadable: ")+e.what();return std::nullopt;}
 }
 
-enum class Why {Drives,Off,MakeRoom,ZoneDetour,NotDriveMode,ChildExit,NoAnswer,Invalid,Stale,AccOff,AccEmergency,LccOff,DriverSteering,AbsoluteSteering,NoSteeringFeedback,NoLane,TollPlaza};
+enum class Why {Drives,Off,MakeRoom,ObstacleStop,NotDriveMode,ChildExit,NoAnswer,Invalid,Stale,AccOff,AccEmergency,LccOff,DriverSteering,AbsoluteSteering,NoSteeringFeedback,NoLane,TollPlaza};
 inline const char* why_name(Why w) {
     switch(w) {
         case Why::TollPlaza: return "toll_plaza";
@@ -68,7 +68,7 @@ inline const char* why_name(Why w) {
         case Why::Drives: return "drives";
         case Why::Off: return "off";
         case Why::MakeRoom: return "make_room";
-        case Why::ZoneDetour: return "zone_detour";
+        case Why::ObstacleStop: return "obstacle_stop";
         case Why::NotDriveMode: return "planner_not_in_drive";
         case Why::ChildExit: return "child_exit";
         case Why::NoAnswer: return "no_answer";
@@ -88,21 +88,20 @@ inline const char* why_name(Why w) {
 // "start_failed" since the last "started" or answer; invalid: the last message was an answer that did not
 // parse (newer than the answer kept); acc_run: drive_speed's ACC runs this frame (armed, not taken back, the
 // autopilot's start done); lcc: the steering axis is armed and not taken back (LCC's own state, Search included, is
-// no reason: the neural policy steers itself); make_room, zone_detour: that maneuver drives the truck (it reverses or leaves the
-// lane, which the neural policy's forward lane branches do not).
+// no reason: the neural policy steers itself); make_room: that maneuver drives the truck (it reverses,
+// which the neural policy's forward lane branches do not); obstacle_stop: the ACC stops for an obstacle on the lane.
 struct Frame {
-    bool drive=false;bool make_room=false,zone_detour=false;bool answer=false;bool planner_drive=false;bool invalid=false;bool child_alive=true;double answer_age_s=INFINITY;
+    bool drive=false;bool make_room=false,obstacle_stop=false;bool answer=false;bool planner_drive=false;bool invalid=false;bool child_alive=true;double answer_age_s=INFINITY;
     bool acc_run=false,acc_emergency=false,toll_plaza=false;
     bool lcc=false,driver_steering=false,relative_steering=false,steering_feedback=false,no_lane=false;
 };
 struct Settings {double max_age_s=.3;};
 
 // The first reason in this order that the ACC and LCC drive, else Drives.
-inline Why gate(const Frame& f,const Settings& s,bool zone_hold=false) {
+inline Why gate(const Frame& f,const Settings& s) {
     if(!f.drive) return Why::Off;
     if(f.make_room) return Why::MakeRoom;
-    // 우회 기동을 시작하기 전에도 정지 요청은 ACC가 맡는다.
-    if(f.zone_detour || zone_hold) return Why::ZoneDetour;
+    if(f.obstacle_stop) return Why::ObstacleStop;
     if(f.toll_plaza) return Why::TollPlaza;
     if(f.no_lane) return Why::NoLane;
     if(!f.child_alive) return Why::ChildExit;

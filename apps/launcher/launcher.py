@@ -77,11 +77,11 @@ DEFAULT_ENGAGE = "autopilot"
 OFFSET_UNITS = {"percent": ("%", 50.0), "kmh": ("km/h", 30.0)}
 DEFAULT_OFFSET = {"percent": 10.0, "kmh": 10.0}
 # The choices file's values without a file or a valid value. The window shows only the offset; the rest
-# are set in the file (zone_detour: drive_speed's detour round obstacles in low-speed zones, only in the file).
+# are set in the file.
 DEFAULT_CHOICES = {"stops": True, "overtake_auto": True, "policy": "off", "junction_paths": True,
-                   "turn_conflicts": True, "yard_auto": True, "zone_detour": False, "engage": DEFAULT_ENGAGE,
+                   "turn_conflicts": True, "yard_auto": True, "engage": DEFAULT_ENGAGE,
                    "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"], "driving": "rules"}
-CHOICE_SWITCHES = ("stops", "overtake_auto", "junction_paths", "turn_conflicts", "yard_auto", "zone_detour")
+CHOICE_SWITCHES = ("stops", "overtake_auto", "junction_paths", "turn_conflicts", "yard_auto")
 # The relay's cadences, written into RELAY_CONFIG unless bridge.local.json sets them: the LiDAR range image
 # on range/compressed (lidar_range_hz while the truck moves, lidar_range_still_hz while it stands) and the
 # camera preview JPEGs (preview_hz while it moves, preview_still_hz while it stands).
@@ -285,8 +285,7 @@ def load_assist_choices(path=None):
     """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, destination, with turn signals at junctions, the toll booth's payment, the speed limit
     preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
     shadow, command), the wide junction turns and turn conflicts trials, the yard mode, the engage mode
-    (autopilot, cruise), the autopilot's offset (unit and value), who decides the driving and the zone
-    detour (file only).
+    (autopilot, cruise), the autopilot's offset (unit and value) and who decides the driving.
     DEFAULT_CHOICES without a readable
     file; a value of the wrong kind is the default."""
     choices = dict(DEFAULT_CHOICES)
@@ -449,9 +448,7 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
     switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its
     sign; drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
     slower through junction turns); with the trial switches the wide junction turns (junction_paths) and
-    the turn conflicts (turn_conflicts); with the zone_detour switch (launcher.local.json only) the detour
-    round obstacles in low-speed zones (zone_detour); with the network driving its controls
-    (neural_drive). The
+    the turn conflicts (turn_conflicts); with the network driving its controls (neural_drive). The
     autopilot with a yard library root: the yard mode (yard: the yard switch, on unless chosen off;
     yard_library; yard_game_version, the game's exe version, when known: drive_speed reads that folder,
     else the newest with a warning)."""
@@ -473,8 +470,6 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
         command += ["-p", "junction_paths:=true"]
     if choices.get("turn_conflicts"):
         command += ["-p", "turn_conflicts:=true"]
-    if choices.get("zone_detour"):
-        command += ["-p", "zone_detour:=true"]
     if neural_mode(choices) == "drive":
         command += ["-p", "neural_drive:=true"]
     if engage == "autopilot" and yard_library:

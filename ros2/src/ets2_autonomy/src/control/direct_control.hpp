@@ -108,7 +108,7 @@ private:
 };
 
 // The steering commands of one control cycle, in rising precedence: LCC's, a policy's own controls (direct), a
-// maneuver's (make room, zone detour). Only the highest one steps VirtualEps, and only once, since every
+// maneuver's (make room). Only the highest one steps VirtualEps, and only once, since every
 // VirtualEps::command call moves its rate-limited target.
 enum class SteerSource {None,Lcc,Direct,Maneuver};
 

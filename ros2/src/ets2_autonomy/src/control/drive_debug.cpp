@@ -24,14 +24,6 @@ nlohmann::json to_json(const Frame& f) {
     }
     if(std::isfinite(f.lane_end_gap)) {leads["lane_end"]={{"gap",num(f.lane_end_gap,1)}};if(f.lane_end_withheld) leads["lane_end"]["withheld"]=true;}
     if(std::isfinite(f.stop_line_gap)) {leads["stop_line"]={{"gap",num(f.stop_line_gap,1)}};if(f.stop_line_withheld) leads["stop_line"]["withheld"]=true;}
-    if(std::isfinite(f.zone_hold_m)) {
-        auto& line=leads["stop_line"];
-        line["zone_hold_m"]=num(f.zone_hold_m,2);
-        if(f.zone_override) {
-            line["source"]="zone_detour";
-            put(line,"previous_gap",f.previous_stop_gap,2);
-        }
-    }
     if(std::isfinite(f.curve_lead_gap)) {nlohmann::json cv={{"gap",num(f.curve_lead_gap,1)}};put(cv,"speed",f.curve_lead_speed,2);leads["curve"]=std::move(cv);}
     if(!leads.empty()) speed["leads"]=std::move(leads);
     put(speed,"stopped_lead_range_m",f.stopped_lead_range_m,1);
@@ -123,10 +115,6 @@ std::string winner_text(const Frame& f) {
         return "emergency ("+(f.lead==LeadKind::Vehicle?vehicle():f.lead==LeadKind::None?std::string("no lead"):std::string(lead_name(f.lead)))+")";
     if(f.winner=="lane_end") {
         std::snprintf(text,sizeof text,"lane end in %.0f m (path %lld revision %lld%s%s)",f.remaining_m,f.path_id,f.revision,f.end_reason.empty()?"":", ",f.end_reason.c_str());
-        return text;
-    }
-    if(f.winner=="stop_line" && f.zone_override) {
-        std::snprintf(text,sizeof text,"우회 대기 정지 위치까지 %.1f m",f.zone_hold_m);
         return text;
     }
     if(f.winner=="stop_line" && f.turn_wait) {

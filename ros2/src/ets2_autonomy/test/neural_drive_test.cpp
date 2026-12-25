@@ -220,11 +220,11 @@ TEST(NeuralDrive,ManeuversHandBack) {
     using W=neural::Why;
     auto f=driving();f.make_room=true;
     EXPECT_EQ(neural::gate(f,{}),W::MakeRoom);EXPECT_STREQ(neural::why_name(W::MakeRoom),"make_room");
-    f=driving();f.zone_detour=true;
-    EXPECT_EQ(neural::gate(f,{}),W::ZoneDetour);EXPECT_STREQ(neural::why_name(W::ZoneDetour),"zone_detour");
-    // The maneuver is named before the answer's problems: it drives whatever the neural policy's state.
+    f=driving();f.obstacle_stop=true;
+    EXPECT_EQ(neural::gate(f,{}),W::ObstacleStop);EXPECT_STREQ(neural::why_name(W::ObstacleStop),"obstacle_stop");
+    // The stop is named before the answer's problems: the ACC stops whatever the neural policy's state.
     f.child_alive=false;f.answer=false;
-    EXPECT_EQ(neural::gate(f,{}),W::ZoneDetour);
+    EXPECT_EQ(neural::gate(f,{}),W::ObstacleStop);
     f.drive=false;EXPECT_EQ(neural::gate(f,{}),W::Off);
 }
 
@@ -273,7 +273,7 @@ TEST(SteerCycle,HandBackAndManeuvers) {
     (void)cycle(eps,1.0,-1.0,std::nullopt);(void)cycle(eps,1.0,-1.0,std::nullopt);
     (void)cycle(eps,1.0,std::nullopt,std::nullopt);
     EXPECT_NEAR(eps.target,-one_step,1e-12);
-    // A maneuver that starts in a neural policy cycle (zone detour) steps alone: toward +1, to 0.
+    // A maneuver that starts in a neural policy cycle steps alone: toward +1, to 0.
     (void)cycle(eps,1.0,-1.0,1.0);
     EXPECT_NEAR(eps.target,0,1e-12);
     // The maneuver wins whatever order the commands come in; a second step in the cycle does nothing.

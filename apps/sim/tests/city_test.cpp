@@ -12,7 +12,6 @@
 #include "drive_speed/drive_adapter.hpp"
 #include <bit>
 #include "control/policy_drive.hpp"
-#include "planning/zone_detour.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -2024,9 +2023,8 @@ struct DriveScenario {
         objects.clear();
         if(changing) {
             in.ego_y=std::clamp((k-12)*.18,0.,3.75);
-            if(k>=55 && k<80) in.zone=[&](const auto&,const auto&) {
-                planning::ZoneRunnerOutput z;z.hold_s=core.lane->progress+40;return z;
-            };
+            if(k>=55 && k<80) core.stop_points.receive({uint64_t(core.lane->path_id),core.lane->progress+40,::stop_reason::obstacle},in.t);
+            if(k==80) core.stop_points.receive({},in.t);
             if(k>=110 && k<135) accel=-4;
             if(k>=145 && k<185) {in.map=nullptr;core.lane.reset();}
             if(k==185) core.lane=map.load(-1);
@@ -2054,7 +2052,7 @@ struct DriveScenario {
         if(changing) {
             if(k==10) CHECK(core.lane_change.request==-1 && out.debug.path_id==7);
             if(k==28) CHECK(out.debug.path_id==6);
-            if(k==60) CHECK(out.why==neural::Why::ZoneDetour && !(out.request>0));
+            if(k==60) CHECK(out.why==neural::Why::ObstacleStop && !(out.request>0));
             if(k==101) CHECK(out.why==neural::Why::Stale);
             if(k==125) CHECK(out.request==-4 && out.command.brake>0);
             if(k==160) CHECK(out.lcc==Lcc::Search && out.debug.path_id==0 && out.why==neural::Why::Drives);
@@ -2274,11 +2272,8 @@ void CityIdleCreep() {
     CHECK(brake && v==0 && x<9);
 }
 
-// 26.5 km/h에서 우회 준비 거리보다 가까운 장애물을 발견해도 정상 제동하고 대기 중 재출발하지 않는다.
-void approach_zone(double planner_stop_m) {
-    planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.first_s=38.6;
-    planning::ZoneDetour zone;
-    planning::ZoneDetourInput z;z.enabled=true;z.zone.inside=true;z.sweep=&sweep;
+// 26.5 km/h에서 앞의 장애물 정지 위치에 정상 제동으로 서고, 정책이 가속을 요청해도 다시 출발하지 않는다.
+void approach_obstacle(double planner_stop_m) {
     AccMpc acc;StopPointBrake stop;
     sim::Powertrain plant;
     double v=26.5/3.6,a=0,x=0;
@@ -2288,11 +2283,6 @@ void approach_zone(double planner_stop_m) {
     bool braking=false;
     for(int i=0;i<1000;++i) {
         const double t=i*.02;
-        z.t_s=z.sweep_t_s=t;z.speed_mps=v;z.s_now=x;z.planner_hold_m=planner_stop_m-x;
-        const auto decision=zone.decide(z);
-        CHECK(decision.call==planning::ZoneCall::Hold || decision.call==planning::ZoneCall::Plan);
-        if(!i) CHECK_NEAR(decision.hold_m,planner_stop_m,1e-8);
-        CHECK(decision.hold_m>=0 && x+decision.hold_m<=38.6-z.margin_m);
         const int64_t ns=1000000000LL+i*20000000LL;
         neural::receive_policy(state,answer,{0,0,0},ns);
         neural::Frame f;f.drive=f.acc_run=f.lcc=f.relative_steering=f.steering_feedback=true;
@@ -2300,9 +2290,10 @@ void approach_zone(double planner_stop_m) {
             CHECK(direct.select(f,state,ns,{})==neural::Why::Drives);
             CHECK_NEAR(direct.now->accel,.73,1e-6);
         }
-        CHECK(direct.select(f,state,ns,{},true)==neural::Why::ZoneDetour && !direct.now);
+        f.obstacle_stop=true;
+        CHECK(direct.select(f,state,ns,{})==neural::Why::ObstacleStop && !direct.now);
         AccMpc::Input in;in.enable=true;in.ego_speed_mps=v;in.ego_accel_mps2=a;in.set_speed_mps=15;
-        in.lead_valid=true;in.lead_gap_m=stop_line_lead(decision.hold_m+4.658+2,4.658,2).gap;
+        in.lead_valid=true;in.lead_gap_m=stop_line_lead(planner_stop_m-x+4.658+2,4.658,2).gap;
         plant.feedback(in,0);
         in.accel_request_mps2=stop.update(true,in.lead_gap_m,v,2,acc.output().a_des_mps2,false,AccMpc::comfort_decel_mps2);
         const auto& out=acc.update(in,t);
@@ -2317,9 +2308,9 @@ void approach_zone(double planner_stop_m) {
 }
 
 void CityZoneHold() {
-    approach_zone(34.5);
+    approach_obstacle(34.5);
     // 실주행 디버그의 36.5 m는 ACC가 받는 가상 앞차 간격이므로 정차 간격을 제외한다.
-    approach_zone(36.5-acc_standstill_gap_m);
+    approach_obstacle(36.5-acc_standstill_gap_m);
 }
 
 // 48 ms 지연의 소비 시각, 가상 작업 중 교체된 장면과 300 ms 경계를 넘긴 응답을 확인한다.

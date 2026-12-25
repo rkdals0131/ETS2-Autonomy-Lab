@@ -66,10 +66,9 @@ struct DriveEpoch {
     autopilot::Target pilot{};
     autopilot::ArrivalAt arrival_at;
     MakeRoom make_room;
-    std::optional<Maneuver> room,zone_drive;
+    std::optional<Maneuver> room;
     bool toll_plaza=false;
-    double zone_hold_s=NAN;
-    uint32_t zone_up=0,zone_up_base=0,room_reverse=0,room_up=0,room_reverse_base=0,room_up_base=0;
+    uint32_t room_reverse=0,room_up=0,room_reverse_base=0,room_up_base=0;
     bool pilot_started=false,no_move_said=false;
     std::optional<Clock::time_point> lane_wait_since,no_move_since;
     std::string file_problem;
@@ -88,7 +87,7 @@ struct DriveEpoch {
     LaneMerge::Reference decided(const DriveCore& owner,double s,bool neural_ref_on) const;
     LaneMerge::Reference reference(const DriveCore& owner,double s,double window_m,bool neural_ref_on) const;
     void maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,SteerCycle& steer_cycle,
-                   const std::array<double,2>& rear,bool start_done,double stopping_mps2,double planner_hold_m);
+                   const std::array<double,2>& rear,bool start_done);
     DriveOutput tick(DriveCore& owner,const DriveInput& frame);
 };
 
@@ -314,9 +313,8 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
 }
 
 void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput& result,std::ostream& log,SteerCycle& steer_cycle,
-                           const std::array<double,2>& rear,bool start_done,double stopping_mps2,double planner_hold_m) {
+                           const std::array<double,2>& rear,bool start_done) {
     auto& lane=owner.lane;
-    const auto& stop_points=owner.stop_points;
     const auto& junction=result.junction;
     const auto* settings=&frame.settings;
     const auto& parking_brake=frame.parking_brake;
@@ -366,57 +364,6 @@ void DriveEpoch::maneuvers(DriveCore& owner,const DriveInput& frame,DriveOutput&
             if(control::maneuver_final(room->state())) {make_room.finished(frame.ego_x,frame.ego_y);result.reverse_end=room->state();}
         }
         command.gear_up_presses+=room_up;command.gear_reverse_presses=room_reverse;
-    }
-    zone_hold_s=NAN;
-    if(frame.pilot_mode && start_done && frame.zone) {
-        const bool trailer=frame.trailer;
-        const double hitch=trailer?frame.hitch:NAN;
-        const double v=frame.speed;
-        const double applied=std::isfinite(frame.steering_applied)?frame.steering_applied:0;
-        const bool holding=stop_points.active() && stop_points.stop().reason==::stop_reason::obstacle;
-        const auto rig=frame.rig;
-        planning::ZoneRunnerInput zi;
-        zi.t_s=frame.zone_t;zi.enabled=lane!=nullptr;zi.zone=planning::low_speed_zone_from_stop(frame.zone_everywhere,holding);
-        zi.x=frame.ego_x;zi.y=frame.ego_y;zi.yaw=frame.ego_yaw;zi.hitch=hitch;zi.front_rad=applied*rig.front_per_unit;zi.speed_mps=v;
-        if(lane) {
-            for(const auto& p:lane->points) if(p.s>=lane->progress-40 && p.s<=lane->progress+200) {
-                if(zi.lane.empty()) zi.lane_s0=p.s;
-                zi.lane.push_back({p.x,p.y});
-            }
-        }
-        zi.decel_mps2=stopping_mps2;zi.margin_m=settings->stop_margin_m;
-        zi.planner_hold_m=planner_hold_m;
-        zi.actors=frame.actors;
-        zi.driving=(zone_drive && zone_drive->controlling()) || (room && room->controlling());
-        zi.barrier_stop=toll_plaza || (stop_points.active() && stop_points.stop().reason==::stop_reason::barrier);
-        auto zo=frame.zone(rig,zi);
-        for(const auto& l:zo.log) log<<l<<'\n';
-        zone_hold_s=zo.hold_s;
-        if(zo.drive && !zi.barrier_stop) {
-            control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
-            zone_drive.emplace(rig,ms);
-            if(const auto problem=zone_drive->set(*zo.drive);!problem.empty()) {log<<"Zone detour: trajectory refused: "<<problem<<'\n';zone_drive.reset();}
-            else zone_up_base=zone_up;
-        }
-        if(!zo.handover.empty() && !(zone_drive && zone_drive->controlling())) {
-            for(const auto& line:park.update(session_t,true,parking_brake,"zone detour: "+zo.handover)) log<<line<<'\n';
-            if(park.done()) {
-                log<<"Autopilot: zone detour: "<<zo.handover<<"; stopped: control released, the driver takes over"<<'\n';
-                result.release="autopilot_zone_detour";result.detail=zo.handover;return;
-            }
-        }
-        if(zone_drive && zone_drive->controlling()) {
-            if(const auto who=planning::vehicle_on_path(zone_drive->trajectory(),zone_drive->report().remaining_m>0?zone_drive->trajectory().points.back().s_m-zone_drive->report().remaining_m:0,25,frame.actors,1.0))
-                zone_drive->cancel("vehicle "+std::to_string(who)+" on the detour");
-            const auto mo=execute(*zone_drive);
-            for(const auto& l:mo.log) log<<"Zone detour: "<<l<<'\n';
-            zone_up=zone_up_base+mo.gear_up_presses;
-            if(control::maneuver_final(zone_drive->state())) {
-                log<<"Zone detour: "<<control::to_string(zone_drive->state())<<(zone_drive->reason().empty()?"":" ("+zone_drive->reason()+")")<<'\n';
-                result.zone_ended=zone_drive->state()==control::ManeuverState::Done;
-            }
-        }
-        command.gear_up_presses+=zone_up;
     }
 }
 
@@ -469,7 +416,6 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             frame.map->limits(lane_side,lane->path_id,limit_events,owner.start_limit);
         }
     };
-    const double stopping_mps2=settings->stopping_deceleration_mps2*rig_brake_factor(mass_prior_kg);
     const auto style=driving_style::at_mass(style_values(*settings),driving_style::rig_mass_kg(mass_prior_kg,acc_mpc.output().mass_kg));
     const double style_lateral=driving_style::curve_lateral(style,frame.trailer);
     // The driver's steering overrides LCC (the loader passes it alone); LCC resumes 0.5 s
@@ -529,7 +475,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     auto& junction=result.junction;
     const bool cap_on=frame.cap_on,paths_on=frame.paths_on,conflicts_on=frame.conflicts_on;
     toll_plaza=false;
-    if(lane && (cap_on || paths_on || conflicts_on || neural_drive || frame.zone)) {
+    if(lane && (cap_on || paths_on || conflicts_on || neural_drive)) {
         if(frame.map && (session_t>=next_junction_read || lane->path_id!=junction_events_path)) {
             next_junction_read=session_t+.25;junction_events_path=lane->path_id;
             junction_events=frame.map->spans(lane_side,lane->path_id);
@@ -768,18 +714,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         if(frame.virtual_lead_range_m>0 && line_ahead>frame.virtual_lead_range_m) result.dropped_far=true;
         else if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
     }
-    const bool zone_holding=lane_frame && acc && std::isfinite(zone_hold_s);
-    bool zone_override=false;
-    if(zone_holding) {
-        const double hold_remaining=std::max(0.,zone_hold_s-lane->progress);
-        const double line_ahead=hold_remaining+front_offset+settings->stop_margin_m;
-        const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
-        dbg.zone_hold_m=hold_remaining;
-        if(line.gap<lead_gap) {
-            dbg.previous_stop_gap=dbg.stop_line_gap;dbg.stop_line_gap=line.gap;zone_override=true;dbg.zone_override=true;
-            lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;
-        }
-    }
+    const bool obstacle_holding=lane_frame && acc && obstacle_in_force && !obstacle_released.drop;
     if(stop_points.active()) {
         const auto& point=stop_points.stop();
         dbg.stop=true;dbg.stop_reason=point.reason;dbg.stop_prefab=point.prefab_uid;dbg.stop_number=point.number;dbg.stop_path_id=point.path_id;
@@ -911,7 +846,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
     if(lead_id && std::isfinite(lead_gap) && std::isfinite(lead_speed))
         lead={true,*lead_id,lead_combination,lead_gap,lead_speed,vehicle.valid && vehicle.id==*lead_id?vehicle.accel_mps2:0};
     last_lead=lead;
-    const bool at_destination_stop=!zone_override && lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==stop_reason::destination;
+    const bool at_destination_stop=lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==stop_reason::destination;
     const bool at_lane_end=lead_id==lane_end_id && lane;
     // The neural policy (control/neural_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
     const auto& neural_now=direct.now;
@@ -920,15 +855,15 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         neural::Frame f;
         // LCC search alone is normal, including the policy's all-zero stop.
         // Settle on the provider's path before the lanes fan out. The
-        // obstacle/zone detour guard remains limited to the plaza itself.
+        // obstacle stop guard remains limited to the plaza itself.
         f.toll_plaza=toll_plaza || (lane && !lane_change.changing &&
             lane->approaching_booth(lane->provider_s(lane->progress)+front_offset));
         f.no_lane=lost_policy_road;
         f.drive=true;f.make_room=room && room->controlling();
-        f.zone_detour=zone_drive && zone_drive->controlling();
+        f.obstacle_stop=obstacle_holding;
         f.acc_run=acc_run;f.acc_emergency=acc_mpc.output().mode==AccMpc::Emergency;
         f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.steering_applied);
-        const auto why=direct.select(f,neural_state,now_ns,neural_settings,zone_holding);
+        const auto why=direct.select(f,neural_state,now_ns,neural_settings);
         const std::string branch=f.answer?neural_state.answer->branch:std::string();
         if(changed(why)) {
             if(neural_now) log<<"Neural policy drives: branch "<<branch<<", answer "<<std::lround(f.answer_age_s*1000)<<" ms old"<<'\n';
@@ -980,7 +915,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             log<<"ACC resume: "<<release.why<<" (stopped "<<std::lround(release.gap_stop*10)/10.0<<" m behind it)"<<'\n';
             dbg.resume=release.why;
         }
-        in.resume=!zone_holding && ((std::isfinite(frame.throttle_manual) && frame.throttle_manual>.2) || stop_frame.resume || release.resume);
+        in.resume=(std::isfinite(frame.throttle_manual) && frame.throttle_manual>.2) || stop_frame.resume || release.resume;
         in.accel_max_mps2=style.accel_mps2;
         // Falling back to a gap has to end before the lane beside does: the comfortable braking of a curve.
         in.set_speed_brakes=lane_change.making_gap;
@@ -991,7 +926,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         if(neural_now) {
             // 유효한 신호 정지선으로 HOLD 중이면 정책의 양의 요청만으로 출발하지 않는다.
             // 신호 해제나 운전자 입력으로 들어온 재출발 요청은 보존한다.
-            const bool signal_hold=acc_mode_last==AccMpc::Hold && !in.resume && !zone_override &&
+            const bool signal_hold=acc_mode_last==AccMpc::Hold && !in.resume &&
                 lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==stop_reason::traffic_light;
             const auto adjusted=neural::request(in,*neural_now,acc_mode_last,dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,
                 pilot_mode && acc_run && (at_destination_stop || at_lane_end),clead_active?&clead:nullptr,
@@ -1036,7 +971,7 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         // A non-finite MPC output: its state is lost and does not come back; the session ends
         // without sending this frame (the release follows; the last command sent was finite).
         if(acc_run && out.status==AccMpc::NonFinite) {log<<"ACC MPC output not finite; releasing control"<<'\n';return ending("acc_fault","ACC MPC output not finite");}
-        stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !zone_override);
+        stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id);
         const auto pedals=neural::actuators(out,acc_run,frame.axes&4);
         command.throttle=float(pedals.throttle);command.brake=float(pedals.brake);
         command.retarder_step=int8_t(pedals.retarder_step);command.engine_brake=pedals.engine_brake;
@@ -1088,13 +1023,12 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
         command.engine_presses=start_sequence.engine_presses;command.gear_up_presses=start_sequence.gear_up_presses;
         command.parking_brake_presses=start_sequence.parking_brake_presses+arrival.parking_brake_presses+park.parking_brake_presses;
     }
-    const double planner_hold_m=planner_line?line_ahead_m-front_offset-settings->stop_margin_m:NAN;
-    maneuvers(owner,frame,result,log,steer_cycle,rear,start_done,stopping_mps2,planner_hold_m);
+    maneuvers(owner,frame,result,log,steer_cycle,rear,start_done);
     if(!result.release.empty()) {result.log=log.str();return result;}
     if(const auto input=direct.step(steer_cycle,eps,frame.steering_applied,frame.speed,dt,eps_settings(*settings))) command.steering=float(*input);
-    // A detour that started this frame replaced the neural policy's command: the neural policy has handed back (the gate says so from the next frame).
-    if(neural_now && ((room && room->controlling()) || (zone_drive && zone_drive->controlling()))) {
-        const auto why=room && room->controlling()?neural::Why::MakeRoom:neural::Why::ZoneDetour;
+    // A maneuver that started this frame replaced the neural policy's command: the neural policy has handed back (the gate says so from the next frame).
+    if(neural_now && room && room->controlling()) {
+        const auto why=neural::Why::MakeRoom;
         direct.why=why;
         if(changed(why)) log<<"Neural policy does not drive: "<<neural::why_name(why)<<"; the maneuver drives"<<'\n';
         dbg.neural={{"why",neural::why_name(why)},{"age_s",dbg.neural.value("age_s",nlohmann::json())},{"branch",dbg.neural.value("branch","")}};

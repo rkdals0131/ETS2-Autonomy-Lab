@@ -1,7 +1,7 @@
 #pragma once
 // Low-speed zones: the places where the truck goes slowly among things that no map or GT data has
 // (toll plazas, barriers and gates, security checkpoints, company yards with their entrances and exits,
-// ports, the route's end). A local path may leave the lane there (drive_speed's zone detour), and on the
+// ports, the route's end). On the
 // followed lane's spans the truck keeps to the zone speed (zone_speed_cap, zone_speed_spans). No ROS here.
 //
 // What the stack knows of them, as a ZoneMap (zone_map):
@@ -15,7 +15,6 @@
 //
 // Use: build the map once per tick (zone_map), then ask for a place (zone_at: s on the followed lane,
 // NaN when the place is not on it, and x, y). A caller without a World fills ZoneMap's vectors itself.
-// The zone detour takes a LowSpeedZone (low_speed_zone with a map, low_speed_zone_from_stop without one).
 //
 // The zone speed (LowSpeedZoneSettings::speed_mps, 0 none) holds on the spans (barriers and gates; the yards
 // and the route's end are areas off the lane and have their own drives): the planner's speed cap for
@@ -170,25 +169,6 @@ inline std::optional<BarrierPlaza> barrier_plaza(const World& w,const LowSpeedZo
         if(front>=p.from_s && rear<=p.to_s) return p;
     }
     return std::nullopt;
-}
-
-// The zone detour's view (zone_detour.hpp): whether the truck is in a low-speed zone, and where the zone
-// ends on the followed lane (provider s; NaN unknown, an area's end is not on the lane).
-struct LowSpeedZone {
-    bool inside=false;
-    double end_s=NAN;
-};
-// From a map: the zone holding the truck's place (s on the map's lane, x, y), the end of a span holding it.
-inline LowSpeedZone low_speed_zone(const ZoneMap& m,double s,double x,double y) {
-    LowSpeedZone out;
-    out.inside=bool(zone_at(m,s,x,y));
-    if(std::isfinite(s)) for(const auto& z:m.spans) if(s>=z.from_s && s<=z.to_s) out.end_s=std::isfinite(out.end_s)?std::max(out.end_s,z.to_s):z.to_s;
-    return out;
-}
-// drive_speed's, without the map: forced (every place a zone), or the planner's obstacle stop in force (which
-// the planner puts in force wherever its line is reachable, obstacle_stop.hpp).
-inline LowSpeedZone low_speed_zone_from_stop(bool forced,bool obstacle_stop_in_force) {
-    return {forced || obstacle_stop_in_force,NAN};
 }
 
 } // namespace planning

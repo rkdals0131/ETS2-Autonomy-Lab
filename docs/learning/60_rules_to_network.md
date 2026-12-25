@@ -63,7 +63,7 @@ V3와 V4는 아직 바꾸지 않은 [코드](59_v4_architecture.md)와 [동결 �
 | 가속 요청의 변화율 | C++ `policy_drive.hpp` `RequestJerk`, `cruise.py` `plan`, 채점기의 저크 항 |
 | 좋은 주행의 점수 | `v3_teacher.py`, `v4.py`, `v4_train.py` `branch_return`, `v4_empty.py` `expert_targets`, `cruise.py` `prefer` |
 
-주차와 저속 구역 우회는 [하나의 Hybrid A* 탐색기](../../ros2/src/ets2_autonomy/src/planning/hybrid_search.hpp)를 쓴다. 주차면에 맞춰 서는 조건과 원래 차로에 복귀하는 조건은 각 계획기가 정한다.
+주차와 야드 주행은 [하나의 Hybrid A* 탐색기](../../ros2/src/ets2_autonomy/src/planning/hybrid_search.hpp)를 쓴다. 주차면에 맞춰 서는 조건은 야드 계획기가 정한다.
 
 커브 감속은 두 기능을 유지한다. 멀리서 보이는 커브는 속도 상한으로 일찍부터 부드럽게 감속하고, 차로 변경 뒤 갑자기 보이는 진입로는 가상 앞차로 더 강하게 감속한다. [녹화 진입로와 교차로 시험](../../ros2/src/ets2_autonomy/test/curve_lead_test.cpp)에서 두 상황을 구분한다.
 
@@ -157,7 +157,7 @@ V3와 V4는 아직 바꾸지 않은 [코드](59_v4_architecture.md)와 [동결 �
 | 교차로와 합류의 양보 [`junction_turn.cpp`](../../ros2/src/ets2_autonomy/src/control/junction_turn.cpp) | 양보 가속도 상한을 적용한다 | 신경망이 양보 여부와 합류 시점을 정한다 | 4 |
 | 좁은 회전 앞 대기 | 다른 흐름과 같은 가속도 상한을 쓴다 | 신경망이 양보한다 | 4 |
 | 추월과 경로 차로 변경 | 정책의 차로 선택이 대신한다 | 명령 만료 시에도 C++이 다음 차로를 고르지 않는다 | 4 |
-| 장애물, 구역 우회, 요금소, 야드 | C++가 운전한다 | 충돌 직전 제동, 차단기 앞 정지와 차로 없는 구역의 야드 탐색만 남긴다 | 4 |
+| 장애물, 요금소, 야드 | C++가 운전한다 | 충돌 직전 제동, 차단기 앞 정지와 차로 없는 구역의 야드 탐색만 남긴다 | 4 |
 
 기존 인계 처리도 4단계에 합친다. 명령이 만료되면 새 추종이나 추월을 계획하지 않고 고장 대응으로 감속해 정지한다. 3d에서 명령 누락과 복구를 시험한다. 정지와 복구가 불안정하면 전환을 미룬다. 룰베이스는 전환 전 비교용으로 따로 달린다.
 

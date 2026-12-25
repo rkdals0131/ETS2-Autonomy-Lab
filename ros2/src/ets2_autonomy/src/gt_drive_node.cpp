@@ -93,13 +93,7 @@ int GtDrive::run() {
     // make_room (default true; can be set while running): the autopilot reverses along the path it drove when
     // a vehicle waits in front of it at a turn (control/make_room.hpp).
     make_room_on=node->declare_parameter("make_room",true);
-    // zone_detour (default false): in a low-speed zone the autopilot holds before an obstacle the rig following the
-    // lane would touch and drives round it on a zone plan (planning/zone_detour_runner.hpp); zone_detour_everywhere
-    // takes every place for such a zone (planning/low_speed_zone.hpp).
-    zone_detour_on=node->declare_parameter("zone_detour",false);
-    zone_everywhere=node->declare_parameter("zone_detour_everywhere",false);
-    zone_clock_start=Clock::now();
-    drive_io::Subscription zone_grids;
+    drive_io::Subscription near_grids;
     // turn_predictor ("velocity", "line" or "intent"; default junction_turn's, velocity; can be set while
     // running): the turn conflicts' prediction of the traffic, straight on at each vehicle's velocity, along
     // the scene's lanes, or along the scene's lanes the game's plan for the vehicle runs on (the traffic's E4 arrays,
@@ -186,16 +180,15 @@ int GtDrive::run() {
     pad_press=PadPress(pad_combo?*pad_combo:PadCombo{});
     route_path=autopilot::route_file(initial.path_file);
     owner=controller_owner("speed");
-    // The zone detour's local map and the yard mode's obstacle cells from the occupancy node's near grid
-    // (world-aligned, the map's own cells; the node builds it only while it has a subscriber: this one, with the
-    // zone detour or the autopilot's yard library); the maps keep what lies around the truck's latest GT pose.
+    // The yard mode's obstacle cells from the occupancy node's near grid
+    // (world-aligned, the map's own cells; the node builds it only while it has a subscriber: this one, with
+    // the autopilot's yard library); the map keeps what lies around the truck's latest GT pose.
     const bool yard_grid_on=pilot_mode && !yard_root.empty();
-    if(zone_detour_on || yard_grid_on) zone_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
-        [&,yard_grid_on](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
+    if(yard_grid_on) near_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
+        [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
             const auto& o=m->info.origin.position;const double half=m->info.resolution/2;
             const auto f=perception::grid_frame(*m,live.pose_received?live.ego_x:o.x+m->info.width*half,live.pose_received?live.ego_y:o.y+m->info.height*half);
-            if(zone_detour_on) zone_runner.on_grid(f,zone_clock());
-            if(yard_grid_on) yard_grid(f,Clock::now());
+            yard_grid(f,Clock::now());
         });
     auto ds=drive_io::subscribe<ets2_msgs::msg::DriveState>(*node,"/ets2/drive/state",rclcpp::QoS(1),
         [&](ets2_msgs::msg::DriveState::SharedPtr value){live.drive=std::move(value);live.drive_time=Clock::now();});
@@ -406,7 +399,7 @@ int GtDrive::run() {
     // steer and accelerate in place of LCC and the ACC while they are fresh (neural_max_age_s), else the ACC and LCC
     // drive (control/neural_drive.hpp's gate, every change of the reason in the log). While the neural policy drives its planned path is
     // LCC's lane reference (the lane and a lane change's target stay LCC's, for the moment the neural policy hands back), make_room
-    // decides no reverse, and a zone detour or make_room maneuver that drives hands the neural policy back (make_room, zone_detour).
+    // decides no reverse. A make_room maneuver (make_room) or an obstacle stop in force (obstacle_stop) hands the neural policy back.
     neural_drive=node->declare_parameter("neural_drive",false);
     neural_settings.max_age_s=node->declare_parameter("neural_max_age_s",neural_settings.max_age_s);
     if(!std::isfinite(neural_settings.max_age_s) || neural_settings.max_age_s<=0) throw std::runtime_error("neural_max_age_s must be finite and positive");

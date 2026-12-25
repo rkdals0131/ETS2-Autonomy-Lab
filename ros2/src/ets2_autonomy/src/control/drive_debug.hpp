@@ -104,7 +104,6 @@ struct Frame {
     SpeedCaps caps;std::string winner;uint8_t acc_mode=0;
     LeadKind lead=LeadKind::None;
     std::optional<uint64_t> vehicle_id;double vehicle_gap=NAN,vehicle_speed=NAN;  // the nearest vehicle ahead (lead or not)
-    double zone_hold_m=NAN,previous_stop_gap=NAN;bool zone_override=false;
     double lane_end_gap=NAN,stop_line_gap=NAN,curve_lead_gap=NAN,curve_lead_speed=NAN;
     // P1-12 (acc_leads.hpp): the range a stopped lead goes to the MPC within, the leads placed but not
     // given for being stopped beyond it, and why drive_speed resumed out of HOLD this frame.

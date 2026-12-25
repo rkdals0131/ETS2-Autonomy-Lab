@@ -13,7 +13,6 @@ inline constexpr double already_driving=1;
 inline constexpr double rolling_back=-.5;
 inline constexpr double stop_sign=.3;
 inline constexpr double toll_payment=.3;
-inline constexpr double detour=.1;
 inline constexpr double make_room=.1;
 inline constexpr double trail_motion=.05;
 inline constexpr double junction_wait=.3;

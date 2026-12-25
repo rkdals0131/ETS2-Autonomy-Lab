@@ -387,7 +387,7 @@ def event_comparison(logs, episodes, policy=()):
                                              for u in updates]) if updates else None,
                 barrier=entries(["Stop in force: barrier" in s for s in planner if "Stop in force:" in s]),
                 activate_presses=sum("Activate press " in s for s in drive))
-    for why in ("acc_emergency", "zone_detour", "stale"):
+    for why in ("acc_emergency", "obstacle_stop", "stale"):
         game[why] = sum("Neural policy does not drive: "+why in s for s in drive)
     sil = collections.Counter()
     runs = 0

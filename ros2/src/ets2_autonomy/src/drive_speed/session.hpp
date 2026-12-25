@@ -10,7 +10,6 @@
 #include "control/planner_cap.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/stop_point.hpp"
-#include "planning/zone_detour_runner.hpp"
 #include "prediction/predict.hpp"
 #include <nav_msgs/msg/path.hpp>
 #include <array>
@@ -29,10 +28,6 @@ struct DriveSession : virtual DriveNode {
     std::atomic<double> preview_deceleration{LimitPreviewSettings{}.deceleration_mps2};
     // Junctions (control/junction_turn.hpp): junction_speed_cap, junction_paths, turn_conflicts, and make_room.
     std::atomic<bool> junction_cap_on{false},junction_paths_on{false},turn_conflicts_on{false},make_room_on{true};
-    // zone_detour, zone_detour_everywhere (planning/zone_detour_runner.hpp), on one clock (s since the start).
-    bool zone_detour_on=false,zone_everywhere=false;
-    Clock::time_point zone_clock_start{};
-    planning::ZoneDetourRunner zone_runner{control::RigModel{}};
     // turn_predictor: the index in turn_predictors.
     static constexpr std::array<const char*,3> turn_predictors{"velocity","line","intent"};
     std::atomic<int> turn_predictor{0};
@@ -65,7 +60,6 @@ struct DriveSession : virtual DriveNode {
 
     static int predictor_index(const std::string& name);
     static double clock_s();
-    double zone_clock() const;
     static std::string offset_text(const DrivingParameters& p);
     // One armed epoch. set_speed is the cruise speed in cruise mode (else the parameter).
     End session(double set_speed);

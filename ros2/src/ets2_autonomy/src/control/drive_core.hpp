@@ -16,7 +16,6 @@
 #include "control/rig_path.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/turn_signal.hpp"
-#include "planning/zone_detour_runner.hpp"
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -78,10 +77,6 @@ struct DriveInput {
     double engine_rpm=0,mass_prior_kg=0,throttle_applied=0,brake_applied=0;
     int gear=0,retarder_applied=-1;
     bool actuation_valid=false,gear_known=false;
-    // 비동기 작업자의 소유권과 대기는 어댑터에 있다.
-    bool zone_everywhere=false;
-    double zone_t=0;
-    std::function<planning::ZoneRunnerOutput(const RigModel&,const planning::ZoneRunnerInput&)> zone;
     double virtual_lead_range_m=0;
 };
 
@@ -96,7 +91,6 @@ struct DriveCommand {
 struct DriveOutput {
     DriveCommand command;
     std::string release,detail,log;
-    std::optional<bool> zone_ended;
     neural::Why why=neural::Why::Off;
     double age_s=INFINITY,request=NAN,direct_target=NAN;
     bool held=false;

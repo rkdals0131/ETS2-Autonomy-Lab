@@ -2,12 +2,12 @@
 // - /ets2/perception/occupancy (OccupancyGrid, world, ego-aligned 120 x 40 m, 0.5 m): -1
 //   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle or a
 //   raised GT barrier arm's band explains, 100 one they do not (a closed or closing arm too); the band
-//   of an arm the game has raised (opening, open; /ets2/ground_truth/semaphores) 0, so the zone
-//   detour's and the planner's maps (perception/local_map.hpp) forget the arm also where the LiDAR
+//   of an arm the game has raised (opening, open; /ets2/ground_truth/semaphores) 0, so the
+//   planner's and the yard mode's maps (perception/local_map.hpp) forget the arm also where the LiDAR
 //   does not see the ground;
 // - /ets2/perception/occupancy_near (OccupancyGrid, world-aligned, built only while it has subscribers):
 //   the same values in the near window (perception/occupancy.hpp Params::near_*), in the cells of the
-//   zone detour's local map (perception/local_map.hpp), -1 outside that window. Value 1 reports
+//   yard mode's local map (perception/local_map.hpp), -1 outside that window. Value 1 reports
 //   that later LiDAR rays cleared the previous obstacle voxels in that cell;
 // - /ets2/perception/obstacles (MarkerArray, Foxglove; built only while it has subscribers):
 //   unexplained obstacle points red, overhead

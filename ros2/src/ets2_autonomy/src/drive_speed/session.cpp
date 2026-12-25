@@ -46,8 +46,6 @@ int DriveSession::predictor_index(const std::string& name) {
 
 double DriveSession::clock_s() {return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();}
 
-double DriveSession::zone_clock() const {return std::chrono::duration<double>(Clock::now()-zone_clock_start).count();}
-
 std::string DriveSession::offset_text(const DrivingParameters& p) {
     std::ostringstream text;text<<"the limit";
     if(p.speed_offset_percent>0) text<<" +"<<p.speed_offset_percent<<" %";
@@ -217,17 +215,9 @@ End DriveSession::session(double set_speed) {
             if(input.gear_known) input.gear=frame.actuation->engine_gear;
             if(frame.actuation->displayed_gear_available) input.displayed_gear=frame.actuation->displayed_gear;
         }
-        if(zone_detour_on) {
-            input.zone_t=zone_clock();input.zone_everywhere=zone_everywhere;
-            input.zone=[&](const control::RigModel& rig,const planning::ZoneRunnerInput& zi) {
-                zone_runner.set_model(rig);
-                return zone_runner.step(zi);
-            };
-        }
         ets2_msgs::msg::DriveCommand command;
         auto out=drive_tick(road,input,command);
         if(!out.log.empty()) std::cout<<out.log<<std::flush;
-        if(out.zone_ended) zone_runner.detour_ended(*out.zone_ended);
         if(!out.release.empty()) return ending(End::Released,out.release.c_str(),out.detail);
         command.owner=owner;command.epoch=epoch;command.sequence=++sequence;command.sent_steady_ns=steady_ns();
         auto& dbg=out.debug;

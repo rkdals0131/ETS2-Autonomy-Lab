@@ -138,14 +138,9 @@ if(BUILD_TESTING)
   # The yard mode's real library check reads the provider's export (C8); skipped when it is absent.
   target_compile_definitions(drive_logic_test PRIVATE ETS2_YARD_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/recordings/yards"
     ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
-  ament_add_gtest(zone_planner_test test/zone_planner_test.cpp TIMEOUT 300 ENV ROS_DOMAIN_ID=74)
-  target_compile_features(zone_planner_test PRIVATE cxx_std_20)
-  target_include_directories(zone_planner_test PRIVATE src)
-  target_link_libraries(zone_planner_test nlohmann_json::nlohmann_json)
-  target_compile_definitions(zone_planner_test PRIVATE ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
 endif()
 foreach(target drive_speed hud occupancy map_files lateral_sim_test longitudinal_test occupancy_test lidar_input_test
-               disengage_log_test drive_rules_test drive_logic_test zone_planner_test)
+               disengage_log_test drive_rules_test drive_logic_test)
   if(TARGET ${target})
     target_link_libraries(${target} ets2_autonomy_core)
   endif()
@@ -161,7 +156,7 @@ endforeach()
 if(MSVC)
   foreach(target ets2_autonomy_core ets2_behavior drive_speed drive_hold hud planner occupancy map_files lateral_sim_test
                  control_latency_test longitudinal_test planning_test occupancy_test lidar_input_test disengage_log_test drive_rules_test drive_logic_test
-                 policy_test zone_planner_test)
+                 policy_test)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0)
     endif()

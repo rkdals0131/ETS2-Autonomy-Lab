@@ -14,10 +14,7 @@ struct Replay {
     fs::path folder;
     control::DriveCore core;
     control::DriveFiles lanes;
-    planning::ZoneDetourRunner zone{control::RigModel{}};
-    std::ifstream grid,answers;
-    Json header;
-    std::vector<int8_t> cells;
+    std::ifstream answers;
     neural::State policy;
     int answer=-1,epoch=-1;
     int64_t previous=0;
@@ -31,30 +28,10 @@ struct Replay {
     double signals_time=-INFINITY;
 
     Replay(const fs::path& source,const fs::path& scratch)
-        :folder(scratch),lanes((folder/"lane.json").string()),grid(source/"near.bin",std::ios::binary),
+        :folder(scratch),lanes((folder/"lane.json").string()),
          answers(source/"answers.jsonl") {
-        if(!grid || !answers) throw std::runtime_error("격자나 정책 응답을 열 수 없습니다");
-        next_header();
+        if(!answers) throw std::runtime_error("정책 응답을 열 수 없습니다");
     }
-    void next_header() {
-        std::string line;
-        header=std::getline(grid,line)?Json::parse(line):Json();
-    }
-    void integrate(double t) {
-        while(header.is_array() && header.at(0).get<double>()<=t) {
-            perception::GridFrame g;
-            g.nx=header.at(1);g.ny=header.at(2);
-            g.origin_x=header.at(3);g.origin_y=header.at(4);g.yaw=header.at(5);g.cell=header.at(6);
-            g.ego_x=header.at(7);g.ego_y=header.at(8);
-            cells.resize(size_t(g.nx)*g.ny);
-            if(!grid.read(reinterpret_cast<char*>(cells.data()),std::streamsize(cells.size())))
-                throw std::runtime_error("기록의 근거리 격자가 중간에 끝났습니다");
-            g.cells=cells;
-            zone.on_grid(g,header.at(0));
-            next_header();
-        }
-    }
-
     void update(const std::string& event,double t,const Json& r) {
         if(event=="map") {
             const auto side=r.at(0).get<std::string>();
@@ -95,7 +72,6 @@ struct Replay {
     }
 
     Json tick(double t,const Json& r,const char* mode,bool historical) {
-        integrate(t);
         const int next=r.at(mode);
         while(answer<next) {
             std::string line;
@@ -112,19 +88,7 @@ struct Replay {
         in.planned=&planned;if(t-signals_time<=.5) in.signals=&signals;
         in.settings.engage="autopilot";in.settings.speed_offset_percent=9;
         in.map=&lanes;
-        in.signal_t=in.zone_t=t;
-        // The neural policy gate says zone_detour for both a protective hold and a manoeuvre.
-        Json detour;
-        in.zone=[this,&detour](const control::RigModel& rig,const planning::ZoneRunnerInput& input) {
-            zone.set_model(rig);
-            auto result=zone.step(input);
-            if(result.call!=planning::ZoneCall::None || result.drive)
-                detour={{"call",planning::to_string(result.call)},{"barrier_stop",input.barrier_stop},
-                        {"trajectory_ready",result.drive.has_value()}};
-            // bag에는 작업자 완료 시각이 없다. 다음 tick에서 결과를 받을 수 있게 여기서 기다린다.
-            zone.wait_for_pending();
-            return result;
-        };
+        in.signal_t=t;
         in.speed=r.at("v");in.acceleration=r.at("a");in.engine_rpm=r.at("rpm");
         in.ego_x=r.at("x");in.ego_y=r.at("y");in.ego_z=r.at("z");in.ego_yaw=r.at("yaw");
         in.gear=r.at("gear");in.gear_known=true;in.displayed_gear=r.at("display").get<int>();
@@ -159,7 +123,6 @@ struct Replay {
         // 당시 drive_speed는 주기 시작 시각으로 ACC를 호출하고 송신 직전에 정책 나이를 계산했다.
         in.t=double(capture-started)*1e-9;in.dt=double(capture-previous)*1e-9;previous=capture;
         auto o=core.tick(in);
-        if(o.zone_ended) zone.detour_ended(*o.zone_ended);
         const auto& u=o.command;
         auto& prediction=o.debug.prediction;
         if(prediction.is_object()) prediction.erase("cost_ms");
@@ -170,7 +133,7 @@ struct Replay {
                 {"plan",o.junction.plan},{"prediction",prediction},{"progress",o.debug.provider_s},
                 {"set",o.pilot.mps},{"mode",o.acc.mode},{"a_des",o.acc.a_des_mps2},{"grade",o.grade},
                 {"steer",u.steering},{"throttle",u.throttle},{"brake",u.brake},{"ret",u.retarder_step},{"motor",u.engine_brake},
-                {"zone",o.debug.zone_hold_m},{"detour",detour},{"obstacle",core.stop_points.active() && core.stop_points.stop().reason==stop_reason::obstacle},
+                {"obstacle",core.stop_points.active() && core.stop_points.stop().reason==stop_reason::obstacle},
                 {"release",o.release},{"marker",answer},{"delivery_diff",r.at("delivered")!=r.at("logged")}};
     }
 };
