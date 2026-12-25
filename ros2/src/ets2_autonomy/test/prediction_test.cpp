@@ -737,13 +737,8 @@ TEST(SpeedDecision,AMovingVehicleAtTheHorizonsEndDoesNotStay) {
     EXPECT_TRUE(stays);
 }
 
-// 2026-12-11 01:19:11.2 (bag 20261211-010236-4a1fdefe), turn 5a100ce116c90001: vehicle 2463260767472 at 13.4 m/s braking at
-// 1.6 m/s^2 (GT acceleration since 4.4 s before), its heading cell in 5.5 s; the turn waited for it. Its present braking stops it
-// 13.4^2 / (2 * 1.6) = 56 m on, 13.4 * 5.5 = 74 m being where the cell begins, and in the GT it stood 18 m short of the truck's
-// path. Such a cell does not make the truck wait. The same vehicle not braking, or braking with the cell before its stop
-// (3.0 s: 40 m on), still does.
-/// @brief 충돌 구역 전에 멈출 차량에 불필요하게 양보하지 않음
-TEST(SpeedDecision,AVehicleBrakingToAStopBeforeTheCellDoesNotMakeItWait) {
+/// @brief 현재 감속으로는 충돌 지점 전에 멈춰도 등속 경로가 겹치면 기다리고, 실제로 비켜 서면 출발한다.
+TEST(SpeedDecision,BrakingBeforeTheCellIsNotAStop) {
     const Case c;
     const auto w=c.sweep();
     pr::SpeedSettings set;
@@ -753,13 +748,16 @@ TEST(SpeedDecision,AVehicleBrakingToAStopBeforeTheCellDoesNotMakeItWait) {
         return pr::decide(w,pr::predict(pr::actors_from({o},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
     };
     const auto braking=decide(5.5,-1.6);
-    EXPECT_EQ(braking.plan,pr::Plan::Go)<<braking.text;
+    EXPECT_EQ(braking.plan,pr::Plan::Wait)<<braking.text;
     const auto cruise=decide(5.5,0);
     const auto* cc=cell_of(cruise,2463260767472);
     ASSERT_NE(cc,nullptr)<<cruise.text;
     EXPECT_NEAR(cc->t_in,5.5,1.0);
     EXPECT_EQ(cruise.plan,pr::Plan::Wait)<<cruise.text;
     EXPECT_EQ(decide(3.0,-1.6).plan,pr::Plan::Wait);
+    auto stopped=pr::actors_from({cruising(2463260767472,arrive_x+18,0)},nullptr,0);
+    stopped.front().stopped_s=4;
+    EXPECT_EQ(pr::decide(w,pr::predict(stopped,{},{}),in,set).plan,pr::Plan::Go);
 }
 
 /// @brief 같은 지도 구역의 먼 교차 차량이 먼저 빠지면 출발하고 진입 뒤 실제로 시간이 겹치면 그 앞에서 멈춘다.
