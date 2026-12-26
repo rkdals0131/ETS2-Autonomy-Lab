@@ -11,8 +11,8 @@ from city_vec import CityVec
 from city_strips import ROOT
 
 sys.path.insert(0, str(ROOT/"apps/learn"))
-from traj import v3_stage5_branches as branches
-from traj.v3_driver import V3Driver
+from mppi import dynamics
+from traj import branching as branches
 
 
 def encounter(pool, event, area, style, folder):
@@ -90,7 +90,7 @@ def compare(driver, decoder, event, area, out):
                 actions = driver.collect()
                 paths = driver.result["paths"][0, :, :, :4].float().cpu().numpy()
                 angle = decoder.states(scene, actions.commands[0])[-1].numpy()
-                controls = np.stack((angle/branches.planner.WHEEL_PER_APPLIED,
+                controls = np.stack((angle/dynamics.WHEEL_PER_APPLIED,
                                      actions.commands[0,:, :, 1]), axis=-1).astype("f")
                 selected = int(actions.choice[0])
             elif scene["pose"] != start:
@@ -109,7 +109,7 @@ def compare(driver, decoder, event, area, out):
             with (dest/"post.jsonl").open() as f:
                 samples = list(map(json.loads, f))
             if samples:
-                value, reason = branches.data.Outcome({}, dest, samples).post(0.)
+                value, reason = branches.Outcome({}, dest, samples).post(0.)
             else:
                 value, reason = None, "no continuation"
             values.append(value)

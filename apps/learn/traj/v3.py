@@ -4,9 +4,9 @@ from torch import nn
 import torch.nn.functional as F
 
 from bev.agent_net import RelAttn, CrossAttnLayer, rel_edges, nearest
-from .v3_teacher import total_score, multi_exit, exit_credit
+from .scorer import total_score, multi_exit, exit_credit
 from . import scorer
-from mppi import planner as P
+from mppi import dynamics as P
 
 D, K, N, M, T = 128, 16, 12, 3, 16
 

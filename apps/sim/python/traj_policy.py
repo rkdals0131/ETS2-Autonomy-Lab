@@ -1,6 +1,6 @@
-"""실게임과 도시 SIL의 직접 제어 정책 실행기.
+"""녹화 재생과 도시 SIL의 신경망 실행기.
 
---v3 <체크포인트>로 신경망을 실행한다. --v3-teacher는 과거 학습 자료 생성용이다.
+--v3 <체크포인트>로 V4 또는 이전 V3 가중치를 불러온다.
 정책은 장면 기준 궤적과 조향·가속 요청을 함께 반환한다.
 """
 from __future__ import annotations
@@ -32,38 +32,17 @@ class Policy:
     lever of the chosen branch. At exit the solve times (median, p95, p99, max ms), the CUDA memory peak
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
-    def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
-                 v3_teacher=False, collect_rig=None, v3=None, v3_hybrid=False, v3_audit=False,
-                 v3_value_weight=None):
+    def __init__(self, *, v3, device="cuda", seed=0, log=None, sample_pipe=None, sample_log=None,
+                 v3_hybrid=False, v3_audit=False, v3_value_weight=None):
         t0 = time.perf_counter()
-        if not v3 and not v3_teacher:
-            raise ValueError("A checkpoint or explicit offline teacher is required")
         import torch
         torch.set_num_threads(1)
         self.torch = torch
-        if device == "cuda" and not torch.cuda.is_available():
-            device = "cpu"
-        if v3_teacher or collect_rig:
-            from mppi import planner as P
-            cfg = P.Config(samples=samples)
-            for key, value in (overrides or {}).items():
-                setattr(cfg, key, type(getattr(cfg, key))(value))
-        if v3:
-            if device != "cuda":
-                raise RuntimeError("V3Driver requires CUDA")
-            from traj.v3_driver import V3Driver
-            expert = P.RoadMppi(cfg, device=device, seed=seed) if collect_rig else None
-            self.planner = V3Driver(v3, v3_hybrid, v3_audit, expert, value_weight=v3_value_weight, commands=False)
-            self.planner.reset_episode(seed)
-        else:
-            self.planner = P.RoadMppi(cfg, device=device, seed=seed)
-        self.live_v3 = bool(v3 and not collect_rig)
-        self.collect_rig = collect_rig
-        if v3_teacher:
-            from traj.v3_teacher import Teacher
-            self.planner = Teacher(self.planner, seed)
-        if collect_rig:
-            self.start_writer(log)
+        if device != "cuda" or not torch.cuda.is_available():
+            raise RuntimeError("V3Driver requires CUDA")
+        from traj.v3_driver import V3Driver
+        self.planner = V3Driver(v3, v3_hybrid, v3_audit, value_weight=v3_value_weight, commands=False)
+        self.planner.reset_episode(seed)
         self.device = device
         self.ms = []
         self.open_log(log)
@@ -95,20 +74,13 @@ class Policy:
         self.log = gzip.open(log, "wt", encoding="utf-8", newline="\n", compresslevel=1) if log else None
         self.next_flush = time.perf_counter()+1.
 
-    def start_writer(self, log):
-        from traj.v3_collect import Writer
-        self.writer = Writer(Path(log).parent, self.collect_rig)
-        self.planner.record = self.writer.record
-
     def __call__(self, scene):
         t0 = time.perf_counter()
-        if self.collect_rig:
-            scene = self.writer.articulate(scene)
         answer = self.planner.solve(scene, self.preview)
         self.ms.append((time.perf_counter() - t0) * 1000)
         last = self.planner.last
         answer = {**answer, "branch": last["branch"], "solve_ms": round(self.ms[-1], 1)}
-        if self.live_v3 and self.log:
+        if self.log:
             answer.update(policy_log=self.log_name, policy_step=len(self.ms), choice=last["choice"])
         COUNTS["branch " + last["branch"]] += 1
         return answer
@@ -116,8 +88,7 @@ class Policy:
     def log_answer(self, scene):
         if self.log:
             row = {"t": scene.get("t"), **self.planner.last}
-            if self.live_v3:
-                row.update(self.planner.replay_record(), policy_step=len(self.ms))
+            row.update(self.planner.replay_record(), policy_step=len(self.ms))
             self.log.write(json.dumps(row, separators=(",", ":")) + "\n")
             now = time.perf_counter()
             if now >= self.next_flush:
@@ -125,8 +96,6 @@ class Policy:
                 self.next_flush = now+1.
 
     def summary(self):
-        if self.collect_rig:
-            self.writer.flush()
         if self.log:
             self.log.close()
         ms = np.asarray(self.ms[1:] or self.ms or [0.0])
@@ -144,8 +113,6 @@ class Policy:
 
     def reset_episode(self, args):
         self.planner.reset_episode(args.seed)
-        if self.collect_rig:
-            self.start_writer(args.log)
         if self.device == "cuda":
             self.torch.cuda.reset_peak_memory_stats()
         self.ms.clear()
@@ -192,35 +159,25 @@ def serve_episodes(args, view=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    policy = p.add_mutually_exclusive_group(required=True)
-    policy.add_argument("--v3-teacher", action="store_true", help="offline v3 multi-lane lattice with an MPPI candidate")
-    policy.add_argument("--v3", type=Path, help="CUDA V4 or archived V3 road model, RAW by default")
+    p.add_argument("--v3", type=Path, required=True, help="CUDA V4 or archived V3 road model, RAW by default")
     p.add_argument("--view", choices=("gui", "capture"))
     p.add_argument("--capture-frame", type=int, action="append", default=[])
     p.add_argument("--view-speed", type=float, default=1.)
     p.add_argument("--v3-hybrid", action="store_true")
     p.add_argument("--v3-value-weight", type=float)
     p.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
-    p.add_argument("--collect-rig", choices=("solo", "single", "double", "traffic", "traffic-solo", "traffic-single", "traffic-double"), help="write offline v3 supervision next to --log")
     p.add_argument("--device", default="cuda")
     p.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--sample-pipe", help=argparse.SUPPRESS)
     p.add_argument("--sample-log", help="record sampled paths to jsonl.gz at 5 Hz")
-    p.add_argument("--samples", type=int, default=2048)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log", default=None, help="each call's branch, branch costs, cost terms and times (jsonl.gz)")
-    p.add_argument("--set", default="", help="Config fields: name=value,name=value")
     p.add_argument("--dump", default=None)
     p.add_argument("--dump-level", type=int, choices=range(10), default=9)
     args = p.parse_args(argv)
-    if (args.v3_hybrid or args.v3_audit) and not args.v3:
-        p.error("--v3-hybrid and --v3-audit require --v3")
-    if args.collect_rig and (not (args.v3_teacher or args.v3) or args.v3_hybrid
-                                                  or not (args.log or args.serve)):
-        p.error("--collect-rig requires --v3-teacher or RAW --v3 and --log or --serve")
     if getattr(args, "view", None):
-        if not args.v3 or not args.log:
-            p.error("--view requires --v3 and --log")
+        if not args.log:
+            p.error("--view requires --log")
         from contextlib import ExitStack
         sys.path.insert(0, str(ROOT / "apps/sim"))
         from viewer.city import City
@@ -235,9 +192,8 @@ def main(argv=None):
 
 
 def make_policy(args):
-    overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
-    return Policy(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
-                  v3_teacher=args.v3_teacher, collect_rig=args.collect_rig, v3=args.v3,
+    return Policy(v3=args.v3, device=args.device, seed=args.seed, log=args.log,
+                  sample_pipe=args.sample_pipe, sample_log=args.sample_log,
                   v3_hybrid=args.v3_hybrid, v3_audit=args.v3_audit, v3_value_weight=args.v3_value_weight)
 
 

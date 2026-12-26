@@ -9,11 +9,10 @@ import time
 import numpy as np
 import torch
 
-from mppi import planner as P, road
-from . import road_teacher, scorer, v3, v3_teacher as teacher
+from mppi import dynamics as P, road
+from . import road_teacher, scorer, v3
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
-from .v3_road_data import decision_metrics
 from .v3_obs import CRUISE, DRIVING_WIDTH, History, WIDTH, observe, views
 
 
@@ -38,7 +37,8 @@ def required_lanes(o):
 
 def measured_edge(scene, w):
     """Current measured footprint against Step 0 road edges, independent of predicted paths."""
-    arrays = scorer.scoring_inputs(scene, teacher.GRID)
+    from .v3_teacher import GRID
+    arrays = scorer.scoring_inputs(scene, GRID)
     center, yaw, half = scorer.ego_boxes(np.zeros((1, 1, 4)), [0.], arrays)
     c, s = np.cos(yaw), np.sin(yaw)
     front = np.stack((c, s), -1)*half[:, :1]
@@ -51,6 +51,7 @@ def measured_edge(scene, w):
 
 def audit_metrics(w, labels, traj, choice):
     """배포와 배치 진단 모두에서 선택이 끝난 후보를 같은 교사 기준으로 집계한다."""
+    from .v3_road_data import decision_metrics
     safe = labels.safety[-K:]
     metrics = decision_metrics(safe, labels.score[-K:], choice)
     _, offset, *_ = road_teacher.project(w.pf, traj[:, :2])
@@ -267,13 +268,13 @@ class FrozenV3(V3):
 class V3Driver:
     """입력 행 순서와 독립적인 고정 배치. 요청 이력과 레버는 풀에서 읽고 제출한 뒤에만 갱신한다."""
 
-    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True, graph_rows=None, extended=True):
+    def __init__(self, checkpoint, hybrid=False, audit=False, value_weight=None, *, batch_size=1, commands=True, graph_rows=None, extended=True):
         size = batch_size
-        self.expert = expert
-        self.decoder = teacher.CoupledDecoder() if audit or expert else None
-        self.record = None
+        self.decoder = None
+        if audit:
+            from .v3_teacher import CoupledDecoder
+            self.decoder = CoupledDecoder()
         self.reset_episode(0)
-        self.audit = audit
         self.hybrid = hybrid
         self.value_weight = value_weight
         self.size = size
@@ -471,14 +472,9 @@ class V3Driver:
         self.previous = None
         self.last = {}
         self.intent = 0
-        self.rng = np.random.default_rng(seed)
-        if self.expert:
-            self.expert.reset_episode(seed)
 
     def warm(self):
         start = time.perf_counter()
-        if self.expert:
-            self.expert.warm()
         self.capture()
         return time.perf_counter()-start
 
@@ -566,20 +562,11 @@ class V3Driver:
         if preview is not None and preview.due(scene):
             preview.offer_scored(scene, self.result["paths"][0], self.result["scores"][0], torch.from_numpy(actions.traj[0]))
         if self.decoder:
+            from . import v3_teacher as teacher
             choice, traj, commands = int(actions.choice[0]), actions.traj[0], actions.commands[0]
             w = teacher.observe(self.decoder, scene)
-            if self.expert:
-                expert = self.expert.solve(scene)
-                pool = teacher.lattice(self.decoder, scene, w, expert, self.rng)
-                commands = np.concatenate((pool, commands))
             labels = teacher.evaluate(self.decoder, scene, w, commands, self.previous)
-            if self.expert:
-                best = int(labels.score.argmax())
-                if labels.score[best] == 0.:
-                    best = int(labels.paths[..., 3].sum(1).argmin())
-                self.record(scene, w, commands, labels, best, answer, student_count=K)
             self.last.update(audit_metrics(w, labels, traj, choice))
             self.previous = scene["t"], road.to_world(scene["pose"], traj[:, :2])
-            if self.audit:
-                self.last["measured_edge_m"] = measured_edge(scene, w)
+            self.last["measured_edge_m"] = measured_edge(scene, w)
         return answer

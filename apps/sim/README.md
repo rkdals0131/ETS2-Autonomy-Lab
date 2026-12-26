@@ -42,7 +42,7 @@ V3 Stage 5와 V4 도로 앵커의 `episodes.jsonl`에는 정책 관측 시점의
 
 - `sim_city.exe`는 게임 없이 지도·교통·차량을 모사한다. 외부 정책은 [직접 제어](../../docs/requirements.md#req-ets-trajectory)만 사용한다.
 - 개발 주행과 학습 분기는 `sim_city`와 `city_vec`에서 실행한다. 합성 도로의 정적 코어는 도시 주행과 `sim_baseline`, `sim_test`가 공유한다.
-- `mppi_world.dll`은 [MPPI의 장면 준비](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
+- `mppi_world.dll`은 [공용 장면 처리](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
 
 ## 개발 경로 검사
 

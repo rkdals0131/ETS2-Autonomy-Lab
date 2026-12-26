@@ -1,7 +1,7 @@
 """V3의 패딩과 과거 관측에 대한 회귀 시험.
 
 검증 수준: 통합 시험
-[조향 추종](traj/tracker_kernel.py) [관절각](mppi/hitch_kernel.py) [후보](traj/v3.py) [전개](mppi/planner.py)
+[조향 추종](traj/tracker_kernel.py) [관절각](mppi/hitch_kernel.py) [후보](traj/v3.py) [전개](mppi/dynamics.py)
 [추론](traj/v3_driver.py) [관측](traj/v3_obs.py) [배열](../sim/src/v3_observation.hpp)
 [패커](../sim/src/v3_observation.cpp) [단건 입력](../sim/src/mppi_world_capi.cpp)
 """
@@ -12,7 +12,7 @@ import unittest
 import numpy as np
 import torch
 
-from mppi.planner import warm_scenes
+from mppi.dynamics import warm_scenes
 from traj.v3_driver import V3Driver
 from traj.v3_obs import History, observe
 
@@ -21,6 +21,22 @@ CHECKPOINT = Path(__file__).parent/"runs/v3-stage5/v3/r0_s5/best.pt"
 
 
 class DriverInput(unittest.TestCase):
+    def test_branch_uses_current_trailer(self):
+        """분기 첫 프레임부터 현재 트레일러 수와 관절각을 사용한다.
+        [차량 운동](mppi/dynamics.py) [분기 전개](traj/v3_teacher.py)
+        """
+        from traj.v3_teacher import CoupledDecoder
+        decoder = CoupledDecoder()
+        scenes = warm_scenes()
+        double = next(s for s in scenes if s["ego"]["trailer"].get("second"))
+        single = next(s for s in scenes if s["ego"]["trailer"] and not s["ego"]["trailer"].get("second"))
+        commands = np.zeros((1, 80, 2), dtype=np.float32)
+        commands[:, :10, 0] = .25
+        poses = decoder.states(double, commands)[0]
+        self.assertGreater(float(poses[0, :, 4].abs().max()), 0.)
+        self.assertEqual(decoder.states(single, commands)[0].shape[-1], 4)
+        torch.testing.assert_close(decoder.states(double, commands)[0], poses)
+
     def test_cruise_preview_keeps_strict_caps(self):
         """첫 매듭의 주행 설정은 평가 상한을 바꾸지 않고 구역과 커브 앞에서 낮아진다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)

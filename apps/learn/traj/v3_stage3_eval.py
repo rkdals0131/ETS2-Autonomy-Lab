@@ -11,7 +11,7 @@ import torch
 
 from mppi import road
 from . import v3_teacher as teacher
-from .v3_collect import DEV
+from .splits import DEV
 from .v3_driver import V3Driver
 from .v3_obs import observe
 from .v3_road_data import decision_metrics, summarize_decisions

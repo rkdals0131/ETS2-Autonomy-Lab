@@ -82,6 +82,22 @@ TRAILER_SUBSTEPS = 4
 KIND_TRAILER, KIND_PARKED = 6, (7, 8)       # obj_attr columns of the kinds (scene.py)
 
 
+
+def total_score(safety, quality, value=0., value_weight=0.):
+    """Shared by teacher and RAW heads. Last axis is in spec 3.1 order."""
+    q = (3 * quality[..., 0] + 2.5 * quality[..., 1] + 1.5 * quality[..., 2]
+         + .5 * quality[..., 3] + value_weight * value) / (7.5 + value_weight)
+    return safety.prod(-1) * (.1 + .9 * q)
+
+
+def multi_exit(delta, deadline):
+    return (abs(delta) >= 2) & (deadline >= 0) & (deadline <= 260)
+
+
+def exit_credit(where, toward, inside, progress, deadline):
+    return where(toward, 1., where(inside, .5, 0.)) * (progress <= deadline)
+
+
 @dataclasses.dataclass
 class Weights:
     prior: float = 1.0

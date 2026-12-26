@@ -1,6 +1,6 @@
 """도시 SIL에서 규칙 스택과 직접 제어 정책을 평가한다.
 
-plan은 teacher, v3=<체크포인트>와 과거 자료 수집용 v3-teacher를 조합한다.
+plan은 teacher와 v3=<체크포인트>를 조합한다.
 run은 기존 주행 계획에도 정책의 실게임 지연과 조향·가속 요청을 적용한다.
 summary는 시뮬레이터 종료 사유와 GPS 도착을 구분해 기록한다.
 """
@@ -33,7 +33,7 @@ import recorded_names  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
-WORKERS = ("v3-teacher", "v3")
+WORKERS = ("v3",)
 DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
@@ -90,11 +90,9 @@ def policy_command(r, out, python):
     p = r["policy"]
     dump = f' --dump "{(out / r["name"] / "policy_scenes.jsonl.gz").resolve()}"' if r.get("dump") else ""
     if p in WORKERS:
-        option = " --v3-teacher" if p == "v3-teacher" else ""
-        if p == "v3":
-            if not r.get("model"):
-                raise ValueError(f"{p} requires a checkpoint")
-            option = f' --{p} "{r["model"]}"'
+        if not r.get("model"):
+            raise ValueError(f"{p} requires a checkpoint")
+        option = f' --{p} "{r["model"]}"'
         log = f' --log "{(out / r["name"] / "neural.jsonl.gz").resolve()}"'
         return f'{head}{option}{log}{dump} {r.get("neural_args", "")}'
     raise SystemExit(f"unknown policy {p}")
@@ -764,7 +762,7 @@ def main(argv=None):
     a.add_argument("--policies", required=True)
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
-    a.add_argument("--neural-args", default="", help="more traj_policy.py arguments of the policy runs (--samples, --device)")
+    a.add_argument("--neural-args", default="", help="more traj_policy.py arguments of the policy runs (--v3-hybrid, --v3-audit)")
     a.add_argument("--policy-sim-args", default="", help="정책 장면의 관측 범위 등 sim_city 추가 옵션. "
                    "예를 들어 --route-ahead 250 --lane-radius 150 --object-radius 120")
     a.add_argument("--auto-share", type=float, default=0.0)

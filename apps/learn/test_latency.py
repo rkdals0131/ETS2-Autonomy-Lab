@@ -28,7 +28,7 @@ def test_v3_inference_latency(record_property, tmp_path):
         pytest.skip(f"Missing {checkpoint}. Set ETS2_LATENCY_RANDOM=1 for a synthetic run.")
 
     import numpy as np
-    from mppi.planner import warm_scenes
+    from mppi.dynamics import warm_scenes
     from traj.v3_bench import used_mib
     from traj.v3_driver import V3Driver
     from traj.v3_obs import observe

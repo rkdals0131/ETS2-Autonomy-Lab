@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from mppi.planner import warm_scenes
+from mppi.dynamics import warm_scenes
 from . import v3_teacher as teacher
 from .v3_bench import used_mib
 from .v3 import V3

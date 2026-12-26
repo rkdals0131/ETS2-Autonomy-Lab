@@ -7,7 +7,7 @@ import torch
 from torch.nn import functional as F
 
 from . import v3, v4
-from .v3_stage5_branches import DistancePlan, follow
+from .branching import DistancePlan, follow
 from .v3_obs import views
 from mppi import road
 
@@ -112,11 +112,10 @@ def search(obs, count, seed, population=128, iterations=3, exit_side=0):
     return [x.cpu().numpy() for x in best]
 
 
-def continuation(pool, driver, source, candidates, passed, start, initial, root, case, role):
+def continuation(pool, driver, source, candidates, passed, start, initial, root, case):
     """Replay identical controls under both traffic styles, then follow the frozen policy."""
     from collections import Counter
-    from .v3_stage5_branches import play
-    from .v3_stage5_data import Outcome, read
+    from .branching import Outcome, loop, play, read
 
     paths, u, angle = candidates[:3]
     values = np.zeros((len(passed), 2), np.float32)
@@ -144,7 +143,7 @@ def continuation(pool, driver, source, candidates, passed, start, initial, root,
                 valid[k, style] = m["end_reason"] in ("collision", "left_strip", "lane_departure") or m["red_violations"] > 0
                 continue
             t = initial["t"]
-            outcome = Outcome(case["row"], folder, samples, branch=(role, t), origin=root/"source")
+            outcome = Outcome(case["row"], folder, samples, branch_start=t, load_prefix=lambda: loop.episode(root/"source"))
             value, _ = outcome.post(t)
             if value is not None:
                 values[k, style] = value
@@ -152,7 +151,7 @@ def continuation(pool, driver, source, candidates, passed, start, initial, root,
     return dict(returns=values, return_valid=valid)
 
 
-def verify(pool, driver, source, slots, seed, out, min_distance, *, case=None, role=None):
+def verify(pool, driver, source, slots, seed, out, min_distance, *, case=None):
     """Source is paused at a policy request. Reject truncated or unsafe eight-second branches."""
     driver.pack(pool)
     row = next(i for i in range(pool.count) if pool.rows[i].slot == source)
@@ -170,7 +169,7 @@ def verify(pool, driver, source, slots, seed, out, min_distance, *, case=None, r
     frames = result.pop("frames")
     result.update(city_targets(start, frames, obs, ids))
     if case is not None:
-        result.update(continuation(pool, driver, source, candidates, result["passed"], start, initial, out, case, role))
+        result.update(continuation(pool, driver, source, candidates, result["passed"], start, initial, out, case))
     result["attempt"] = attempt
     return result
 
@@ -309,8 +308,9 @@ def collect(plan, checkpoint, out, role, min_distance):
     """Run to each requested policy tick, then fork all K alternatives from that snapshot."""
     from pathlib import Path
     from tempfile import TemporaryDirectory
-    from .v3_stage5_data import checked
-    from .v3_stage5_branches import CityVec, V3Driver, loop
+    from .splits import checked
+    from .branching import CityVec, loop
+    from .v3_driver import V3Driver
 
     source_driver = V3Driver(checkpoint, hybrid=True)
     driver = V3Driver(checkpoint, hybrid=True, batch_size=v3.K)
@@ -334,7 +334,7 @@ def collect(plan, checkpoint, out, role, min_distance):
                     source_driver.enqueue_pool(pool)
                     source_driver.collect().submit(pool)
                     continue
-                record = verify(pool, driver, source, range(v3.K), row["seed"], root, min_distance, case=case, role=role)
+                record = verify(pool, driver, source, range(v3.K), row["seed"], root, min_distance, case=case)
                 np.savez_compressed(dest, **record, strip=row["strip"], seed=row["seed"], tick=tick)
                 print(row["name"], tick, int(record["passed"].sum()), flush=True)
 
@@ -342,7 +342,7 @@ def collect(plan, checkpoint, out, role, min_distance):
 if __name__ == "__main__":
     import argparse
     from pathlib import Path
-    from .v3_stage5_data import read
+    from .branching import read
 
     parser = argparse.ArgumentParser()
     parser.add_argument("plan", type=Path, help="Stage 5 분기 계획 JSON")

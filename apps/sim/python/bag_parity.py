@@ -692,9 +692,11 @@ def main():
         parser.error("--branches needs --checkpoint")
     if args.checkpoint:
         import bag_branches
-        driver = bag_branches.V3Driver(args.checkpoint, batch_size=16)
-        decoder = bag_branches.branches.teacher.CoupledDecoder()
-        pair = (bag_branches.V3Driver(driver.net), bag_branches.V3Driver(driver.net))
+        from traj.v3_driver import V3Driver
+        from traj.v3_teacher import CoupledDecoder
+        driver = V3Driver(args.checkpoint, batch_size=16)
+        decoder = CoupledDecoder()
+        pair = (V3Driver(driver.net), V3Driver(driver.net))
     for bag in sorted((ROOT/"bridge/recordings").glob("*/bag")):
         name = bag.parent.name
         if args.name and name != args.name:

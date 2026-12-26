@@ -7,7 +7,7 @@ import random
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from traj import v3_stage5_data as data
+from traj import splits, v3_stage5_data as data
 from city_strips import _at, _cum
 from map_sanity import check, check_run, load
 
@@ -46,7 +46,7 @@ def pose(item):
 
 def visits(model, rounds, seed):
     runs = []
-    for index, name in enumerate(data.cf.v3_collect.TRAIN):
+    for index, name in enumerate(splits.TRAIN):
         path = data.cf.REPO / "apps/sim/out" / ("maps-"+name[:3]) / (name+".strip.json")
         data.cf.check_split("train", name, path)
         if not check(path)["ok"]:

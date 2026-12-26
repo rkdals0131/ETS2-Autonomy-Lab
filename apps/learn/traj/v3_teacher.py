@@ -4,18 +4,20 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from mppi import planner as P, road
+from mppi import dynamics as P, native, road
 from . import road_teacher, scorer
-from .scene import Grid, tracking_answer
+from .scorer import exit_credit, multi_exit, total_score
+from .scene import Grid
 
 GRID = Grid(route_chunks=16, obj_route=True, past=2.)
 
 
 class CoupledDecoder:
-    """교사와 수집기가 같은 RoadMppi 차량으로 후보 제어열을 전개한다."""
+    """교사 후보를 공용 차량 운동 모델로 전개한다."""
     def __init__(self):
         self.cfg = P.Config()
-        self.road = P.RoadMppi(self.cfg, graph=False)
+        lib = native.load()
+        self.native = native.Native(lib) if lib is not None else None
         self.t = np.arange(self.cfg.horizon) * self.cfg.dt
 
     def states(self, scene, u):
@@ -25,19 +27,12 @@ class CoupledDecoder:
         if trailer.get("second"):
             start.append(float(trailer["second"]["hitch"]))
         init = [float(ego.get(k, 0.)) for k in ("steer", "v", "a")]
-        return P.rollout(self.cfg, self.road.m, torch.tensor(start), torch.tensor(init),
+        return P.rollout(self.cfg, P.rig_model(ego), torch.tensor(start), torch.tensor(init),
                          torch.as_tensor(u, dtype=torch.float32), bool(trailer))
 
     @staticmethod
     def paths(poses, speeds):
         return torch.cat((poses[..., :3], speeds[..., None]), -1).numpy()
-
-
-def total_score(safety, quality, value=0., value_weight=0.):
-    """Shared by teacher and RAW heads. Last axis is in spec 3.1 order."""
-    q = (3 * quality[..., 0] + 2.5 * quality[..., 1] + 1.5 * quality[..., 2]
-         + .5 * quality[..., 3] + value_weight * value) / (7.5 + value_weight)
-    return safety.prod(-1) * (.1 + .9 * q)
 
 
 def stop_speed(distance, cfg):
@@ -64,10 +59,9 @@ def speed_profile(scene, pf, stations, line, cfg):
 def observe(decoder, scene):
     # Use the v3 lateral limit even on rigs whose game style permits faster curves.
     ego = scene["ego"]
-    decoder.road._set_rig(ego)
     geometry = dict(scene, ego=dict(ego, speed_limit=-1., style=dict(
         ego.get("style", {}), curve_lateral_mps2=road.LAT_ACCEL_MAX)))
-    native = decoder.road.native
+    native = decoder.native
     if native:
         xy, heading, s, length = native.path(scene["route"], 260.)
         pf = SimpleNamespace(xy=xy, heading=heading, s=s, length_given=length)
@@ -95,7 +89,7 @@ def observe(decoder, scene):
                            goal=goal, line=line)
 
 
-def lattice(decoder, scene, world, mppi, rng):
+def lattice(decoder, scene, world, answer, rng):
     """Cross longitudinal profiles with centre, lateral clearances and available neighbour lanes."""
     cfg, ego = decoder.cfg, scene["ego"]
     pf, st = world.pf, world.st
@@ -117,10 +111,10 @@ def lattice(decoder, scene, world, mppi, rng):
             ramp = max(3.5*v*min(rem/4.5, 1.), 15.)
             u = np.clip(pf.s/ramp, 0., 1.)
             target[:] = d0 + (target-d0)*(u**2 * (3-2*u))
-    args = cfg, decoder.road.m, pf, v, a, ego["steer"]
+    args = cfg, P.rig_model(ego), pf, v, a, ego["steer"]
     limit = min(world.line, world.end - scorer.EGO_FRONT_M)
     line = limit + scorer.EGO_FRONT_M - cfg.stop_margin_m
-    nominal = P.tracker_seed(*args, targets, np.full(len(targets), line), world.cap, decoder.road.native)
+    nominal = P.tracker_seed(*args, targets, np.full(len(targets), line), world.cap, decoder.native)
     t = decoder.t
     brake = -v*v / (2 * max(limit - cfg.stop_margin_m - cfg.accel_lag_s*v, .1))
     levels = np.array([cfg.accel_min, -2., -1., -.5, 0., .4, .8, cfg.accel_max,
@@ -130,12 +124,12 @@ def lattice(decoder, scene, world, mppi, rng):
                           np.interp(t, [0, 2, 4, 6], [-1., -1., .8, 0.])))
     requests = np.tile(profiles, (len(targets), 1))
     grid = P.tracker_seed(*args, np.repeat(targets, len(profiles), axis=0), None, None, requests=requests)
-    # Perturb the full horizon of the cap-following seed, independently of the MPPI answer.
+    # Perturb the full horizon of the cap-following seed, independently of the recorded answer.
     random = nominal[rng.integers(len(nominal), size=8)].copy()
     for plan in random:
         plan[:, 1] += np.interp(t, np.arange(8), rng.normal(0., .4, 8))
     random[..., 1] = random[..., 1].clip(cfg.accel_min, cfg.accel_max)
-    ctrl = mppi["controls"]
+    ctrl = answer["controls"]
     delta = np.asarray(ctrl["steer"][:cfg.horizon]) * P.WHEEL_PER_APPLIED
     expert = np.column_stack((np.diff(delta, prepend=ego["steer"]) / cfg.dt, ctrl["accel"]))
     pool = [expert[None], nominal, grid, random]
@@ -165,7 +159,7 @@ def lattice(decoder, scene, world, mppi, rng):
             pool.append(P.tracker_seed(*args, targets[:1], None, None, requests=req[None]))
             if speed[j] < cfg.lead_stopped_mps:
                 stop = min(line, rear[j]-cfg.lead_gap_m)
-                pool.append(P.tracker_seed(*args, targets[:1], np.array([stop]), world.cap, decoder.road.native))
+                pool.append(P.tracker_seed(*args, targets[:1], np.array([stop]), world.cap, decoder.native))
     return np.concatenate(pool)
 
 
@@ -214,14 +208,6 @@ def body_scores(scene, world, paths):
         ratio = np.where(ahead, gap/need, 1.).min((1, 2)).clip(0, 1)
         no_col = np.where(hit, 0., .2 + .8*ratio)
     return no_col, drivable, valid_obs_mask, edge
-
-
-def multi_exit(delta, deadline):
-    return (abs(delta) >= 2) & (deadline >= 0) & (deadline <= 260)
-
-
-def exit_credit(where, toward, inside, progress, deadline):
-    return where(toward, 1., where(inside, .5, 0.)) * (progress <= deadline)
 
 
 def exit_targets(world):
@@ -301,43 +287,3 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
     quality = np.stack((prog, comfort, courtesy, continuity), -1)
     return SimpleNamespace(paths=paths, edge=edge, angles=angle.numpy(), safety=safety, quality=quality,
                            valid_obs_mask=valid, score=total_score(safety, quality))
-
-
-class Teacher:
-    def __init__(self, expert, seed):
-        self.expert = expert
-        self.record = None
-        self.decoder = CoupledDecoder()
-        self.reset_episode(seed)
-
-    def reset_episode(self, seed):
-        self.expert.reset_episode(seed)
-        self.rng = np.random.default_rng(seed)
-        self.previous = None
-        self.last = {}
-
-    def warm(self):
-        return self.expert.warm()
-
-    @torch.inference_mode()
-    def solve(self, scene, preview=None):
-        world = observe(self.decoder, scene)
-        expert = self.expert.solve(scene, preview)
-        controls = lattice(self.decoder, scene, world, expert, self.rng)
-        result = evaluate(self.decoder, scene, world, controls, self.previous)
-        k = int(result.score.argmax())
-        if result.score[k] == 0.:
-            # No positive-score path. Break the tie by the shortest stopping distance.
-            k = int(result.paths[..., 3].sum(1).argmin())
-        path = result.paths[k]
-        self.previous = scene["t"], road.to_world(scene["pose"], path[:, :2])
-        self.last = dict(branch="v3-teacher", choice=k, count=len(controls), score=float(result.score[k]),
-                         safety=result.safety[k].tolist(), quality=result.quality[k].tolist(),
-                         mppi_score=float(result.score[0]))
-        answer = tracking_answer(scene, path)
-        steer = result.angles[k] / P.WHEEL_PER_APPLIED
-        answer["controls"] = dict(dt=self.decoder.cfg.dt, steer=np.append(steer, steer[-1]).tolist(),
-                                  accel=controls[k, :, 1].tolist())
-        if self.record is not None:
-            self.record(scene, world, controls, result, k, answer)
-        return answer

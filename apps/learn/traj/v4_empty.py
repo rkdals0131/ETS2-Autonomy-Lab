@@ -10,8 +10,9 @@ import torch
 
 from . import v3, v4, v4_teacher as teacher
 from .v3_obs import views
-from .v3_stage5_branches import CityVec, V3Driver
-from .v3_stage5_data import checked
+from .branching import CityVec
+from .v3_driver import V3Driver
+from .splits import checked
 
 TRAIN = ("s42-de-city-2500", "s42-de-start", "s42-drive2-exit", "s42-drive3-city",
          "s42-drive4-rb", "s42-drive4-road1", "s42-drive4-road2", "s42-drive4-road3",
@@ -145,9 +146,17 @@ def anchor_cases(folder, count, seed):
             yield key, strip, opts, tick
 
 
+def road_start(lane, s):
+    xy = np.array(lane["points"])[:, :2]
+    d = np.r_[0., np.linalg.norm(np.diff(xy, axis=0), axis=1).cumsum()]
+    i = np.searchsorted(d, s)
+    dx, dy = xy[i]-xy[i-1]
+    return [*(np.interp(s, d, col) for col in xy.T), math.degrees(math.atan2(dy, dx))]
+
+
+
 def traffic_cases(rounds, seed):
     """Use two converging lanes for a moving cut-in, with no actor teleportation."""
-    from .v3_traffic import road_start
     from map_sanity import load
     roads = {}
     for name in ("s42-drive2-exit", "s42-drive4-rb", "s57-hannover"):

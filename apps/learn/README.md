@@ -15,11 +15,23 @@ CPU 전용은 `requirements.txt`와 PyTorch CPU 인덱스를 사용한다. 신�
 
 ## 정책과 데이터
 
+V4는 [차량 운동](mppi/dynamics.py), [학습·개발 경로 구분](traj/splits.py), [분기 주행과 후속 결과](traj/branching.py)를 사용한다. 이전 V3 자료를 읽고 점검하는 도구와 체크포인트 호환은 유지한다. 과거 MPPI 교사로 자료를 다시 수집하려면 당시 코드와 원본 지도가 필요하다.
+
 - [추론 진입점](../sim/python/traj_policy.py)의 `--v3 <경로>`는 V4와 이전 V3 체크포인트를 지원한다. 기본은 RAW다. `--v3-hybrid`는 물리 안전 제한을 적용하고 `--v3-audit`는 선택 후 교사 평가를 기록한다. 예전 `cruise.py` 점수가 포함된 결과를 재현하려면 그때의 코드와 가중치를 사용한다.
 - [V3Driver](traj/v3_driver.py)는 단건과 배치 모두 요청한 크기의 CUDA 그래프를 처음 한 번만 준비한다.
 - 게임 [런처](../launcher/README.md)는 룰베이스로만 실행한다. 신경망은 [도시 SIL](../sim/README.md)이나 [녹화 재생](../replay/README.md)에서 체크포인트를 지정해 비교한다.
 - [장면 표본](../../docs/learning/42_trajectory_yard_sample_contracts.md) → [관측](traj/v3_obs.py) → [모델](traj/v3.py) → [주행](traj/v3_driver.py). [교사](traj/v3_teacher.py)는 학습과 사후 비교에 쓴다.
 - 학습은 게임 종료 후 `apps/learn`에서 실행한다. Stage 5A는 [데이터](traj/v3_stage5_data.py) → [학습](traj/v3_stage5_train.py) → [평가](traj/v3_stage5_eval.py) 순이다. 실험별로 `runs/` 아래 새 경로를 사용하고 녹화·가중치를 Git에 넣지 않는다.
+
+## 이전 학습 자료와 캐시
+
+`runs/v3-stage3-v2`의 `train`, `dev-v2`, `dagger1` 아래에 있는 `grid-*.npz`와 대응하는 `*_traffic.json`이 원본이다. `cache` 아래의 [물리 특징](traj/v3_traffic.py)은 이 원본에서 계산한다. V4 추론에는 필요하지 않다. 과거 V3 학습을 재개할 때만 `apps/learn`에서 필요한 역할을 지정해 다시 만든다.
+
+```powershell
+& .\.venv-cuda\Scripts\python.exe -m traj.v3_traffic train --cache
+```
+
+`dev`는 `dev-v2`에서, `dagger1`은 동명 폴더에서 읽는다. 계산 코드가 바뀌면 특징값도 달라질 수 있다. 별도의 `v3-road-v2` 자료는 구버전의 16개 특징을 사용하므로 현재 코드의 18개 특징으로 대체하지 않는다.
 
 ## 검증
 

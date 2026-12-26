@@ -2,17 +2,17 @@
 
 검증 수준: 구성요소 시험
 [녹화](bev/bag_scene.py) [장면](traj/v4_data.py) [공동 학습](traj/v4_train.py) [보정](traj/v4_reliability.py)
-[주행](traj/v4.py) [교사](traj/v4_teacher.py) [빈 도로](traj/v4_empty.py) [계획](../sim/python/closed_loop.py) [배치 평가](../sim/python/vec_eval.py) [분기](traj/v3_stage5_branches.py)
+[주행](traj/v4.py) [교사](traj/v4_teacher.py) [빈 도로](traj/v4_empty.py) [계획](../sim/python/closed_loop.py) [배치 평가](../sim/python/vec_eval.py) [분기](traj/branching.py)
 [회랑](mppi/road.py) [패커](../../ros2/src/ets2_autonomy/src/planning/mppi_world.hpp)
 """
 import numpy as np
 import torch
 
-from mppi.planner import warm_scenes
+from mppi.dynamics import warm_scenes
 from traj import v3, v4, v4_data, v4_reliability
 from traj.v3_obs import observe
 from traj.v4_train import gradients
-from traj.v3_stage5_branches import DistancePlan
+from traj.branching import DistancePlan
 
 
 def test_junction_taper():

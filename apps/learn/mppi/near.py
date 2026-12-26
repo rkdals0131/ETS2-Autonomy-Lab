@@ -1,5 +1,4 @@
-"""The near occupancy grid of a road scene: the scene field "near", its signed distance field on the
-device, the static obstacle cost of the road MPPI and the detour of a lateral target the grid blocks.
+"""Near-field occupancy geometry and signed distance lookup for recorded road scenes.
 
 Scene field, in the scene's ego frame (x forward from the drive axle, y left):
 
@@ -178,89 +177,32 @@ def lookup(fld: torch.Tensor, m: torch.Tensor, xy: torch.Tensor) -> torch.Tensor
     return torch.where(inside, val, torch.full_like(val, SDF_MAX_M))
 
 
-def cost(c, fld, m, centres, radius):
-    """Per step [K, T] for circle centres [K, T, n, 2] of radii [n]: from the first step a circle reaches
-    into an obstacle to the horizon's end w_near_hit, w_near_depth per metre of the deepest summed depth of
-    the circles so far, and per step w_near_margin per m^2 of each circle's clearance (field - radius)
-    short of near_margin_m."""
-    gap = lookup(fld, m, centres) - radius
-    depth = torch.relu(-gap)
-    hit = torch.cummax((depth > 0).any(-1).float(), 1).values
-    deepest = torch.cummax(depth.sum(-1), 1).values
-    return c.w_near_hit * hit + c.w_near_depth * deepest + c.w_near_margin * (torch.relu(c.near_margin_m - gap) ** 2).sum(-1)
+def rotation(yaw):
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([[c, s], [-s, c]])
 
 
-# ---- detour of a blocked lateral target -----------------------------------------------------------
-def _smooth(q):
-    q = np.clip(q, 0.0, 1.0)
-    return q * q * (3 - 2 * q)
-
-
-def reachable(fld_rows, d_now, offsets, fit_m):
-    """[L] whether the body (half width fit_m) slides from the lateral offset d_now onto each line at every one of
-    the rows (sdf_lines at one station [L]): on each, the run of neighbouring lines holding d_now whose field is at
-    least fit_m."""
-    ok = np.ones(len(offsets), dtype=bool)
-    k = int(np.argmin(np.abs(offsets - d_now)))
-    for f in fld_rows:
-        run = np.zeros(len(offsets), dtype=bool)
-        if f[k] >= fit_m:
-            fit = f >= fit_m
-            lo = k - int(np.argmin(fit[k::-1])) + 1 if not fit[:k + 1].all() else 0
-            hi = k + int(np.argmin(fit[k:])) if not fit[k:].all() else len(offsets)
-            run[lo:hi] = True
-        ok &= run
-    return ok
-
-
-def detour_target(s, target, sdf_target, sdf_lines, offsets, need_m, s_from, s_to, lead_m, ramp_m, behind_m, band=None, fit_m=None,
-                  now=None):
-    """A lateral target per station moved onto the free line nearest it where the grid blocks it.
-
-    s [N] stations; target [N]; sdf_target [N] the field on the target; sdf_lines [N, L] on the lines
-    at offsets [L] from the route line. The target is blocked where sdf_target < fit_m (the body's half width:
-    the body on the target reaches into a cell; need_m when None) between s_from and s_to. A candidate line is
-    free where the field on it is at least need_m from lead_m before the first blocked station to behind_m past
-    the last, and, with band (lo [N], hi [N]), where it lies within [lo, hi] there; with now (s, d: the drive
-    axle's station and lateral offset), it must also be reachable: at every station from s on where the body moves
-    over (up to lead_m before the first blocked station, up to that station when s is already past that point, and
-    over ramp_m when s is past the first blocked station too), the field is at least fit_m on every line between d
-    and it.
-    Of the free runs of neighbouring candidates the one nearest the target's mean there wins, and in it the
-    candidate with the largest smallest field. The new target reaches that line lead_m before the first
-    blocked station over ramp_m and leaves it behind_m past the last over ramp_m. Returns the new target and
-    the weight [N] of the line (0: not moved), None when the target is not blocked, or (None, first blocked
-    station's s) when no line is free."""
-    fit_m = need_m if fit_m is None else fit_m
-    span = (s >= s_from) & (s <= s_to)
-    blocked = span & (sdf_target < fit_m)
-    if not blocked.any():
-        return None
-    b0, b1 = float(s[blocked].min()), float(s[blocked].max())
-    w0, w1 = b0 - lead_m, b1 + behind_m
-    win = (s >= w0) & (s <= w1)
-    low = sdf_lines[win].min(0) if win.any() else np.full(len(offsets), SDF_MAX_M)
-    free = low >= need_m
-    if band is not None and win.any():
-        free &= (offsets >= band[0][win].max()) & (offsets <= band[1][win].min())
-    if now is not None and free.any():
-        end = w0 if w0 > now[0] else b0 if b0 > now[0] else now[0] + ramp_m
-        slide = (s >= now[0]) & (s <= end)
-        free &= reachable(sdf_lines[slide], now[1], offsets, fit_m) if slide.any() else False
-    if not free.any():
-        return None, b0
-    mean_t = float(target[win].mean()) if win.any() else float(target[0])
-    runs, start = [], None
-    for k in range(len(offsets) + 1):
-        if k < len(offsets) and free[k]:
-            start = k if start is None else start
-        elif start is not None:
-            runs.append((start, k))
-            start = None
-    def gap(r):
-        a, e = offsets[r[0]], offsets[r[1] - 1]
-        return 0.0 if a <= mean_t <= e else min(abs(a - mean_t), abs(e - mean_t))
-    r0, r1 = min(runs, key=gap)
-    best = r0 + int(np.argmax(low[r0:r1]))
-    weight = np.minimum(_smooth((s - (w0 - ramp_m)) / ramp_m), 1.0 - _smooth((s - w1) / ramp_m))
-    return target + (offsets[best] - target) * weight, weight
+def cell_gap(boxes, grid):
+    """Minimum separating-axis gap to full occupied cells. Positive is a lower bound on
+    clearance, zero or negative means intersection. Only the frozen grid is measured."""
+    j, i = grid.occupancy().nonzero()
+    cells = (np.column_stack((i, j)) + .5) * grid.cell
+    result = []
+    covered = np.ones(len(boxes[0]), dtype=bool)
+    for box in boxes:
+        p = (box - [grid.x0, grid.y0]) @ rotation(-grid.yaw)
+        covered &= ((p >= 0) & (p < np.array([grid.nx, grid.ny]) * grid.cell)).all(axis=(1, 2))
+        if not len(cells):
+            result.append(None)
+            continue
+        # World grid axes, then the two body axes. Project each square by its support radius.
+        gap = np.full((len(p), len(cells)), -np.inf)
+        axes = np.diff(p[:, :3], axis=1)
+        axes /= np.linalg.norm(axes, axis=2, keepdims=True)
+        for axis in [*np.broadcast_to(np.eye(2)[:, None], (2, len(p), 2)), *axes.transpose(1, 0, 2)]:
+            body = (p * axis[:, None]).sum(-1)
+            centre = axis @ cells.T
+            sep = np.maximum(centre - body.max(1)[:, None], body.min(1)[:, None] - centre)
+            np.maximum(gap, sep - (grid.cell / 2) * np.abs(axis).sum(1)[:, None], out=gap)
+        result.append(round(float(gap.min()), 4))
+    return result, covered

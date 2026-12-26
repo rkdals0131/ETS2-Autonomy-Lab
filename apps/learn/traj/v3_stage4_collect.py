@@ -1,82 +1,25 @@
-"""Stage 4A counterfactual data. Run from apps/learn with python -m traj.v3_stage4_collect.
-
---plan writes train and dev plans. --drive, --pack and --audit take --role train|dev.
-The driver can run a single --episode from the plan. It never runs a held-out strip.
-Observations and branch contacts both use the simulated single trailer.
-"""
+"""기존 단일 트레일러 분기 자료를 읽어 학습 배열로 묶거나 점검한다."""
 import argparse
 from collections import Counter, deque
-from contextlib import ExitStack
-import gzip
 from itertools import combinations
+import gzip
 import json
-import math
 from pathlib import Path
-import subprocess
 import sys
-import time
 
 import numpy as np
 
-REPO = Path(__file__).resolve().parents[3]
-LEARN = REPO/"apps/learn"
-if not __package__:  # sim_city launches the policy as a script from the repository root.
-    sys.path.insert(0, str(LEARN))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from traj import scene as scene_data, v3_collect, v3_obs
+from traj import v3_obs
+from traj.branching import require_complete
+from traj.splits import LEARN, REPO as REPO, check_split, reject_locked
 
 ROOT = LEARN/"runs/v3-stage4/r1"
-MODEL = LEARN/"runs/v3-stage3-v3/r1_s3/best.pt"
-LOCKED = ("s56-lyon", "s57-reims", "s63-stuttgart", "s68-hamburg", "s68-leipzig", "game-13")
 STYLES = ("yielding", "normal", "assertive")
 MAX_BRANCHES = 6
 SLOTS = 31  # Forecast.forecast queries the first 31 observation slots.
-
-
-def reject_locked(*paths):
-    for value in paths:
-        if any(name in str(value).lower() for name in LOCKED):
-            raise ValueError(f"Locked strip in Stage 4 input: {value}")
-
-
-def check_split(role, strip, *paths):
-    reject_locked(strip, *paths)
-    if strip not in (v3_collect.TRAIN if role == "train" else v3_collect.DEV):
-        raise ValueError(f"{strip} outside {role}")
-
-
-def plan(role, policy, seconds):
-    runs = []
-    train = role == "train"
-    for i, name in enumerate(v3_collect.TRAIN if train else v3_collect.DEV):
-        check_split(role, name)
-        src = REPO/"apps/sim/out"/("maps-"+name[:3])/(name+".strip.json")
-        strip = json.loads(src.read_text(encoding="utf8"))
-        check_split(role, name, strip["graph"], strip["route"], strip.get("junctions"), strip.get("signals"))
-        geometry = dict(strip, route=REPO/strip["route"], graph=REPO/strip["graph"])
-        for j in range(3):
-            style = "mixed" if train else STYLES[j]
-            rig = "single"
-            ep_policy = policy
-            if policy == "mix":
-                ep_policy = "v3-teacher" if train and j == 2 else "v3"
-            episode = f"{name}-{style}-j{j}-{ep_policy}" if train else f"{name}-{style}-{ep_policy}"
-            seed = 840000+i*3+j if train else 850000+i
-            start = v3_collect.start_point(geometry, (i+j)%3 if train else 0)
-            args = ["--graph", strip["graph"], "--route", strip["route"], "--map-name", name,
-                    "--seed", str(seed), "--seconds", str(seconds), "--start", ",".join(map(str, start)),
-                    "--start-speed", str((22, 30, 38)[(i+j)%3] if train else 30), "--set-speed", "90",
-                    "--ets2-parity", "--overtake", "auto", "--max-standing-s", "120",
-                    "--complete-prefabs", "--ai-style", style, "--density", "14", "--spawn-route", "480",
-                    "--spawn-branch", "240", "--traffic-window", "220,300", "--ai-speed", "45"]
-            for key in ("junctions", "signals"):
-                if strip.get(key):
-                    args.extend(["--"+key, strip[key]])
-            runs.append(dict(name=episode, strip=name, seed=seed, rig=rig, style=style,
-                             policy=ep_policy, model=str(MODEL), args=args))
-    ROOT.mkdir(parents=True, exist_ok=True)
-    with (ROOT/f"{role}.json").open("x", encoding="utf8") as stream:
-        json.dump(dict(runs=runs), stream, indent=1)
 
 
 def read_plan(role):
@@ -91,215 +34,6 @@ def read_plan(role):
         if args[args.index("--map-name")+1] != row["strip"]:
             raise ValueError("Plan strip and simulator map disagree")
     return rows
-
-
-def hotspot(scene):
-    if not any(math.hypot(*o[:2]) <= 60 for o in scene.get("objects", ())):
-        return False
-    ego = scene["ego"]
-    if ego.get("lever") or ego.get("lane_change", {}).get("state", "none") != "none":
-        return True
-    if any(j["d_m"] <= 60 and j.get("end_m", 0) >= 0 for j in scene.get("junctions", ())):
-        return True
-    if any(-15. <= o[0] <= 35. and 1.8 <= abs(o[1]) <= 6. for o in scene.get("objects", ())):
-        return True
-    # A neighbouring lane converging onto the current route can lack a junction conflict.
-    route = scene["route"]
-    if len(route) < 2:
-        return False
-    origin = scene_data.route_project([[0., 0.]], route)[0][0]
-    for lane in scene.get("lanes", ()):
-        if lane.get("rel") not in (-1, 1) or len(lane["pts"]) < 2:
-            continue
-        s, d, _ = scene_data.route_project(lane["pts"], route)
-        s -= origin
-        ahead = np.abs(d[(s >= 0) & (s <= 60)])
-        if len(ahead) > 1 and ahead[0] > 2.5 and ahead[-1] < 2.:
-            return True
-    return False
-
-
-def contrasts(world, result, student, teacher):
-    """Keep different realised paths, even when the two policies prefer the same action."""
-    from traj import road_teacher
-    paths = result.paths
-    s, d, *_ = road_teacher.project(world.pf, paths[..., :2])
-    v = paths[..., 3]
-    road_ok = (result.safety[:, 1:3] >= 1).all(1)
-    advance = s[:, -1]-s[:, 0]
-    choices = []
-
-    def add(i):
-        if all(np.linalg.norm(paths[i, :, :2]-paths[k, :, :2], axis=-1).max() > .5 for k in choices):
-            choices.append(int(i))
-            return True
-        return False
-
-    add(student)
-    add(teacher)
-    for score in (advance, -v[:, -1]-v.mean(1), -np.abs(v[:, 39]-.5*v[:, 0]),
-                  np.abs(d[:, -1]-d[:, 0])):
-        for i in np.argsort(-np.where(road_ok, score, -np.inf)):
-            if not road_ok[i] or add(i):
-                break
-    for i in np.argsort(-result.score):
-        if len(choices) == MAX_BRANCHES:
-            break
-        add(i)
-    return choices
-
-
-class Driver:
-    """The selected controller drives. The other controller supplies contrasts only."""
-
-    def __init__(self, row, folder):
-        from mppi import planner
-        from traj.v3_driver import V3Driver
-        from traj.v3_teacher import Teacher
-        self.rig = v3_collect.Writer(folder, "traffic-"+row["rig"])
-        self.student = V3Driver(Path(row["model"]))
-        self.student.capture()
-        self.teacher = Teacher(planner.RoadMppi(planner.Config(samples=2048), device="cuda", seed=row["seed"]),
-                               row["seed"])
-        self.teacher.warm()
-        self.drive_teacher = row["policy"] == "v3-teacher"
-        self.last = -math.inf
-        self.previous = None
-
-    def solve(self, scene):
-        from traj import v3_teacher
-        from mppi import road
-        hot = scene["t"]-self.last >= 2.-1e-6 and hotspot(scene)
-        if self.drive_teacher or hot:
-            if not self.drive_teacher:
-                self.teacher.previous = self.previous  # Last executed plan, not the last hotspot.
-            self.teacher.record = self.record if hot else None
-            answer = self.teacher.solve(scene)
-        if not self.drive_teacher:
-            answer = self.student.solve(scene)
-        extra = None
-        if hot:
-            if self.drive_teacher:
-                obs, _ = v3_obs.observe(scene, self.rig.history, self.rig.plan)
-                choice, _, _, _, commands = self.student.infer(obs)
-            else:
-                choice = self.student.last["choice"]
-                commands = self.student.commands
-            controls = np.concatenate((commands, self.pool))
-            teacher = len(commands)+self.winner
-            labels = v3_teacher.evaluate(self.teacher.decoder, scene, self.world, controls, self.previous)
-            idx = contrasts(self.world, labels, choice, teacher)
-            if len(idx) >= 4:
-                self.last = scene["t"]
-                times = np.broadcast_to((np.arange(80)+1)*.1, (len(idx), 80))
-                answer["branches"] = np.concatenate((times[..., None], labels.paths[idx]), -1).tolist()
-                extra = dict(controls=controls[idx].tolist(), safety=labels.safety[idx].tolist(),
-                             quality=labels.quality[idx].tolist(), indices=idx,
-                             student=int(choice), teacher=int(teacher))
-        self.rig.history.append(scene)
-        self.rig.plan = scene, answer["traj"]
-        path = np.asarray(answer["traj"])
-        xy = np.column_stack([np.interp((np.arange(80)+1)*.1, path[:, 0], col) for col in path[:, 1:3].T])
-        self.previous = scene["t"], road.to_world(scene["pose"], xy)
-        return answer, extra
-
-    def record(self, scene, world, controls, result, choice, answer):
-        self.world, self.pool, self.winner = world, controls, choice
-
-
-def worker(row, folder):
-    import torch
-    torch.set_num_threads(1)
-    with torch.inference_mode(), gzip.open(folder/"policy_scenes.jsonl.gz", "xt", encoding="utf8", compresslevel=1) as log:
-        driver = Driver(row, folder)
-        for line in sys.stdin:
-            if not line.strip():
-                continue
-            try:
-                scene = driver.rig.articulate(scene_data.finite_scene(json.loads(line)))
-                answer, extra = driver.solve(scene)
-                log.write(json.dumps(dict(scene=scene, answer=answer, cf=extra), allow_nan=False)+"\n")
-                print(json.dumps(answer, allow_nan=False), flush=True)
-            except Exception as exc:
-                print(json.dumps({"policy_error": repr(exc)}), flush=True)
-                raise
-    print(f"peak_reserved_mib={torch.cuda.max_memory_reserved()/2**20:.2f}", file=sys.stderr)
-
-
-def require_complete(folder):
-    path = folder/"metrics.json"
-    try:
-        reason = json.loads(path.read_text(encoding="utf8")).get("end_reason")
-    except (OSError, ValueError) as exc:
-        raise RuntimeError(f"Incomplete episode, preserving {folder}: {exc}") from exc
-    if not reason or reason.startswith(("policy_error", "provider_error")):
-        raise RuntimeError(f"Failed or incomplete episode, preserving {folder}: {reason}")
-
-
-def stop_sim(proc):
-    if proc.poll() is None:
-        # Include the Python policy worker and its venv launcher.
-        try:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
-
-
-def drive(role, rows, episode, jobs=3):
-    sys.path.insert(0, str(REPO/"apps/sim/python"))
-    from city_batch import DEFAULT_GAME, DEFAULT_PROVIDER, _env
-    from closed_loop import Providers, parity_args
-    if jobs < 1:
-        raise ValueError("--jobs must be positive")
-    if episode:
-        rows = [r for r in rows if r["name"] == episode]
-        if not rows:
-            raise ValueError(episode)
-    out = ROOT/role
-    todo = deque()
-    for row in rows:
-        folder = out/row["name"]
-        if folder.exists():
-            require_complete(folder)
-        else:
-            todo.append(row)
-    if not todo:
-        return
-    env = dict(_env(), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
-    flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-    providers = Providers(str(DEFAULT_PROVIDER), DEFAULT_GAME, REPO, out, flags)
-    active = {}
-    try:
-        while todo or active:
-            while todo and len(active) < jobs:
-                slot = next(i for i in range(jobs) if i not in active)
-                row = todo.popleft()
-                folder = out/row["name"]
-                folder.mkdir(parents=True, exist_ok=False)
-                command = subprocess.list2cmdline([sys.executable, "-B", str(Path(__file__).resolve()),
-                                                  "--worker", "--root", str(ROOT), "--role", role, "--episode", row["name"]])
-                cmd = [str(REPO/"apps/sim/build/sim_city.exe"), *parity_args(row["args"]), "--provider", str(DEFAULT_PROVIDER),
-                       "--game", DEFAULT_GAME, "--provider-pipe", providers.pipe(slot), "--out", str(folder),
-                       "--no-samples", "--traj-policy", command]
-                with (folder/"sim.log").open("xb") as log:
-                    proc = subprocess.Popen(cmd, cwd=REPO, env=env, creationflags=flags,
-                                            stdout=log, stderr=subprocess.STDOUT)
-                    active[slot] = proc, folder
-            time.sleep(.25)
-            for slot, (proc, folder) in list(active.items()):
-                if proc.poll() is None:
-                    continue
-                del active[slot]
-                if proc.returncode:
-                    raise RuntimeError(f"sim_city exited {proc.returncode}, see {folder/'sim.log'}")
-                require_complete(folder)
-    finally:
-        with ExitStack() as cleanup:
-            cleanup.callback(providers.close)
-            for proc, _ in active.values():
-                cleanup.callback(stop_sim, proc)
 
 
 def branch_records(folder):
@@ -465,33 +199,15 @@ def main():
     global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     command = parser.add_mutually_exclusive_group(required=True)
-    for mode in ("plan", "drive", "pack", "audit"):
+    for mode in ("pack", "audit"):
         command.add_argument("--"+mode, action="store_const", const=mode, dest="action")
-    command.add_argument("--worker", action="store_const", const="worker", dest="action", help=argparse.SUPPRESS)
     parser.add_argument("--root", type=Path, default=ROOT, help="Round directory for plans, drives, cache and audits")
-    parser.add_argument("--role", choices=("train", "dev"))
-    parser.add_argument("--policy", choices=("mix", "v3", "v3-teacher"), default="mix")
-    parser.add_argument("--seconds", type=float, default=180.)
-    parser.add_argument("--jobs", type=int, default=3)
-    parser.add_argument("--episode")
+    parser.add_argument("--role", required=True, choices=("train", "dev"))
     args = parser.parse_args()
     ROOT = args.root.resolve()
-    if args.action == "plan":
-        for role in ([args.role] if args.role else ("train", "dev")):
-            plan(role, args.policy, args.seconds)
-        return
-    if not args.role:
-        parser.error("--role train or --role dev is required")
     if args.action == "audit":
         return 0 if audit(args.role) else 1
-    rows = read_plan(args.role)
-    if args.action == "drive":
-        drive(args.role, rows, args.episode, args.jobs)
-    elif args.action == "worker":
-        row = next(r for r in rows if r["name"] == args.episode)
-        worker(row, ROOT/args.role/row["name"])
-    else:
-        pack(args.role, rows)
+    pack(args.role, read_plan(args.role))
 
 
 if __name__ == "__main__":

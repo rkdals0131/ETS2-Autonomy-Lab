@@ -13,7 +13,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from bev.agents import KIND_SLOT, STEP_S
-from mppi.planner import Config
+from mppi.dynamics import Config
 from . import response, traffic_fit, vehicle_response
 from .interaction_data import OBS
 from .train_interaction import load

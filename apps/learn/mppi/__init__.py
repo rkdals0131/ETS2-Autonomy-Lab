@@ -1,1 +1,1 @@
-"""Road MPPI, articulated dynamics and offline replay."""
+"""Articulated dynamics, geometry and offline replay."""

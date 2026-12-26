@@ -21,7 +21,7 @@ pixi run --frozen python apps/replay/report.py $dest
 | `--neural shadow --checkpoint FILE` | 신경망의 응답을 기록한다. `--neural-samples`를 함께 쓰면 후보와 TF를 `foxglove/foxglove_0.mcap`에 모은다. [레이아웃](../../bridge/config/foxglove.json)을 사용한다. |
 | `--install` / `--speed-offset` | ROS 설치본과 속도 보정을 명시한다. 현재 설정으로 덮어쓰기 전에 당시 `drive.log`의 보정값을 확인한다. |
 
-계획 응답은 `neural.jsonl`에 기록한다. `t`로 연결하고 `neural.csv`에서 같은 시각 구간을 비교한다. 범위의 시작은 포함하고 종료 시각 이후의 응답은 제외한다. 도착 지연과 실제 풀이 시간을 구분한다. [고정 장면 전진](../learn/mppi/README.md)은 첫 점유만 고정하고 트럭을 움직인다. 두 경우 모두 상대 차량이 반응하는 배송 주행을 대신할 수 없다.
+계획 응답은 `neural.jsonl`에 기록한다. `t`로 연결하고 `neural.csv`에서 같은 시각 구간을 비교한다. 범위의 시작은 포함하고 종료 시각 이후의 응답은 제외한다. 도착 지연과 실제 풀이 시간을 구분한다. [도시 SIL](../sim/README.md)에서는 같은 장면에서 제어에 따라 달라진 트럭의 움직임을 비교할 수 있다.
 
 ## 하위 제어만 재생
 

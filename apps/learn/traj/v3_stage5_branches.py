@@ -4,7 +4,6 @@ import argparse
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack, closing
-import json
 from pathlib import Path
 import sys
 import time
@@ -15,10 +14,10 @@ import torch
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from traj import scene as scenes, road_teacher, v3_stage5_data as data, v3_teacher as teacher
-from traj.v3_stage5_data import PAIR_ROOT as ROOT, cf, loop
-from city_vec import CityVec
+from traj.v3_stage5_data import PAIR_ROOT as ROOT, cf
+from traj.branching import CityVec, DistancePlan, closed_road, loop, play
 from traj.v3_driver import V3Driver
-from mppi import planner, road
+from mppi import dynamics
 
 
 def junction_or_merge(scene):
@@ -72,7 +71,7 @@ def candidates(decoder, scene, answer, rng, reversal=False):
     w = teacher.observe(decoder, scene)
     change = exit_change(w)
     slow = scene["ego"]["v"] < 1.5
-    start = slow and not data.closed_road(scene) and not (scene.get("stop") or {}).get("reason") and w.line > 12
+    start = slow and not closed_road(scene) and not (scene.get("stop") or {}).get("reason") and w.line > 12
     if slow and not start:
         return
     crossing = junction_or_merge(scene)
@@ -155,7 +154,7 @@ def extract(role, row, folder, root=ROOT):
                     safety=y.safety[idx],
                     quality=y.quality[idx],
                     edge_m=y.edge[idx],
-                    first_control=np.column_stack((y.angles[idx, 0]/planner.WHEEL_PER_APPLIED, controls[idx, 0, 1])),
+                    first_control=np.column_stack((y.angles[idx, 0]/dynamics.WHEEL_PER_APPLIED, controls[idx, 0, 1])),
                     candidate_index=idx,
                 )
                 state = {k: scene.get(k) for k in ("t", "pose", "ego", "stop", "lights", "objects")}
@@ -244,41 +243,6 @@ def apply_recorded(pool, answers):
     pool.submit_actions(trajectory, controls, lever, np.zeros(n, np.uint8), intent)
 
 
-class DistancePlan:
-    """Follow the spatial steering profile while keeping acceleration on the policy clock."""
-
-    def __init__(self, pose, path, controls, distance):
-        self.path = path[:, :4].astype(float)
-        self.path[:, :2] = road.to_world(pose, self.path[:, :2])
-        self.path[:, 2] += pose[2]
-        points = np.vstack((pose[:2], self.path[:, :2]))
-        self.stations = distance + np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()
-        self.controls = controls
-
-    def remaining(self, pose, distance, step):
-        start = self.stations.searchsorted(distance)
-        idx = np.minimum(start + np.arange(len(self.path)-step), len(self.path)-1)
-        path = self.path[idx]
-        path[:, :2] = road.to_ego(pose, path[:, :2])
-        path[:, 2] -= pose[2]
-        controls = self.controls[step:].copy()
-        controls[:, 0] = self.controls[idx, 0]
-        return path.astype("f"), controls
-
-
-def follow(pool, driver, active, plans, step):
-    rows = [plans[s].remaining(pool.scene(s, sample=True)["pose"], pool.state(s)["distance"], step)
-            for s in active]
-    submit_branch(pool, driver, np.stack([p for p, _ in rows]), np.stack([u for _, u in rows]))
-
-
-def submit_branch(pool, driver, local, controls):
-    """Reprojected plan and current corridor use the same confirmation state as deployment."""
-    driver.pack(pool)
-    lever, request = driver.fixed_signals(local)
-    pool.submit_actions(local, controls, lever, np.zeros(len(local), np.uint8), request)
-
-
 def copy_candidates(pool, decoder, role, source, case, targets, batch, root):
     src = root / "cases" / role / case["row"]["name"]
     idx = case["index"]
@@ -288,45 +252,13 @@ def copy_candidates(pool, decoder, role, source, case, targets, batch, root):
     with np.load(src / f"{idx}.npz") as z:
         paths, commands = z["paths"], z["controls"]
     angle = decoder.states(start, commands)[-1].numpy()
-    controls = np.stack((angle / planner.WHEEL_PER_APPLIED, commands[..., 1]), axis=-1).astype("f")
+    controls = np.stack((angle / dynamics.WHEEL_PER_APPLIED, commands[..., 1]), axis=-1).astype("f")
     for (k, assertive), folder in targets.items():
         data.save(folder / "job.json", dict(k=k, case=case))
         slot = len(batch)
         pool.snapshot_copy(source, slot, out=folder, duration=38., assertive=assertive)
         plan = DistancePlan(start["pose"], paths[k], controls[k], pool.state(source)["distance"])
         batch[slot] = plan, folder
-
-
-def play(pool, driver, batch, timing):
-    """한 묶음의 분기는 시작 시각이 달라도 같은 상대 스텝을 실행한다."""
-    plans = {slot: item[0] for slot, item in batch.items()}
-    logs = {slot: [] for slot in batch}
-    active = list(batch)
-    step = 0
-    while active:
-        start = time.perf_counter()
-        active = driver.request(pool, active)
-        timing["step_s"] += time.perf_counter()-start
-        if not active:
-            break
-        timing["frames"] += len(active)
-        if step < 80:
-            follow(pool, driver, active, plans, step)
-        else:
-            driver.enqueue_pool(pool)
-            start = time.perf_counter()
-            for slot in active:
-                logs[slot].append(data.sample(pool.scene(slot, sample=True)))
-            timing["sample_s"] += time.perf_counter()-start
-            driver.collect().submit(pool)
-        step += 1
-    start = time.perf_counter()
-    for slot, (_, folder) in batch.items():
-        cf.require_complete(folder)
-        with (folder / "post.jsonl").open("x", encoding="utf8") as f:
-            f.writelines(json.dumps(row)+"\n" for row in logs[slot])
-    timing["write_s"] += time.perf_counter()-start
-    batch.clear()
 
 
 def replay_sources(pool, width, jobs, sources, stack):

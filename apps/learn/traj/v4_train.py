@@ -334,7 +334,7 @@ def load(files, role=None, *, short=False):
         from .v4_empty import TRAIN, VAL
         fields = [*SHAPES, "expert"]
     if role:
-        from .v3_stage4_collect import check_split
+        from .splits import check_split
         if not short:
             fields.extend(("returns", "return_valid"))
         fields.extend(("controls", "passed", "distance", "measured",

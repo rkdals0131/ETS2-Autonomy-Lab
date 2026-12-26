@@ -12,7 +12,7 @@ from . import v3_stage3_train as s3
 from .v3 import terminal_features
 from .v3_obs import SHAPES
 from .v3_road_data import FeatureCache, safety_legal
-from .v3_stage4_collect import check_split
+from .splits import check_split
 from .v3_teacher import total_score
 
 ROOT = Path("runs/v3-stage4-b/v3")

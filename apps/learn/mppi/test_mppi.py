@@ -1,6 +1,6 @@
 """Road rig kinematics against C++, recorded motion and closed forms, and near-grid geometry.
 
-검증 수준: 구성요소 시험  [planner](planner.py) [near](near.py)
+검증 수준: 구성요소 시험  [차량 운동](dynamics.py) [near](near.py)
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class Double(unittest.TestCase):
         # An aligned second trailer initially rotates the other way because
         # its pin is 1.5 m behind that axle.
         """중심축에서 벗어난 두 번째 연결점의 굴절각 변화"""
-        from mppi import planner as P
+        from mppi import dynamics as P
         model = R.RigModel(trailer_wheelbase_m=7., second_offset_m=1.5, second_wheelbase_m=8.)
         start = torch.tensor([0., 0., 0., math.pi / 6, 0.])
         derivative = R.rig_derivative(start, 1, torch.tensor(0.), model, True)

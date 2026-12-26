@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from closed_loop import finished, recorded_names, DEADLOCK  # noqa: E402
 from traj import scene as S  # noqa: E402
 from traj import scorer as SC  # noqa: E402
-from mppi import planner as MP  # noqa: E402
+from mppi import dynamics as MP  # noqa: E402
 
 LEFT_STRIP_AFTER_S = 5.0          # sim_city ends left_strip 5 s after the truck left the strip's lanes
 ON_LANE_M = 1.75                  # within this of a lane's centreline the truck is in it

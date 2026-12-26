@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from bev.test_agents import straight_sample
-from mppi.planner import Config
+from mppi.dynamics import Config
 from traj import interaction_data as data
 from traj.interaction import TrafficNet
 from traj.plan_response import PlanResponse, plans
@@ -87,7 +87,7 @@ class InteractionTest(unittest.TestCase):
         """앞차가 1 m/s로 움직이면 같은 속도로 따라갈 수 있고 더 빠르게 접근할 때만 겹친다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         """
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import slow_contact
         from traj.v3_obs import observe
         scene = warm_scenes()[0]
@@ -103,7 +103,7 @@ class InteractionTest(unittest.TestCase):
         """뒤따르는 저속 차량은 현재 위치에서 검사하고 옆 차로 합류와 횡단은 계속 투영한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         """
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import slow_contact
         from traj.v3_obs import observe
         scene = warm_scenes()[0]
@@ -123,7 +123,7 @@ class InteractionTest(unittest.TestCase):
     def test_bending_follower(self):
         """회전 중 감속하는 뒤차와 측면 진입·정면 접근·추월·정차 차량을 구분한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import slow_contact
         from traj.v3_obs import observe
         scene = warm_scenes()[0]
@@ -152,7 +152,7 @@ class InteractionTest(unittest.TestCase):
     def test_vehicle_beside_cab(self):
         """운전석 옆을 지나 앞으로 비스듬히 들어오는 차를 두고 출발하는 후보만 접촉으로 본다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import slow_contact
         from traj.v3_obs import observe
         scene = warm_scenes()[0]
@@ -170,7 +170,7 @@ class InteractionTest(unittest.TestCase):
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         """
         from pathlib import Path
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3_driver import V3Driver
         from traj.v3_obs import observe
         checkpoint = Path(__file__).parent / "runs/v3-stage5/v3/r0_s5/best.pt"
@@ -237,7 +237,7 @@ class InteractionTest(unittest.TestCase):
         """차량 정렬 후에도 좌회전, 우회전, 꺼짐, 미관측을 ID별로 구분한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         """
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3_obs import observe
         scene = warm_scenes()[0]
         scene["objects"] = [[30 - i*4, 0, 0, 5, 4.5, 1.9, 0, 0, i] for i in (1, 2, 3, 4)]
@@ -253,7 +253,7 @@ class InteractionTest(unittest.TestCase):
         """
         import json
         from pathlib import Path
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3_driver import V3Driver
         from traj.v3_obs import observe
         checkpoint = Path(__file__).parent / "runs/v3-stage5/v3/r0_s5/best.pt"
@@ -298,7 +298,7 @@ class InteractionTest(unittest.TestCase):
         """[종단 가치](traj/v3.py)는 장면과 궤적이 같으면 직전 계획과의 차이에 영향을 받지 않는다."""
         from traj.v3 import V3, terminal_features
         from traj.v3_obs import observe
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         obs, _ = observe(warm_scenes()[0])
         o = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
         net = V3().eval()
@@ -365,7 +365,7 @@ class InteractionTest(unittest.TestCase):
         """차량별 앞범퍼가 10 m 안에 있고 진행률이 99%를 넘을 때만 완주로 센다.
         [단위 시험](../../docs/requirements.md#req-ets-traffic) [GPS 평가](../sim/python/closed_loop.py)
         """
-        from traj.v3_stage5_data import loop
+        from traj.branching import loop
 
         trace = np.zeros((1, 7))
         route = dict(progress_m=995, remaining_m=5)
@@ -378,7 +378,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_value_after_plan(self):
         """8초 이후 빨간불 대기와 출발 실패를 구별하고 관측 구간의 신호 위반만 반영한다."""
-        from traj.v3_stage5_data import Outcome
+        from traj.branching import Outcome
         result = Outcome.__new__(Outcome)
         result.t = np.arange(401)/10
         result.end, result.reason = 40., "timeout"
@@ -448,12 +448,12 @@ class InteractionTest(unittest.TestCase):
     @torch.inference_mode()
     def test_v3_terminal_weight_and_bridge(self):
         """종단 가치의 가중치만 바꿔도 브리지가 읽는 궤적과 제어 명령 형식을 유지한다.
-        [통합 시험](../../docs/requirements.md#req-ets-trajectory)
+        [통합 시험](../../docs/requirements.md#req-ets-trajectory) [공용 점수](traj/scorer.py)
         """
         import json
         from pathlib import Path
         from apps.sim.python.traj_policy import Policy
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3_obs import observe
         from traj.v3_teacher import total_score
         checkpoint = Path(__file__).parent/"runs/v3-stage4-b/v3/r0_s4/best.pt"
@@ -543,7 +543,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_stage4_cf_losses_and_masking(self):
         """반사실 감속 및 양보 감독의 적용 범위와 역전파 [통합 시험](../../docs/requirements.md#req-ets-traffic)"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_stage4_train as cf
         from traj.v3 import V3
         from traj.v3_obs import observe
@@ -600,7 +600,7 @@ class InteractionTest(unittest.TestCase):
     def test_v3_courtesy_active_backward_compat(self):
         """교통 양보 점수의 호환성과 공동 역전파 [통합 시험](../../docs/requirements.md#req-ets-traffic)"""
         from pathlib import Path
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import V3, load_stage12_r0
         from traj.v3_obs import observe
         scene = warm_scenes()[0]
@@ -657,12 +657,13 @@ class InteractionTest(unittest.TestCase):
             self.assertTrue(any(p.grad.abs().sum() > 0 for p in module.parameters() if p.requires_grad))
 
     def test_v3_stage4_collect_guards_and_pack(self):
-        """반사실 자료 분리와 차량 추적 및 감사 하한 [단위 시험](../../docs/requirements.md#req-ets-traffic)"""
+        """반사실 자료 분리와 차량 추적 및 감사 하한 [단위 시험](../../docs/requirements.md#req-ets-traffic)
+        [경로 분할](traj/splits.py) [기존 분기 자료](traj/v3_stage4_collect.py)"""
         import json
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
-        from traj import v3_stage4_collect as cf
+        from traj import splits, v3_stage4_collect as cf
         for strip in ("s56-lyon", "s57-reims", "s63-stuttgart", "s68-hamburg", "s68-leipzig", "game-13"):
             with self.assertRaises(ValueError):
                 cf.reject_locked(strip)
@@ -674,8 +675,8 @@ class InteractionTest(unittest.TestCase):
         np.testing.assert_array_equal(states[:2, :3, 0], [[1, 2, 0], [2, 3, 4]])
         np.testing.assert_array_equal(valid[:2, :3], [[True, True, False], [True]*3])
         with TemporaryDirectory() as tmp, patch.object(cf, "ROOT", Path(tmp)):
-            for role, strip, pairs, collisions in (("dev", cf.v3_collect.DEV[0], 800, 80),
-                                                   ("train", cf.v3_collect.TRAIN[0], 5000, 500)):
+            for role, strip, pairs, collisions in (("dev", splits.DEV[0], 800, 80),
+                                                   ("train", splits.TRAIN[0], 5000, 500)):
                 row = dict(name="example", strip=strip, args=["--map-name", strip], policy="v3",
                            model="student.pt", style="normal", rig="double", seed=1)
                 plan = cf.ROOT/f"{role}.json"
@@ -737,7 +738,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_dense_rear_approach(self):
         """밀집 교통에서 후방 접근 차량 보존"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import relevant
         from traj.v3_obs import observe
         scene = warm_scenes()[0]
@@ -757,7 +758,7 @@ class InteractionTest(unittest.TestCase):
         """두세 차로 떨어진 출구로 한 차로 접근하면 직진과 반대 이동보다 유리하다.
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)
         [분기 선별](traj/v3_stage5_branches.py) [교사](traj/v3_teacher.py)"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
         from traj.v3 import physics
         from traj.v3_obs import observe
@@ -795,7 +796,7 @@ class InteractionTest(unittest.TestCase):
     def test_closed_road_label(self):
         """통행 제한과 막힌 길의 정차는 자유 출발 실패 표적에서 제외한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-progress)"""
-        from traj.v3_stage5_data import Outcome, closed_road
+        from traj.branching import Outcome, closed_road
         outcome = Outcome.__new__(Outcome)
         outcome.end, outcome.t, outcome.violations = 38., np.arange(0., 38., .1), []
         outcome.reason = "standing"
@@ -812,11 +813,11 @@ class InteractionTest(unittest.TestCase):
         [재추론](../sim/python/bag_parity.py) [로그 경로](../../tools/recorded_names.py)"""
         import tempfile
         from pathlib import Path
-        from traj.v3_stage5_branches import data
-        from mppi.planner import warm_scenes
+        from traj.splits import REPO
+        from mppi.dynamics import warm_scenes
         from traj_policy import Policy
         from bag_parity import replay_decisions
-        model = data.cf.REPO / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
+        model = REPO / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
         with tempfile.TemporaryDirectory() as tmp:
             for hybrid in (False, True):
                 folder = Path(tmp)/"neural" if hybrid else Path(tmp)
@@ -847,13 +848,16 @@ class InteractionTest(unittest.TestCase):
         """같은 PlannerCore 장면에서 JSON 단건과 메모리 배치가 관측 이력과 직접 제어를 보존한다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)
         [메모리 전달](../sim/src/city_vec_capi.cpp) [관측](../sim/src/v3_observation.cpp)"""
-        from traj.v3_stage5_branches import CityVec, V3Driver, data
-        root = data.cf.REPO
+        from traj.branching import CityVec, read, sample
+        from traj.v3_obs import views
+        from traj.v3_driver import V3Driver
+        from traj.splits import REPO
+        root = REPO
         model = root / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
         if not model.exists() or not (root / "apps/sim/build/city_vec.dll").exists():
             self.skipTest("Stage 5A and CityVec required")
         live, batch = V3Driver(model, commands=False), V3Driver(model)
-        for row in data.read(root/"apps/sim/scenarios/stage5_demo.json")["runs"]:
+        for row in read(root/"apps/sim/scenarios/stage5_demo.json")["runs"]:
             if row["case"] not in ("open", "stop", "city"):
                 continue
             args = row["args"]
@@ -866,14 +870,14 @@ class InteractionTest(unittest.TestCase):
                 for _ in range(12):
                     batch.request(pool)
                     scene = pool.scene(0)
-                    self.assertEqual(data.sample(scene), data.sample(pool.scene(0, sample=True)))
+                    self.assertEqual(sample(scene), sample(pool.scene(0, sample=True)))
                     expected = live.solve(scene)
                     batch.enqueue_pool(pool)
                     action = batch.collect()
                     np.testing.assert_array_equal(live.rows, batch.rows)
                     np.testing.assert_array_equal(live.state, batch.state)
                     need = scene.get("exit_need") or {}
-                    np.testing.assert_array_equal(data.v3_obs.views(batch.rows[0])["corridor_meta"][5:],
+                    np.testing.assert_array_equal(views(batch.rows[0])["corridor_meta"][5:],
                                                   np.float32([need.get("delta", 0), need.get("distance_m", -1)]))
                     self.assertEqual(expected, action.answer(scene, 0))
                     action.submit(pool)
@@ -882,13 +886,15 @@ class InteractionTest(unittest.TestCase):
     def test_branch_signalling_matches_live_policy(self):
         """디종 추월의 첫 8초에 배포 응답과 같은 궤적·제어를 분기에 주면 차로 채택도 같다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)
-        [분기](traj/v3_stage5_branches.py)"""
-        from traj.v3_stage5_branches import CityVec, V3Driver, data, submit_branch
-        root = data.cf.REPO
+        [분기](traj/branching.py)"""
+        from traj.branching import CityVec, read, submit_branch
+        from traj.v3_driver import V3Driver
+        from traj.splits import REPO
+        root = REPO
         checkpoint = root / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
         if not checkpoint.exists() or not (root / "apps/sim/build/city_vec.dll").exists():
             self.skipTest("Stage 5A and CityVec required")
-        row = next(r for r in data.read(root/"apps/sim/scenarios/stage5_demo.json")["runs"]
+        row = next(r for r in read(root/"apps/sim/scenarios/stage5_demo.json")["runs"]
                    if r["case"] == "open")
         args = row["args"]
         for opt in ("--graph", "--junctions", "--route"):
@@ -925,7 +931,8 @@ class InteractionTest(unittest.TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from traj import v3_stage5_data as data
-        name = data.cf.v3_collect.TRAIN[0]
+        from traj.splits import TRAIN
+        name = TRAIN[0]
         row = dict(name="early", strip=name, args=["--map-name", name])
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -949,7 +956,7 @@ class InteractionTest(unittest.TestCase):
         """0.2초의 6 cm 이탈은 0.5초에 회랑으로 복귀해도 검출한다. 충돌용 차체는 유지한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
         [교사](traj/v3_teacher.py) [차체](traj/v3.py)"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
         from traj.v3 import physics, boundary_corners
         from traj.v3_obs import observe
@@ -976,7 +983,7 @@ class InteractionTest(unittest.TestCase):
     def test_v3_parallel_lane_progress(self):
         """현재 차로와 옆 차로의 진행률 비교
         [단위 시험](../../docs/requirements.md#req-ets-progress)"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
         from traj.v3 import physics
         from traj.v3_obs import observe
@@ -1004,7 +1011,7 @@ class InteractionTest(unittest.TestCase):
     def test_v3_driver_dense_graph(self):
         """혼잡 장면에서 CUDA 그래프 반복 실행과 진단 결과 확인"""
         from pathlib import Path
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3_driver import V3Driver
         from traj.v3_obs import observe
         checkpoint = Path(__file__).parent/"runs/v3-road-v3/r0/best.pt"
@@ -1028,7 +1035,7 @@ class InteractionTest(unittest.TestCase):
     @torch.no_grad()
     def test_v3_shared_lattice_and_student_scores(self):
         """같은 후보 궤적에 대한 학생 정책 점수 경로 대조"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import V3, physics, terminal_features
         from traj.v3_obs import observe
         obs, _ = observe(warm_scenes()[6])
@@ -1090,7 +1097,7 @@ class InteractionTest(unittest.TestCase):
     @torch.no_grad()
     def test_v3_hybrid_line_and_destination_tolerances(self):
         """정지선과 목적지 허용 오차 경계에서 혼합 정책의 점수 구분"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import V3, signal_features
         from traj.v3_obs import observe
         net = V3().eval()
@@ -1124,7 +1131,7 @@ class InteractionTest(unittest.TestCase):
     @torch.no_grad()
     def test_v3_full_empty_road_and_transfer(self):
         """빈 도로 조건과 전체 교통 모델 사이의 가중치 전이 확인"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3_obs import observe
         from traj.v3 import Forecast, V3
 
@@ -1166,7 +1173,7 @@ class InteractionTest(unittest.TestCase):
     @torch.inference_mode()
     def test_v3_cuda_graph_observes_a_changed_stop(self):
         """정지 지시 변경이 CUDA 그래프의 새 입력에 반영되는지 확인"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj.v3 import V3
         from traj.v3_obs import observe
         from traj.v3_driver import V3Driver
@@ -1224,7 +1231,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_brakes_for_curves_and_junctions_before_the_cap(self):
         """곡선과 교차로 진입 전 감속 시작"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
 
         scene = warm_scenes()[0]
@@ -1240,7 +1247,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_stopping_beats_progress_through_red_or_occupied_space(self):
         """적색 신호와 점유 공간 통과보다 정지를 우선"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
 
         scene = warm_scenes()[0]
@@ -1258,7 +1265,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_reserves_stopping_space_before_unseen_lane_tail(self):
         """관측이 끝난 차로 너머로 진행하기 전 정지 거리 확보"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
 
         scene = warm_scenes()[0]
@@ -1277,7 +1284,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_must_be_able_to_stop_beyond_the_horizon(self):
         """예측 구간 너머의 정지 가능성 반영"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
 
         scene = warm_scenes()[0]
@@ -1304,7 +1311,7 @@ class InteractionTest(unittest.TestCase):
 
     def test_v3_credits_the_continuing_lane_at_a_split(self):
         """분기점에서 본선 진행에 대한 점수 보존"""
-        from mppi.planner import warm_scenes
+        from mppi.dynamics import warm_scenes
         from traj import v3_teacher as teacher
 
         scene = warm_scenes()[0]
@@ -1318,7 +1325,7 @@ class InteractionTest(unittest.TestCase):
         self.assertGreater(exit_right, keep)
 
     def test_follower_cannot_react_to_a_later_change_of_plan(self):
-        """뒤차가 미래의 자차 계획 변경에 미리 반응하지 않음"""
+        """[반응 예측](traj/plan_response.py)에서 뒤차가 미래의 자차 계획 변경에 미리 반응하지 않는다."""
         speed = np.array([12.])
         u = np.array([[[0., -3.], [0., 1.]]])
         leader = plans(speed, np.zeros_like(speed), u, Config())
