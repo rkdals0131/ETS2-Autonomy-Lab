@@ -93,6 +93,7 @@ struct DriveNode {
     // The lane the truck is in (nearest, within half its width) from the three files, or none
     // and why not (lane_problem).
     std::pair<std::unique_ptr<LanePath>,int> find_lane(const FrameInputs& in);
+    bool lane_settled(const FrameInputs& in,LanePath* lane) const;
     End ending(End end,const char* reason,std::string detail={});
     std::optional<int> signal_lever(const FrameInputs& in,Clock::time_point now) const;
     double signal_t(Clock::time_point now) const;

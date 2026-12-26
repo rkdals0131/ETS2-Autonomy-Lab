@@ -526,6 +526,12 @@ int GtDrive::run() {
             // The session in autopilot mode or at the cruise speed, its end logged, the control released.
             const auto engage=[&](double speed)->End {
                 taken=0;std::tie(road.lane,road.lane_side)=find_lane(live);
+                // Moving under rule-based control requires LCC from the first frame.
+                if(pilot_mode && !neural_drive && live.vehicle->speed_mps>standstill::already_driving &&
+                   !lane_settled(live,road.lane.get())) {
+                    attempted(last_attempt.trigger,"refused",road.lane_problem.empty()?"align with the lane before engaging":road.lane_problem);
+                    return End::Released;
+                }
                 // An explicit provider loss is different from a pending map update.
                 // Keep the driver's axes until a new road request with a valid lane.
                 if(pilot_mode && neural_drive && !road.lane && is_no_lane_error(road.lane_problem) &&

@@ -754,7 +754,12 @@ DriveOutput DriveEpoch::tick(DriveCore& owner,const DriveInput& frame) {
             && line_ahead_m-front_offset-settings->stop_margin_m<=3 && std::abs(frame.speed)<standstill::destination_start;
         for(const auto& line:start_sequence.update(si)) log<<line<<'\n';
         if(start_sequence.done() && !pilot_started) {
-            if(!start_sequence.standing()) pilot_started=true;   // driving already: the ACC goes on as in cruise mode
+            if(!start_sequence.standing()) {
+                // The truck can move between the arm request and the first observation.
+                // Direct control also supports steering without a lane reference.
+                if(!steering && !neural_drive) return ending("autopilot_start_failed","cannot steer at engagement: "+no_lane);
+                pilot_started=true;
+            }
             else if(lcc && lcc_state==Lcc::Active) {
                 pilot_started=true;hold_release.start();
                 log<<"Autopilot: starting at "<<std::lround(pilot.mps*3.6)<<" km/h (limit "

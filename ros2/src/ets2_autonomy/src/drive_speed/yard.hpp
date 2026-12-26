@@ -75,9 +75,6 @@ struct YardMode : virtual DriveNode {
 
     double yard_t(Clock::time_point now) const;
     void load_yards();
-    // Whether LCC could take a lane here (the session's on_lane and the start button's rule): the lane the truck
-    // is in (find_lane: within half its width, over 50 m ahead) and lane_fit's settled.
-    bool lane_settled(const FrameInputs& in);
     static planning::YardJobTarget yard_job(const ets2_msgs::msg::JobTarget& m);
     // The measured rig model for the tractor's tag axle (kinematic_axles.hpp's lift_axle_down).
     control::RigModel yard_rig() const;

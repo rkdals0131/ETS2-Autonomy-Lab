@@ -61,17 +61,6 @@ void YardMode::load_yards() {
     yard_session.emplace(&yard_library,yard_model,yard_settings);
 }
 
-bool YardMode::lane_settled(const FrameInputs& in) {
-    if(in.front_axle<=0 || !in.vehicle) return false;
-    auto found=find_lane(in);
-    if(!found.first) return false;
-    const auto axles=kinematic_axles(in.axle_wheels,in.grounded);
-    const auto [x,y]=rear_point(in);
-    const double v=std::isfinite(in.vehicle->speed_mps)?in.vehicle->speed_mps:0;
-    const auto goal=LateralController::update(*found.first,x,y,in.ego_yaw,v,axles.wheelbase(),lateral_settings(*configuration.load()));
-    return lane_fit(goal.offset,goal.heading_error,0,found.first->width,v).settled;
-}
-
 planning::YardJobTarget YardMode::yard_job(const ets2_msgs::msg::JobTarget& m) {
     planning::YardJobTarget j;
     j.available=m.available;j.economy=m.economy;j.job=m.job;j.source_company_id=m.source_company_id;j.target_company_id=m.target_company_id;
@@ -301,7 +290,7 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
 void YardMode::yard_place(const FrameInputs& in,Clock::time_point now,bool force) {
     if(!force && now<next_yard_lane) return;
     next_yard_lane=now+500ms;
-    yard_on_lane=lane_settled(in);
+    yard_on_lane=in.front_axle>0 && in.vehicle && lane_settled(in,find_lane(in).first.get());
     yard_in_yard=yard_loaded && in.pose_received && yard_library.find_by_position(in.ego_x,in.ego_y).found();
 }
 

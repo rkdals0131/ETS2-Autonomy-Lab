@@ -1950,6 +1950,26 @@ struct TwoLanes : control::DriveMap {
     }
 };
 
+// 12월 26일 고속도로 재개와 하선 직후의 자세. 차로 파일이 있어도 첫 주기에
+// 조향하지 못하면 제어를 인수하지 않는다. 같은 속도로 정렬된 차는 정상 인수한다.
+void CityMovingEngagement() {
+    neural::State policy;
+    std::vector<TrafficObject> actors;
+    const auto engage=[&](double speed,double offset,double heading) {
+        control::DriveCore core;
+        core.lane=std::make_unique<LanePath>(std::vector<std::array<double,2>>{{-50,0},{500,0}},4.5);
+        control::DriveInput in(policy,actors);
+        in.pilot_mode=true;in.speed=speed;in.ego_y=offset;in.ego_yaw=heading;
+        in.gear_known=true;in.gear=5;in.engine_rpm=1100;in.parking_brake=false;
+        struct RelayMessage : control::DriveCommand {uint8_t axes=0;} msg;
+        return drive_speed::drive_tick(core,in,msg);
+    };
+    const auto aligned=engage(23.66,0,0);
+    CHECK(aligned.release.empty() && aligned.steering);
+    CHECK(engage(23.66,1.806,.073).release=="autopilot_start_failed");
+    CHECK(engage(6.17,-.181,-.354).release=="autopilot_start_failed");
+}
+
 // 에르푸르트의 신호 대기. ACC가 이미 HOLD에 들어간 0.13 m/s에서 미세 감속 요청으로
 // 제동이 풀리거나 정지 후 정책의 양의 요청만으로 출발하면 안 된다. 신호 해제 뒤에는 출발한다.
 void CityDirectSignalHold() {
@@ -2721,6 +2741,7 @@ int main(int argc,char** argv) {
         {"CityRouteProgress",CityRouteProgress},{"CityRouteExit",CityRouteExit},
         {"CityGraphOffset",CityGraphOffset},{"CityStripMatch",CityStripMatch},{"CityPlannerParity",CityPlannerParity},{"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSignalHold",CityDirectSignalHold},{"CityDirectSearchStop",CityDirectSearchStop},
+        {"CityMovingEngagement",CityMovingEngagement},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},{"CityRecordedStart",CityRecordedStart},{"CityStaticWorld",CityStaticWorld},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},

@@ -28,6 +28,15 @@ std::pair<std::unique_ptr<LanePath>,int> DriveNode::find_lane(const FrameInputs&
     return lane_source->find(x,y,in.ego_yaw,road.lane_problem);
 }
 
+bool DriveNode::lane_settled(const FrameInputs& in,LanePath* lane) const {
+    if(!lane || in.front_axle<=0 || !in.vehicle || !std::isfinite(in.vehicle->speed_mps)) return false;
+    const auto axles=kinematic_axles(in.axle_wheels,in.grounded);
+    const auto [x,y]=rear_point(in);
+    const auto v=in.vehicle->speed_mps;
+    const auto goal=LateralController::update(*lane,x,y,in.ego_yaw,v,axles.wheelbase(),lateral_settings(*configuration.load()));
+    return lane_fit(goal.offset,goal.heading_error,0,lane->width,v).settled;
+}
+
 End DriveNode::ending(End end,const char* reason,std::string detail) {end_reason=reason;end_detail=std::move(detail);return end;}
 
 std::optional<int> DriveNode::signal_lever(const FrameInputs& in,Clock::time_point now) const {

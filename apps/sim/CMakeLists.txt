@@ -186,7 +186,7 @@ foreach(case CityGraphLinks CityGraphOffset CityStripMatch CityRouteProgress Cit
              CityAiKeepsOffNoVehicleRoads CityAiFollowsThroughJunction CityRecordedTraffic CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch
              CityDirectKeepsTheTargetLane CityDirectDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSignalHold CityDirectSearchStop
-             CityPlannerParity CityDriveParity CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse CityRecordedStart CityStaticWorld)
+             CityPlannerParity CityDriveParity CityMovingEngagement CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse CityRecordedStart CityStaticWorld)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 set_property(TEST CityRecordedStart APPEND PROPERTY LABELS "실측 시작 자세와 적용 조향 보존 및 다음 표지에서 SDK 제한속도 교체" "통합 시험" REQ-ETS-TRAJECTORY)
@@ -234,6 +234,7 @@ set_property(TEST CitySnapshotBitExact APPEND PROPERTY LABELS "분기 후 본 �
 set_property(TEST CityBranchesDivergeOnAction APPEND PROPERTY LABELS "합류와 양보에 따른 후속 차량 반응" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityPlannerParity APPEND PROPERTY LABELS "계획 어댑터의 장면·신호·정지점 일치와 차량별 이력 독립성" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityDriveParity APPEND PROPERTY LABELS "두 주행 어댑터의 명령 일치와 차량별 제어 상태 독립성" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityMovingEngagement APPEND PROPERTY LABELS "주행 중 조향할 수 없는 자세에서 제어 인수 거부" "통합 시험" REQ-ETS-FALLBACK)
 if(Python3_FOUND)
   set(REPLAY_PYTHON "${REPO}/apps/learn/.venv-cuda/Scripts/python.exe")
   if(NOT EXISTS "${REPLAY_PYTHON}")
