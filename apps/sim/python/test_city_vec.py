@@ -122,6 +122,31 @@ class VectorCity(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 vec.submit_actions(*fixed(1))
 
+    def test_branch_speed_budget(self):
+        """시속 36 km 도로에서 운전자 가산 20%를 적용해 0.3초간 3.6 m만 인정한다.
+        재분기한 자식은 부모의 누적 거리를 물려받지 않는다.
+        [주행 점수](../../../docs/learning/60_rules_to_network.md#주행-점수)
+        [차량 측정](../src/city/city_sim.cpp) [분기 결과](../src/city_vec_capi.cpp)"""
+        with CityVec(3) as pool:
+            pool.configure(0, [*options("open", 760000, 6.), "--start-limit-kmh", "36",
+                               "--speed-offset-percent", "20"])
+            pool.step_until_policy(slots=[0])
+            for _ in range(3):
+                pool.submit_actions(*fixed(1))
+                pool.step_until_policy(slots=[0])
+            pool.snapshot_copy(0, 1)
+            for _ in range(3):
+                pool.step_until_policy(slots=[1])
+                pool.submit_actions(*fixed(1))
+            pool.step_until_policy(slots=[1])
+            self.assertAlmostEqual(pool.measures(1)["allowed_m"], 3.6)
+            pool.snapshot_copy(1, 2)
+            pool.step_until_policy(slots=[2])
+            pool.submit_actions(*fixed(1))
+            pool.step_until_policy(slots=[2])
+            self.assertAlmostEqual(pool.measures(2)["allowed_m"], 1.2)
+            self.assertAlmostEqual(pool.measures(1)["allowed_m"], 3.6)
+
     def test_snapshot_branch(self):
         """분기에서 지연과 레버 이력을 보존하고 전 후보가 탈락한 슬롯만 방향 지시를 취소하고 제동한다."""
         with CityVec(2) as vec:

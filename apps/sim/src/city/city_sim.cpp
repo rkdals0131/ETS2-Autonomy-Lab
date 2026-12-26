@@ -28,6 +28,7 @@
 #include <stdexcept>
 
 #include "control/defaults.hpp"
+#include "planning/exit_approach.hpp"
 #include "control/planner_cap.hpp"
 #include "control/yard_follow.hpp"
 #include "prediction/st_plan.hpp"
@@ -196,6 +197,7 @@ CitySim::CitySim(CityConfig config,std::shared_ptr<const Graph> graph,std::uniqu
 CitySim::CitySim(const CitySim& src,CitySim* previous):CityState(src),live_(src.live_?src.live_->fork():nullptr) {
     // 원본의 출력 스트림과 통신은 분기가 공유하지 않는다.
     cfg_.out_dir.clear();cfg_.work_dir.clear();
+    measuring_branch_=true;
     if(!live_) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
     traffic_.bind_signals(signals_);
     planner_=std::make_unique<Planner>(*src.planner_,live_.get(),previous?previous->planner_.get():nullptr);
@@ -1442,6 +1444,7 @@ bool CitySim::step() {
     metrics_.traffic_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     // The AI held by the ego, the deadlocks and the turns' measures (read only: the episode is the same).
     watch_ai_for_ego();
+    if(measuring_branch_) measure_branch();
     if(int(std::lround(t_*100))%10==0) watch_turns();
     t_+=control_dt;++frame_;++metrics_.control_steps;metrics_.sim_s=t_;
     if(collides()) {++metrics_.collisions;done_=true;metrics_.end_reason="collision";}
@@ -1506,8 +1509,84 @@ void CitySim::inject_due() {
 // The AI vehicles the ego holds (Vehicle::for_ego 2-5 while slowing or standing) as events, and the
 // deadlocks: the truck standing over 10 s for such a vehicle (its ACC lead, the planner's junction yield's
 // vehicle or the turn conflict's) while that vehicle stands over 10 s held by the truck. Every frame.
+void CitySim::measure_branch() {
+    auto& m=branch_measures_;
+    const auto& p=*planner_;
+    const auto& w=p.c.w;
+    const double speed=std::max(0.,v_);
+    const double cap=p.out.pilot.mps;
+    if(std::isfinite(cap) && cap>0) {
+        m.allowed_m+=cap*control_dt;
+        m.overspeed_m+=std::max(0.,speed-cap)*control_dt;
+    }
+    m.acceleration_sq_s+=a_*a_*control_dt;
+    m.lateral_peak=std::max(m.lateral_peak,std::abs(speed*yaw_rate_));
+    if(!w.lane || w.lane->points.size()<2) {previous_lane_offset_=NAN;return;}
+    const LanePath* lane=&*w.lane;
+    auto here=lane->ego_projection(x_,y_,w.path_s,0,yaw_);
+    int side=0;
+    for(int direction:{-1,1}) {
+        const auto& adjacent=w.side(direction);
+        if(!adjacent || adjacent->points.size()<2) continue;
+        auto other=adjacent->ego_projection(x_,y_,NAN,0,yaw_);
+        if(other.d<here.d && other.d<=adjacent->width/2) {
+            here=other;lane=&*adjacent;side=direction;
+        }
+    }
+    const double half=lane->width/2;
+    if(!(half>0 && here.d<=half)) {previous_lane_offset_=NAN;return;}
+    m.lane_s+=control_dt;
+    m.offset_m_s+=here.d*control_dt;
+    m.center_fraction_s+=here.d/half*control_dt;
+    const bool entering=std::abs(here.offset-previous_lane_offset_)>half;
+    previous_lane_offset_=here.offset;
+    if(entering) ++m.entries;
+    const double rear=cfg_.trailer?lane_gap_rear_trailer_m:lane_gap_rear_cab_m;
+    double gap=INFINITY;
+    lane_traffic(objects_,*lane,here.s,z_,grade_,[&](const TrafficObject& a,double at) {
+        const double front=at-a.length/2-ego_front,behind=-rear-(at+a.length/2);
+        if(at>=ego_front) gap=std::min(gap,std::max(0.,front));
+        if(entering) {
+            const bool ahead=front>=0 || (behind<0 && at>=0);
+            const double required=ahead?gap_ahead_m(speed,a.speed):gap_behind_m(speed,a.speed);
+            const double missing=required-(ahead?front:behind);
+            auto& peak=ahead?m.front_shortfall_m:m.rear_shortfall_m;
+            peak=std::max(peak,missing);
+            m.entry_fraction=std::max(m.entry_fraction,missing/required);
+        }
+        return false;
+    });
+    const double shortage=speed*p.obs.speed_settings.following_time_s-gap;
+    if(shortage>0) {
+        m.headway_deficit_m_s+=shortage*control_dt;
+        m.following_s+=control_dt;
+    }
+    const int delta=planning::route_lanes(w);
+    const int remaining=delta?std::abs(delta-side):0;
+    if(remaining) {
+        const planning::ExitApproachSettings budget;
+        const double opening=planning::route_lane_start_distance(w);
+        const double room=std::max(0.,planning::route_distance(w)-(std::isfinite(opening)?opening:0.));
+        const double required=speed*(remaining*budget.change_s+budget.settle_s+budget.gap_s);
+        m.exit_shortfall_m=std::max(m.exit_shortfall_m,required-room);
+        if(required>0) m.exit_fraction=std::max(m.exit_fraction,1-room/required);
+    }
+    const LanePath* right=side<0?&*w.lane:side==0 && w.right?&*w.right:nullptr;
+    if(!right || right->points.size()<2 || !planning::keep_right_road(w) || speed<=0 || delta<0) return;
+    const auto r=right->ego_projection(x_,y_,NAN,0,yaw_);
+    if(!entered_adjacent(*right,*lane,x_,y_,here.s,-1)) return;
+    if(!lane_gap(objects_,*right,r.s,ego_front,rear,speed,z_,grade_).free()) return;
+    bool passing=false;
+    lane_traffic(objects_,*right,r.s,z_,grade_,[&](const TrafficObject& a,double at){
+        passing=at>0 && speed>a.speed && at-a.length/2-ego_front<=speed*planning::scene::pass_s;
+        return passing;
+    });
+    if(!passing) m.passing_idle_s+=control_dt;
+}
+
 void CitySim::watch_ai_for_ego() {
     for(const auto& v:traffic_.vehicles) {
+        if(measuring_branch_ && v.for_ego>=2) branch_measures_.induced_decel=std::max(branch_measures_.induced_decel,-double(v.a));
         const bool held=v.for_ego>=2 && (v.a<-.1 || v.v<.3);
         auto it=held_.find(v.id);
         if(!held) {

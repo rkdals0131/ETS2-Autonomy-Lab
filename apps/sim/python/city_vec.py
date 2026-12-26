@@ -50,6 +50,7 @@ def library():
         "branch_mode": (count, handle, count, count),
         "dashboard": (count, handle, count, pointer(ct.c_double)),
         "state": (count, handle, count, pointer(State)),
+        "measures": (count, handle, count, pointer(ct.c_char_p)),
         "hard_brakes": (count, handle, count, pointer(ct.c_int32)),
         "snapshot_copy": (count, handle, count, count, ct.c_char_p, ct.c_double),
     }
@@ -143,6 +144,12 @@ class CityVec:
         values = (ct.c_double * 3)()
         self._call(self.lib.city_vec_dashboard, slot, values)
         return dict(zip(("gear", "brake", "throttle"), values))
+
+    def measures(self, slot):
+        """분기 시점 이후의 주행 결과만 읽는다. 입력 패커와 공유하지 않는다."""
+        data = ct.c_char_p()
+        self._call(self.lib.city_vec_measures, slot, ct.byref(data))
+        return json.loads(data.value)
 
     def hard_brakes(self, slot):
         count = ct.c_int32()

@@ -288,6 +288,14 @@ protected:
     PolicyClock policy_clock_;
 };
 
+struct BranchMeasures {
+    double allowed_m=0,overspeed_m=0,headway_deficit_m_s=0,following_s=0;
+    double entry_fraction=0,front_shortfall_m=0,rear_shortfall_m=0,induced_decel=0;
+    double offset_m_s=0,lane_s=0,center_fraction_s=0,exit_shortfall_m=0,exit_fraction=0,passing_idle_s=0;
+    double acceleration_sq_s=0,lateral_peak=0;
+    int entries=0;
+};
+
 class CitySim : private CityState {
 public:
     explicit CitySim(CityConfig config);
@@ -296,6 +304,7 @@ public:
     CitySim& operator=(const CitySim&)=delete;
     std::shared_ptr<CitySim> fork(std::shared_ptr<CitySim> previous) const;
     void record_branch(std::string directory,double duration);
+    const BranchMeasures& branch_measures() const {return branch_measures_;}
     void reset();
     bool step();                               // one 50 Hz frame; false once the episode is over
     // 직접 제어에서만 정책 입력 경계에 멈춘다. 장면은 응답 제출 전까지 참조할 수 있다.
@@ -349,6 +358,10 @@ private:
     void update_tolls(bool pressed,bool emergency);
     void plan_tick();
     void match_c1();
+    void measure_branch();
+    BranchMeasures branch_measures_;
+    bool measuring_branch_=false;
+    double previous_lane_offset_=NAN;
     std::vector<Mover> ego_movers() const;
     // The truck's boxes (tractor, trailer: x, y, yaw, length, width) at a pose with a hitch angle.
     BodyBoxes ego_boxes_at(double x,double y,double yaw,double hitch) const;

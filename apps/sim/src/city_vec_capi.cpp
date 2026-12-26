@@ -107,6 +107,22 @@ CITY_API int city_vec_state(Pool* pool,int slot,State* state) {
 }
 
 // Evaluation only. The observation and state ABIs stay unchanged.
+CITY_API int city_vec_measures(Pool* pool,int index,const char** data) {
+    return city::call(pool,[&]{
+        const auto& slot=pool->slots.at(index);
+        if(!slot.sim || slot.branch) throw std::logic_error("아직 실행하지 않은 분기입니다.");
+        const auto& m=slot.sim->branch_measures();
+        pool->diagnostic=nlohmann::json{
+            {"allowed_m",m.allowed_m},{"overspeed_m",m.overspeed_m},{"headway_deficit_m_s",m.headway_deficit_m_s},
+            {"following_s",m.following_s},{"entry_fraction",m.entry_fraction},{"front_shortfall_m",m.front_shortfall_m},{"rear_shortfall_m",m.rear_shortfall_m},
+            {"induced_decel",m.induced_decel},{"offset_m_s",m.offset_m_s},{"lane_s",m.lane_s},
+            {"center_fraction_s",m.center_fraction_s},{"exit_shortfall_m",m.exit_shortfall_m},{"exit_fraction",m.exit_fraction},
+            {"passing_idle_s",m.passing_idle_s},{"acceleration_sq_s",m.acceleration_sq_s},{"lateral_peak",m.lateral_peak},
+            {"entries",m.entries}}.dump();
+        *data=pool->diagnostic.c_str();
+    });
+}
+
 CITY_API int city_vec_hard_brakes(Pool* pool,int slot,int32_t* count) {
     return city::call(pool,[&]{
         const auto& s=pool->slots.at(slot);
