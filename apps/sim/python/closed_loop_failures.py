@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from closed_loop import finished, recorded_names, DEADLOCK  # noqa: E402
 from traj import scene as S  # noqa: E402
 from traj import scorer as SC  # noqa: E402
-from mppi import dynamics as MP  # noqa: E402
+from sim_world import dynamics as MP  # noqa: E402
 
 LEFT_STRIP_AFTER_S = 5.0          # sim_city ends left_strip 5 s after the truck left the strip's lanes
 ON_LANE_M = 1.75                  # within this of a lane's centreline the truck is in it
@@ -68,11 +68,11 @@ class Run:
         self.xy = xy
         self.dist = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]) if len(xy) else np.zeros(0)
         self.decisions = read_jsonl(self.dir / "decisions.jsonl")
-        self.mppi = read_jsonl(recorded_names.result(self.dir))
+        self.neural = read_jsonl(recorded_names.result(self.dir))
         self._scenes = None
 
-    def mppi_between(self, t0, t1):
-        return [d for d in self.mppi if t0 - 1e-6 <= float(d.get("t", -1)) <= t1 + 1e-6]
+    def neural_between(self, t0, t1):
+        return [d for d in self.neural if t0 - 1e-6 <= float(d.get("t", -1)) <= t1 + 1e-6]
 
     @property
     def scenes(self):
@@ -243,14 +243,14 @@ def classify(ev):
     return k
 
 
-MPPI_WINDOW_S = 4.0
-MPPI_END_LOOK_S = 30.0
-MPPI_OFF_M = 1.5
-MPPI_SLOW_MPS = 3.0
-MPPI_CREEP_MPS = 1.6
-MPPI_OBJECTS_HIGH = 150.0       # w_margin: one step in a crossing hypothesis' C9 margin
-MPPI_EXIT_LOOK_S = 40.0          # the planner's lane change requests this long before a left_strip
-MPPI_EXIT_LAST_S = 5.0           # the branches in this long before the last request
+DECISION_WINDOW_S = 4.0
+DECISION_END_LOOK_S = 30.0
+DECISION_OFF_M = 1.5
+DECISION_SLOW_MPS = 3.0
+DECISION_CREEP_MPS = 1.6
+DECISION_OBJECTS_HIGH = 150.0       # w_margin: one step in a crossing hypothesis' C9 margin
+DECISION_EXIT_LOOK_S = 40.0          # the planner's lane change requests this long before a left_strip
+DECISION_EXIT_LAST_S = 5.0           # the branches in this long before the last request
 JUNCTION_JOIN_M = 2.0
 STOP_MARGIN_M = MP.Config.stop_margin_m
 
@@ -301,16 +301,16 @@ def _branch_kind(name):
     return lateral, longitudinal
 
 
-def mppi_cause(ev, run):
-    """A cause from the road MPPI's own decisions (neural.jsonl.gz: chosen branch, branch costs and terms,
-    targets, lines, speed and offset from the route line) in the MPPI_WINDOW_S before the event, and the
+def neural_cause(ev, run):
+    """A cause from the road policy's own decisions (neural.jsonl.gz: chosen branch, branch costs and terms,
+    targets, lines, speed and offset from the route line) in the DECISION_WINDOW_S before the event, and the
     evidence it read. None for a run without the log."""
-    if not run.mppi:
+    if not run.neural:
         return None, None
     k, t = ev["kind"], ev["t"]
-    rows = run.mppi_between(t - MPPI_WINDOW_S, t + 0.05)
+    rows = run.neural_between(t - DECISION_WINDOW_S, t + 0.05)
     if not rows:
-        return "mppi: no decision before the event", {}
+        return "neural: no decision before the event", {}
     last = rows[-1]
     chosen = [r.get("branch") for r in rows]
     lat_kinds = {_branch_kind(b)[0] for b in chosen}
@@ -325,67 +325,67 @@ def mppi_cause(ev, run):
     if k in ("left_strip", "lane_departure", "passed_destination"):
         if k == "passed_destination":
             known = [(min(ln[1] for ln in r.get("lines") or [] if ln[0] in ("route_end", "destination")), r)
-                     for r in run.mppi_between(t - MPPI_END_LOOK_S, t + 0.05)
+                     for r in run.neural_between(t - DECISION_END_LOOK_S, t + 0.05)
                      if any(ln[0] in ("route_end", "destination") for ln in r.get("lines") or [])]
             if not known:
-                return "mppi: past the destination, no line for it", ev_m
+                return "neural: past the destination, no line for it", ev_m
             dist, near = min(known, key=lambda x: abs(x[0]))
             sc = run.scene_at(float(near.get("t", t)))
             place = destination_place(sc[1], dist) if sc else None
             ev_m.update({"end_branch": near.get("branch"), "end_branches": near.get("branches"), "end_terms": near.get("branch_terms"),
                          "end_v": near.get("v"), "end_t": near.get("t"), "end_line_m": dist, "end_junctions": junction_spans(sc[1]) if sc else None})
             where = f" {place}" if place else ""
-            return f"mppi: past the destination{where} with its line known, {_branch_kind(near.get('branch'))[1]} chosen at the line", ev_m
-        asks = [(tt, int((s.get("teacher") or {}).get("want_side", 0) or 0)) for tt, s, _ in run.scenes_between(t - MPPI_EXIT_LOOK_S, t)]
+            return f"neural: past the destination{where} with its line known, {_branch_kind(near.get('branch'))[1]} chosen at the line", ev_m
+        asks = [(tt, int((s.get("teacher") or {}).get("want_side", 0) or 0)) for tt, s, _ in run.scenes_between(t - DECISION_EXIT_LOOK_S, t)]
         asks = [(tt, w) for tt, w in asks if w]
         if k == "left_strip" and asks and asks[-1][0] - asks[0][0] >= 2.0:
             # The planner asked for a lane change before the truck left the strip: the route turned off (an
             # exit) from a lane the truck did not reach. Its branches at the last request say why.
             side = "right" if sum(w for _, w in asks) > 0 else "left"
             t_last = asks[-1][0]
-            look = run.mppi_between(t_last - MPPI_EXIT_LAST_S, t_last + 0.05)
+            look = run.neural_between(t_last - DECISION_EXIT_LAST_S, t_last + 0.05)
             there = sum(1 for r in look if any(_branch_kind(b)[0] == side for b in r.get("branches") or {}))
             took = sum(1 for r in look if _branch_kind(r.get("branch"))[0] == side)
             ev_m.update({"exit_side": side, "exit_last_request_t": t_last, "exit_first_request_t": asks[0][0],
                          "exit_branch_there": there, "exit_branch_chosen": took, "exit_decisions": len(look)})
             how = "chosen" if took else "there, not chosen" if there else "never there"
-            return f"mppi: missed the route's exit ({side} lane change), at the last request the {side} branch {how}", ev_m
+            return f"neural: missed the route's exit ({side} lane change), at the last request the {side} branch {how}", ev_m
         if lat_kinds - {"lane"}:
-            return "mppi: off after a lateral branch", ev_m
-        if max(offs) > MPPI_OFF_M and max(vs) >= MPPI_SLOW_MPS:
-            return "mppi: off the route line while driving (curve, turn)", ev_m
-        if max(vs) < MPPI_SLOW_MPS:
-            high = float(terms.get("objects", 0.0)) >= MPPI_OBJECTS_HIGH
-            return ("mppi: slow off the strip, object cost high" if high else "mppi: slow off the strip"), ev_m
-        return "mppi: off suddenly near the route line", ev_m
+            return "neural: off after a lateral branch", ev_m
+        if max(offs) > DECISION_OFF_M and max(vs) >= DECISION_SLOW_MPS:
+            return "neural: off the route line while driving (curve, turn)", ev_m
+        if max(vs) < DECISION_SLOW_MPS:
+            high = float(terms.get("objects", 0.0)) >= DECISION_OBJECTS_HIGH
+            return ("neural: slow off the strip, object cost high" if high else "neural: slow off the strip"), ev_m
+        return "neural: off suddenly near the route line", ev_m
     if k == "red":
         v = float((ev.get("window") or {}).get("v_at_crossing", vs[-1]))
         lights = [ln for ln in (last.get("lines") or []) if ln[0] == "light"]
         has_stop = any(b.endswith("/stop") for b in (last.get("branches") or {}))
         if lon_now == "stop" or any(_branch_kind(b)[1] == "stop" for b in chosen[-5:]):
-            return ("mppi: stop branch, crossed slowly" if v < MPPI_CREEP_MPS else "mppi: stop branch, crossed at speed"), ev_m
+            return ("neural: stop branch, crossed slowly" if v < DECISION_CREEP_MPS else "neural: stop branch, crossed at speed"), ev_m
         if not lights and not any(_branch_kind(b)[1] == "stop" for b in (last.get("branches") or {})):
-            return "mppi: light not in its lines", ev_m
+            return "neural: light not in its lines", ev_m
         if not has_stop:
-            return "mppi: light in its lines, no stop branch", ev_m
-        return f"mppi: {lon_now} chosen over the stop branch", ev_m
+            return "neural: light in its lines, no stop branch", ev_m
+        return f"neural: {lon_now} chosen over the stop branch", ev_m
     if k in DEADLOCK:
-        stand = run.mppi_between(t, t + 20.0) or rows
+        stand = run.neural_between(t, t + 20.0) or rows
         b = stand[min(len(stand) - 1, 20)]
         lat, lon = _branch_kind(b.get("branch"))
         ev_m.update({"standing_branch": b.get("branch"), "standing_branches": b.get("branches"), "standing_terms": b.get("branch_terms"),
                      "standing_off": b.get("off"), "standing_crossing": b.get("crossing"), "standing_targets": b.get("targets")})
-        if abs(float(b.get("off", 0.0))) > MPPI_OFF_M:
-            return "mppi: standing beside the route line", ev_m
+        if abs(float(b.get("off", 0.0))) > DECISION_OFF_M:
+            return "neural: standing beside the route line", ev_m
         if lon == "yield":
-            return ("mppi: standing in yield, nothing crossing" if not b.get("crossing") else "mppi: standing in yield"), ev_m
+            return ("neural: standing in yield, nothing crossing" if not b.get("crossing") else "neural: standing in yield"), ev_m
         if lon == "stop":
-            return "mppi: standing at a stop target", ev_m
+            return "neural: standing at a stop target", ev_m
         go = (b.get("branch_terms") or {}).get(f"{lat}/go") or {}
         top = max(go, key=lambda x: go[x]) if go else "?"
-        return f"mppi: go branch standing ({top} largest)", ev_m
+        return f"neural: go branch standing ({top} largest)", ev_m
     if k == "collision":
-        return f"mppi: collision in {last.get('branch')}", ev_m
+        return f"neural: collision in {last.get('branch')}", ev_m
     return None, ev_m
 
 
@@ -490,9 +490,9 @@ def analyse(policy_run, teacher_run, plan=None):
         ev["window"] = w
         ev["teacher"] = teacher_at(tr, xy)
         ev["cause"] = classify(ev)
-        cause, evidence = mppi_cause(ev, pr)
+        cause, evidence = neural_cause(ev, pr)
         if evidence is not None:
-            ev["mppi"] = evidence
+            ev["neural"] = evidence
         if cause:
             ev["cause"] = cause
         out.append(ev)

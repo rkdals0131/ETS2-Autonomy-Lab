@@ -50,20 +50,18 @@ target_compile_definitions(ets2sim_core PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_T
 set_target_properties(ets2sim_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 
-# The road MPPI's scene preparation for Python (apps/learn/mppi/native.py loads build/mppi_world.dll).
-# 실게임·오프라인 장면과 도시 풀에 같은 관측 패커를 링크한다.
-add_library(v3_observation OBJECT src/v3_observation.cpp)
-target_include_directories(v3_observation PRIVATE ${AUTONOMY_SRC})
-target_link_libraries(v3_observation PRIVATE nlohmann_json::nlohmann_json)
-set_target_properties(v3_observation PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(policy_observation OBJECT src/policy_observation.cpp)
+target_include_directories(policy_observation PRIVATE ${AUTONOMY_SRC})
+target_link_libraries(policy_observation PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(policy_observation PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
-  target_compile_options(v3_observation PRIVATE /W4 /utf-8 /arch:AVX2)
+  target_compile_options(policy_observation PRIVATE /W4 /utf-8 /arch:AVX2)
 endif()
-add_library(mppi_world SHARED src/mppi_world_capi.cpp)
-target_link_libraries(mppi_world PRIVATE v3_observation nlohmann_json::nlohmann_json)
-target_include_directories(mppi_world PRIVATE ${AUTONOMY_SRC})
+add_library(sim_world SHARED src/sim_world_capi.cpp)
+target_link_libraries(sim_world PRIVATE policy_observation nlohmann_json::nlohmann_json)
+target_include_directories(sim_world PRIVATE ${AUTONOMY_SRC})
 if(MSVC)
-  target_compile_options(mppi_world PRIVATE /W4 /utf-8)
+  target_compile_options(sim_world PRIVATE /W4 /utf-8)
 endif()
 
 add_executable(sim_baseline src/baseline_main.cpp)
@@ -149,7 +147,7 @@ if(WIN32)
       set_tests_properties(CityVecParity PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
       set_property(TEST CityVecParity APPEND PROPERTY LABELS "도시 DLL의 병렬 환경과 분기 상태 독립성" "통합 시험" REQ-ETS-TRAJECTORY)
     endif()
-    target_link_libraries(city_vec PRIVATE ets2sim_city sim_autonomy_core v3_observation)
+    target_link_libraries(city_vec PRIVATE ets2sim_city sim_autonomy_core policy_observation)
     target_include_directories(city_vec SYSTEM PRIVATE
       "${ETS2_DOTNET_ROOT}/packs/Microsoft.NETCore.App.Host.win-x64/${fx_version}/runtimes/win-x64/native")
     target_compile_definitions(city_vec PRIVATE NOMINMAX

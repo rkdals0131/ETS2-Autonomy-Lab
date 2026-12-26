@@ -53,7 +53,7 @@ struct DriveInput {
     const prediction::PlannedPaths* planned=nullptr;
     const std::vector<planning::SemaphoreEntry>* signals=nullptr;   // junction_turn::Inputs::signals
     bool direct=false;
-    bool replay_pre_546c216=false; // Historical RoadMppi replay only.
+    bool replay_pre_546c216=false;
     neural::Settings policy_settings;
     const neural::State& policy;
     const std::vector<TrafficObject>& actors;

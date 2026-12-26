@@ -125,7 +125,7 @@ struct Context {
         take(obstacles,obstacle_acts(),stop_reason::obstacle,obstacle_stop.s,obstacle_stop.distance_m,0,0);
         return out;
     }
-    // 양보 위치는 차로 변경 판단과 V3 관측에만 합친다. ACC에 보내는 정지 명령은 따로 고른다.
+    // 양보 위치는 차로 변경 판단과 신경망 관측에만 합친다. ACC에 보내는 정지 명령은 따로 고른다.
     Stop stop_in_force() const {
         const auto stop=stop_command();
         if(junction_wait.active() && (!std::isfinite(stop.s) || junction_wait.s<stop.s))

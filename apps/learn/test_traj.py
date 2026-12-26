@@ -1,8 +1,8 @@
 """Checks of the stage B trajectory pipeline (traj/). From apps/learn:
     .venv-cuda\\Scripts\\python -m unittest -v test_traj      (the GPU environment)
     .venv\\Scripts\\python -m unittest -v test_traj           (the CPU-only one)
-Reading C7 samples (docs/42): real v1 lines and hand-made v2 fixtures (traj/fixtures), masks of
-the fields v1 lacks, resampling of the future and of the object past, the cache (duplicate files
+Reading C7 samples (docs/42): real basic lines and hand-made annotated fixtures (traj/fixtures), masks of
+the fields basic lacks, resampling of the future and of the object past, the cache (duplicate files
 and lines, groups, a split by group), the network (sizes, padding that does not change the
 output, the winner-takes-all loss), the baselines, the metrics (lateral and longitudinal errors,
 stop compliance), and one training step, evaluation, report and ONNX round trip on the fixtures.
@@ -62,24 +62,24 @@ class DecisionTest(unittest.TestCase):
 
 
 class ReadTest(unittest.TestCase):
-    def test_v1_line_masks_what_v1_lacks(self):
+    def test_basic_line_masks_what_basic_lacks(self):
         """초기 기록 형식에 없는 입력을 학습에서 제외"""
-        d = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[1]
+        d = lines(FIX / "basic" / "de-city-2500-s1" / "samples.jsonl")[1]
         g = S.Grid()
         s = S.tensorize(d, g)
         self.assertEqual(int(s["version"]), 1)
         self.assertEqual(len(d["route"]), 71)
         # 71 route points: 8 chunks of 10 sharing their ends, the last one of 8 points.
         self.assertEqual(s["map_mask"][:g.route_chunks].sum(1).tolist(), [10] * 7 + [8])
-        self.assertEqual(s["map_mask"][g.route_chunks:].sum(), 0)                  # no lanes in v1
+        self.assertEqual(s["map_mask"][g.route_chunks:].sum(), 0)                  # no lanes in basic
         np.testing.assert_allclose(s["map_pts"][1, 0, :2] * S.POS, d["route"][9], atol=1e-4)   # chunks share points
         n = len(d["objects"])
         self.assertEqual(s["obj_mask"][:, 0].sum(), min(n, g.objects))
-        self.assertEqual(s["obj_mask"][:, 1:].sum(), 0)                            # no object past in v1
+        self.assertEqual(s["obj_mask"][:, 1:].sum(), 0)                            # no object past in basic
         self.assertEqual(s["obj_attr"][:, 3:].sum(), 0)                            # a, kind, past unknown
         for k in ("junction_mask", "conflict_mask", "goal_mask"):
             self.assertEqual(float(np.sum(s[k])), 0.0, k)
-        self.assertEqual(s["ego"][20], 0)                                          # the v2 flag
+        self.assertEqual(s["ego"][20], 0)                                          # the annotated flag
         self.assertEqual(s["ego"][2], 0)
         self.assertEqual(s["ego"][11:16].sum(), 0)                                 # no lane change state
         # The 0.5 s future on the 0.5 s grid is the future itself.
@@ -89,10 +89,10 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(s["target_mask"].sum(), 16)
         self.assertTrue(s["situation"][S.SITUATIONS.index("following")])
 
-    def test_v2_fixture_fields(self):
+    def test_annotated_fixture_fields(self):
         """확장 기록 형식의 차량과 도로 상태 해석"""
-        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
-        meta = S.read_meta(FIX / "v2" / "junction-a")
+        a, c = lines(FIX / "annotated" / "junction-a" / "samples.jsonl")
+        meta = S.read_meta(FIX / "annotated" / "junction-a")
         self.assertTrue(meta["found"])
         self.assertEqual((meta["future_step_s"], meta["past_step_s"]), (0.1, 0.5))
         g = S.Grid()
@@ -125,7 +125,7 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(s["light_mask"].sum(), 1)
         self.assertEqual(int(np.argmax(s["light"][0, 3:])), S.LIGHT_STATES.index(2))   # red
         e = s["ego"]
-        self.assertEqual((e[8], e[12], e[16], e[20]), (1, 0, 1, 1))                # lever -1, lane change none, trailer, v2
+        self.assertEqual((e[8], e[12], e[16], e[20]), (1, 0, 1, 1))                # lever -1, lane change none, trailer, annotated
         self.assertEqual(e[11], 1)
         # Future every 0.1 s resampled to 0.5 s: the braking profile at 1 s, stopped at the line.
         a_brake = 64 / (2 * 21.8)
@@ -140,8 +140,8 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(int(sc["teacher_yield"]), 1)
         self.assertEqual(float(sc["goal_mask"]), 0)
         self.assertEqual(sc["ego"][16], 0)                                         # no trailer
-        (b,) = lines(FIX / "v2" / "straight-b" / "samples.jsonl")
-        sb = S.tensorize(b, g, S.read_meta(FIX / "v2" / "straight-b"))
+        (b,) = lines(FIX / "annotated" / "straight-b" / "samples.jsonl")
+        sb = S.tensorize(b, g, S.read_meta(FIX / "annotated" / "straight-b"))
         self.assertTrue(sb["situation"][S.SITUATIONS.index("lane_change")])
         self.assertTrue(sb["situation"][S.SITUATIONS.index("following")])
         self.assertEqual(int(sb["teacher_side"]), -1)
@@ -176,7 +176,7 @@ ROUTE_G = S.Grid(obj_route=True)
 
 
 def arc_scene(objects, objects_past=None, radius=20.0, step=0.1, behind=2, ahead=40):
-    """A v2 scene whose route is a left arc of the radius about (0, radius), vertices every step rad
+    """A annotated scene whose route is a left arc of the radius about (0, radius), vertices every step rad
     from -behind steps to +ahead steps; the ego at the vertex 0 (the origin), heading along it."""
     phi = step * np.arange(-behind, ahead + 1)
     route = np.stack([radius * np.sin(phi), radius * (1 - np.cos(phi))], 1)
@@ -242,8 +242,8 @@ class RouteRelativeTest(unittest.TestCase):
         # ahead, 3.4 m left (off the route); its past at -0.5 s at x 21.8. Object 13 at (-15, 0.1): 15 m
         # behind, on the route.
         """직선에서 주변 차량의 경로 기준 위치 확인"""
-        a, _ = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
-        s = S.tensorize(a, ROUTE_G, S.read_meta(FIX / "v2" / "junction-a"))
+        a, _ = lines(FIX / "annotated" / "junction-a" / "samples.jsonl")
+        s = S.tensorize(a, ROUTE_G, S.read_meta(FIX / "annotated" / "junction-a"))
         x = s["obj_pts"][:, 0, 0] * S.POS
         o11, o13 = int(np.argmin(np.abs(x - 25))), int(np.argmin(np.abs(x + 15)))
         np.testing.assert_allclose(s["obj_pts"][o11, 0, S.OBJ_PT:], [0.5, 0.85, 1, 0, 0, 1], atol=1e-6)
@@ -269,10 +269,10 @@ class CacheTest(unittest.TestCase):
             src = tmp / "src"
             shutil.copytree(FIX, src)
             # The same episode copied elsewhere, and an episode that starts like another one.
-            shutil.copytree(src / "v1" / "de-city-2500-s1", src / "again" / "de-city-2500-s1")
-            first = (src / "v1" / "de-start-s2" / "samples.jsonl").read_text(encoding="utf-8").splitlines()[0]
+            shutil.copytree(src / "basic" / "de-city-2500-s1", src / "again" / "de-city-2500-s1")
+            first = (src / "basic" / "de-start-s2" / "samples.jsonl").read_text(encoding="utf-8").splitlines()[0]
             (src / "again" / "rb-new-s2").mkdir(parents=True)
-            extra = lines(src / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
+            extra = lines(src / "basic" / "de-city-2500-s1" / "samples.jsonl")[0]
             extra["t"] = 99.0
             (src / "again" / "rb-new-s2" / "samples.jsonl").write_text(first + "\n" + json.dumps(extra) + "\n", encoding="utf-8")
             info = S.build_cache([src], tmp / "cache", log=lambda *_: None)
@@ -313,9 +313,9 @@ class NetTest(unittest.TestCase):
         """빈 입력 슬롯이 궤적 예측에 영향을 주지 않음"""
         torch.manual_seed(0)
         g = S.Grid()
-        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
-        v1 = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
-        samples = [S.tensorize(x, g) for x in (a, c, v1)]
+        a, c = lines(FIX / "annotated" / "junction-a" / "samples.jsonl")
+        basic = lines(FIX / "basic" / "de-city-2500-s1" / "samples.jsonl")[0]
+        samples = [S.tensorize(x, g) for x in (a, c, basic)]
         for head, k in (("single", 1), ("multi", 4), ("flow2", 4)):
             net = N.build("100k", head=head, modes=4, steps=g.steps).eval()
             inputs = batch_of(samples)
@@ -521,9 +521,9 @@ class EndToEndTest(unittest.TestCase):
             info = S.build_cache([FIX], pathlib.Path(tmp) / "c", S.Grid(step=0.1), log=lambda *_: None)
             arrays, _ = S.load_cache(pathlib.Path(tmp) / "c", mmap=False)
             self.assertEqual(arrays["target"].shape[1:], (80, 4))
-            self.assertEqual(info["future_upsampled_from"], [0.5])           # v1 interpolated, and said so
-            v2 = np.asarray(arrays["version"]) == 2
-            self.assertTrue(bool((np.asarray(arrays["target_mask"])[v2].sum(1) == 80).all()))
+            self.assertEqual(info["future_upsampled_from"], [0.5])           # basic interpolated, and said so
+            annotated = np.asarray(arrays["version"]) == 2
+            self.assertTrue(bool((np.asarray(arrays["target_mask"])[annotated].sum(1) == 80).all()))
             net = N.build("100k", steps=80)
             traj, _ = net(*[torch.from_numpy(np.asarray(arrays[k][:2], dtype=np.float32)) for k in S.INPUT_NAMES])
             self.assertEqual(tuple(traj.shape), (2, 1, 80, 4))
@@ -589,7 +589,7 @@ class FlowTest(unittest.TestCase):
         torch.manual_seed(3)
         target = two_branch_targets()
         small = S.Grid(route_chunks=2, lane_chunks=1, objects=2, lights=1, junctions=1, conflicts=1)
-        scene = S.tensorize(lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0], small)
+        scene = S.tensorize(lines(FIX / "basic" / "de-city-2500-s1" / "samples.jsonl")[0], small)
         inputs = batch_of([scene] * len(target))
         # k-means of the two branches: the branch means, (80, 0.3 + 0.8) and (80, 0.3 - 0.8) at the end.
         anchors = N.kmeans_anchors(target.numpy(), np.ones((len(target), 16)), 2)
@@ -824,7 +824,7 @@ class ScorerTest(unittest.TestCase):
                          (self.SC.EGO_FRONT_M, self.SC.EGO_REAR_M, self.SC.EGO_WIDTH_M))
         self.assertEqual((float(geo["trailer_front"]), float(geo["trailer_width"])), (self.SC.TRAILER_FRONT_M, self.SC.TRAILER_WIDTH_M))
         # 차체 정보가 생략된 장면은 기본 치수를 쓰고 실측 치수가 오면 관측값을 우선한다.
-        from traj.v3_obs import observe
+        from traj.observation import observe
         ego = dict(v=0., trailer=dict(l2_m=7.85, length_m=13.6, c_m=.48))
         tractor, trailer = observe(dict(ego=ego), road_input=False)[0]["rig_bodies"][:2]
         np.testing.assert_allclose([tractor[0]+tractor[4], tractor[4]-tractor[0], 2*tractor[5]],
@@ -883,9 +883,9 @@ class FlowExportTest(unittest.TestCase):
         import onnx
         import onnxruntime as ort
         net, g = self.flow_net()
-        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
-        v1 = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
-        inputs = batch_of([S.tensorize(x, g) for x in (a, c, v1)])
+        a, c = lines(FIX / "annotated" / "junction-a" / "samples.jsonl")
+        basic = lines(FIX / "basic" / "de-city-2500-s1" / "samples.jsonl")[0]
+        inputs = batch_of([S.tensorize(x, g) for x in (a, c, basic)])
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = T.export(net, pathlib.Path(tmp) / "flow.onnx", [x[:2] for x in inputs], g)
             ops = {n.op_type for n in onnx.load(str(path)).graph.node}
@@ -908,7 +908,7 @@ class FlowExportTest(unittest.TestCase):
         """Flow 단일 입력의 CPU 판단 지연 확인"""
         from traj import scorer as SC
         net, g = self.flow_net()
-        d = lines(FIX / "v2" / "junction-a" / "samples.jsonl")[0]
+        d = lines(FIX / "annotated" / "junction-a" / "samples.jsonl")[0]
         threads = torch.get_num_threads()
         torch.set_num_threads(1)
         try:
@@ -937,7 +937,7 @@ class Flow2Test(unittest.TestCase):
         torch.manual_seed(3)
         target = two_branch_targets()
         small = S.Grid(route_chunks=2, lane_chunks=1, objects=2, lights=1, junctions=1, conflicts=1)
-        scene = S.tensorize(lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0], small)
+        scene = S.tensorize(lines(FIX / "basic" / "de-city-2500-s1" / "samples.jsonl")[0], small)
         inputs = batch_of([scene] * len(target))
         net = tiny_net("flow2")
         net.set_anchors(N.kmeans_anchors(target.numpy(), np.ones((len(target), 16)), 2))
@@ -989,9 +989,9 @@ class Flow2ExportTest(unittest.TestCase):
         import onnx
         import onnxruntime as ort
         net, g = self.flow2_net()
-        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
-        v1 = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
-        inputs = batch_of([S.tensorize(x, g) for x in (a, c, v1)])
+        a, c = lines(FIX / "annotated" / "junction-a" / "samples.jsonl")
+        basic = lines(FIX / "basic" / "de-city-2500-s1" / "samples.jsonl")[0]
+        inputs = batch_of([S.tensorize(x, g) for x in (a, c, basic)])
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = T.export(net, pathlib.Path(tmp) / "flow2.onnx", [x[:2] for x in inputs], g)
             ops = {n.op_type for n in onnx.load(str(path)).graph.node}
@@ -1015,7 +1015,7 @@ class Flow2ExportTest(unittest.TestCase):
         """Flow2 단일 입력의 CPU 판단 지연 확인"""
         from traj import scorer as SC
         net, g = self.flow2_net("300k")
-        d = lines(FIX / "v2" / "junction-a" / "samples.jsonl")[0]
+        d = lines(FIX / "annotated" / "junction-a" / "samples.jsonl")[0]
         threads = torch.get_num_threads()
         torch.set_num_threads(1)
         try:

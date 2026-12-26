@@ -282,13 +282,13 @@ bool DriveEpoch::update_lane(DriveCore& owner,const DriveInput& frame,DriveOutpu
                 neural::refind(*lane,p.s,front_m,left_to,driver_steering,[&](double provider) {return lane->lane_s(provider);});
             std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
             const auto& branch=neural_state.answer->branch;
-            const bool lost=(branch=="v3-hybrid" || branch=="v3-raw") && !driver_steering &&
+            const bool lost=neural::is_policy_branch(branch) && !driver_steering &&
                 neural::diverged(offset,frame.ego_yaw-lane->heading(p.s),lane->width,lane_change.changing!=0);
             if((refind || lost) && frame.map) found=find_lane();
             if(lost) {
                 auto& fresh=found.first;
                 if(!fresh || std::cos(frame.ego_yaw-fresh->heading(fresh->progress))<std::cos(along_lane_rad)) {
-                    log<<"V3: lost path "<<lane->path_id<<" at offset "<<offset<<" m, no aligned replacement\n";
+                    log<<"Neural policy: lost path "<<lane->path_id<<" at offset "<<offset<<" m, no aligned replacement\n";
                     lost_policy_road=true;
                     lane_problem="no lane: diverged from policy road";
                     lane.reset();merge.reset();neural_ref.clear();neural_off_path=0;

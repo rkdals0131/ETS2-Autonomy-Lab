@@ -82,7 +82,7 @@ class BarrierTest(unittest.TestCase):
         cls.samples = list(samples(BAG))
 
     def test_states_through_the_opening(self):
-        """Every sample from 02:17:41 to 02:18:50 with the barrier within 150 m (C7 v3 semaphores; 145 m
+        """Every sample from 02:17:41 to 02:18:50 with the barrier within 150 m (recorded C7 semaphores; 145 m
         from the sample's pose, a margin for the pose's rounding) lists it with the state of its
         interval; samples within 0.5 s of a change may show either side (the sample grid is 0.5 s)."""
         changes = [(seconds("02:17:40.07"), 1), (seconds("02:18:30.49"), 2), (seconds("02:18:35.46"), 3),

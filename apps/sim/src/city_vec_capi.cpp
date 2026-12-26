@@ -9,7 +9,7 @@ using city::Pool;
 struct Request {
     int32_t index,objects;
     double t,v,steer,previous_time;
-    int32_t lever,intent,hybrid;
+    int32_t lever,intent,safety_limits;
 };
 struct State {
     double t,distance,x,y,z,yaw,v,a,hitch,applied;
@@ -25,8 +25,8 @@ CITY_API Pool* city_vec_create(int slots,int threads) {
 CITY_API void city_vec_destroy(Pool* pool) {delete pool;}
 CITY_API const char* city_vec_error(Pool* pool) {return pool->error.c_str();}
 
-CITY_API int city_vec_configure(Pool* pool,int slot,int argc,const char* const* argv,int hybrid) {
-    return city::call(pool,[&]{pool->configure(slot,argc,argv,hybrid!=0);});
+CITY_API int city_vec_configure(Pool* pool,int slot,int argc,const char* const* argv,int safety_limits) {
+    return city::call(pool,[&]{pool->configure(slot,argc,argv,safety_limits!=0);});
 }
 
 CITY_API int city_vec_step(Pool* pool,Request* rows,int* count,const uint8_t* active) {
@@ -38,22 +38,22 @@ CITY_API int city_vec_step(Pool* pool,Request* rows,int* count,const uint8_t* ac
             const auto& slot=pool->slots[j];
             const auto& s=slot.sim->requested()->data;
             rows[i]={j,int32_t(s.at("objects").size()),s.at("t"),s.at("ego").at("v"),s.at("ego").at("steer"),
-                     slot.observation->previous_time(),slot.lever,slot.intent,slot.hybrid};
+                     slot.observation->previous_time(),slot.lever,slot.intent,slot.safety_limits};
         }
     });
 }
 
 // 호출자가 고정한 텐서 버퍼에 직접 쓴다. 메모리에서 읽는 장면은 PlannerCore의 원본이다.
-CITY_API int city_vec_pack(Pool* pool,int count,int width,float* dst,v3::Details* details) {
+CITY_API int city_vec_pack(Pool* pool,int count,int width,float* dst,policy_observation::Details* details) {
     return city::call(pool,[&]{
-        static_assert(std::is_standard_layout_v<v3::Observation>);
-        if(count!=int(pool->waiting.size()) || (width!=v3::observation_width && width!=v3::driving_width))
-            throw std::invalid_argument("V3 관측 버퍼 크기가 요청과 다릅니다.");
+        static_assert(std::is_standard_layout_v<policy_observation::Observation>);
+        if(count!=int(pool->waiting.size()) || (width!=policy_observation::observation_width && width!=policy_observation::driving_width))
+            throw std::invalid_argument("신경망 관측 버퍼 크기가 요청과 다릅니다.");
         pool->workers.run(pool->waiting.size(),[&](size_t i) {
             const auto& slot=pool->slots[pool->waiting[i]];
-            auto* out=std::construct_at(reinterpret_cast<v3::Observation*>(dst+i*width));
+            auto* out=std::construct_at(reinterpret_cast<policy_observation::Observation*>(dst+i*width));
             slot.observation->pack(slot.sim->requested()->data,*out,details[i],true,
-                                   width==v3::driving_width?std::construct_at(reinterpret_cast<v3::Cruise*>(out+1)):nullptr);
+                                   width==policy_observation::driving_width?std::construct_at(reinterpret_cast<policy_observation::Cruise*>(out+1)):nullptr);
         });
     });
 }
@@ -127,11 +127,11 @@ CITY_API int city_vec_dashboard(Pool* pool,int index,double* data) {
     });
 }
 
-CITY_API int city_vec_branch_mode(Pool* pool,int index,int hybrid) {
+CITY_API int city_vec_branch_mode(Pool* pool,int index,int safety_limits) {
     return city::call(pool,[&]{
         auto& slot=pool->slots.at(index);
         if(!slot.branch) throw std::logic_error("분기 직후에만 모드를 바꿀 수 있습니다.");
-        slot.hybrid=hybrid!=0;
+        slot.safety_limits=safety_limits!=0;
     });
 }
 

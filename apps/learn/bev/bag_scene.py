@@ -1,4 +1,4 @@
-"""Game drive recording (MCAP, ROS 2 CDR) -> scene samples C7 v3, read without ROS.
+"""Game drive recording (MCAP, ROS 2 CDR) -> scene samples recorded C7, read without ROS.
 
     .venv-cuda/Scripts/python -m bev.bag_scene ../../bridge/recordings/20261207-021022-6a40681f [...] --jobs 8
 

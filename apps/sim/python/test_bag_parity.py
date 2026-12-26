@@ -30,7 +30,7 @@ class BagParityTest(unittest.TestCase):
             stamp = (step-1)*100_000_000
             return SimpleNamespace(data=json.dumps(dict(kind="answer", policy_step=step, policy_log="p.gz",
                                                         stamp_ns=stamp, answer_ns=step*160_000_000,
-                                                        branch="v3-hybrid", choice=-1)))
+                                                        branch="neural-limited", choice=-1)))
 
         rows = [(0., "drive/state", SimpleNamespace(armed=False, active=False)),
                 (.02, "planning/neural", answer(1)), (.03, "planning/neural", answer(1)),
@@ -40,7 +40,7 @@ class BagParityTest(unittest.TestCase):
             path = Path(tmp)/"p.gz"
             with gzip.open(path, "wt", encoding="utf8") as stream:
                 for step, mask in [(2, [1, 4]), (1, [6, 2]), (3, [1, 1]), (4, [4, 4])]:
-                    print(json.dumps(dict(policy_step=step, branch="v3-hybrid", choice=-1, zero_mask=mask,
+                    print(json.dumps(dict(policy_step=step, branch="neural-limited", choice=-1, zero_mask=mask,
                                           corridor_meta=[220., 10000., 10000., 32.])), file=stream)
             audit = bp.sil_replay.policy_audit(Path(tmp), path)
             counted = audit["policy_at_receipt"]
@@ -144,15 +144,6 @@ class BagParityTest(unittest.TestCase):
             (2, [201,0,0], "1", 191), (3, [210,0,0], "1", 9)])
         self.assertEqual(r["connected_m"], 18)
         self.assertEqual(len(r["segments"]), 2)
-
-    def test_reversed_pair(self):
-        """양쪽 조건 모두 수익이 있고 순서가 반대인 쌍만 역전으로 분류한다.
-        [교통 분기](../../learn/traj/v3_stage5_branches.py)"""
-        sys.path.insert(0, str(bp.ROOT/"apps/learn"))
-        from traj import v3_stage5_branches as b
-        for other,label in (([.8,.1],"reversed"),([.1,.2],"stable"),([.1,.1],"tie")):
-            with patch.object(b.data,"pair_values",side_effect=[([.2,.4],[]),(other,[])]):
-                self.assertEqual(b.compare_pair("train", {}, None, None), label)
 
     def test_direction_after_shift(self):
         """후진 누적 횟수가 남아도 현재 전진 2단이면 전진하고, 중립에서는 표시 기어를 쓴다.

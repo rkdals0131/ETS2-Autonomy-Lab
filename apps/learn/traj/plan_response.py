@@ -13,7 +13,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from bev.agents import KIND_SLOT, STEP_S
-from mppi.dynamics import Config
+from sim_world.dynamics import Config
 from . import response, traffic_fit, vehicle_response
 from .interaction_data import OBS
 from .train_interaction import load
@@ -250,7 +250,7 @@ def main():
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--encoder", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--plans", nargs="+", type=Path, default=[], help="evaluation recordings with MPPI drive answers")
+    ap.add_argument("--plans", nargs="+", type=Path, default=[], help="evaluation recordings with policy drive answers")
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     args = ap.parse_args()

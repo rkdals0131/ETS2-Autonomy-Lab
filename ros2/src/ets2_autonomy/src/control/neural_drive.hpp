@@ -14,9 +14,14 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace neural {
+
+inline bool is_policy_branch(std::string_view branch) {
+    return branch=="neural-only" || branch=="neural-limited";
+}
 
 struct Answer {
     int64_t stamp_ns=0;double t=0,solve_ms=NAN;

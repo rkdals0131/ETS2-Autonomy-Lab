@@ -1790,7 +1790,7 @@ struct PlanScenario {
         e.tag_down=e.trailer=side<0;
         e.axles=KinematicAxles{3.158,e.tag_down?-.5:0};
         e.speed=7;e.front_m=4.658;e.rear_m=2.295;e.grade=.01;e.set_speed=14;e.steering_applied=side*.03;
-        if(answered) planner.receive_policy({{"kind","answer"},{"branch","v3-hybrid"},{"lever",side},{"stamp_ns",0}});
+        if(answered) planner.receive_policy({{"kind","answer"},{"branch","neural-limited"},{"lever",side},{"stamp_ns",0}});
     }
     PlanTrace step(int k,bool game) {
         in.t=k*.1;in.stamp_ns=int64_t(k)*100000000;
@@ -1835,7 +1835,7 @@ void CityPlannerParity() {
     const auto path=in.local_lanes.files->at(1).lane->path_id;
     in.junction_wait={path,250,city::parse_uid(prefab)};
     const auto stopped=waiting.planner.tick(in);
-    // 양보 위치는 V3에 남아도 ACC의 가상 앞차로 돌아가지 않는다.
+    // 양보 위치는 신경망에 남아도 ACC의 가상 앞차로 돌아가지 않는다.
     CHECK(stopped.stop && stopped.stop->reason!=stop_reason::yield);
     CHECK(stopped.scene["teacher"]["yield_wait"]==true);
     CHECK(stopped.scene["yield_courtesy"]["decel_mps2"]==1.);
@@ -1994,7 +1994,7 @@ void CityDirectSignalHold() {
             if(red) {stop.path_id=7;stop.reason=stop_reason::traffic_light;stop.s=50+4.658+2.6;}
             core.stop_points.receive(stop,in.t);
             const double a=k<40?-.055:.75;
-            json reply={{"branch","v3-raw"},{"choice",8},{"lever",0},{"traj",{{0,0,0,0,.13},{8,2,0,0,0}}},
+            json reply={{"branch","neural-only"},{"choice",8},{"lever",0},{"traj",{{0,0,0,0,.13},{8,2,0,0,0}}},
                         {"controls",{{"dt",.1},{"steer",{0.,0.}},{"accel",{a}}}}};
             neural::receive_policy(policy,reply,{in.ego_x,0.,0.},int64_t(k)*20000000);
         }
@@ -2059,7 +2059,7 @@ struct DriveScenario {
         }
         if(k%5==0 && !(changing && k>=85 && k<110)) {
             const double steer=changing?.04:-.03;
-            json reply={{"branch","v3-hybrid"},{"choice",accel==-4?-1:3},{"lever",*in.wanted_signal},
+            json reply={{"branch","neural-limited"},{"choice",accel==-4?-1:3},{"lever",*in.wanted_signal},
                         {"traj",{{0,0,0,0,10},{8,80,0,0,10}}},
                         {"controls",{{"dt",.1},{"steer",{steer,steer+.01}},{"accel",{accel}}}}};
             neural::receive_policy(policy,reply,{in.ego_x,in.ego_y,0},int64_t(k)*20000000);
@@ -2152,6 +2152,7 @@ void CityStripMatch() {
     cfg.direct_control=true;
     city::CitySim sim(cfg);
     sim.reset();
+    CHECK(sim.step());
     const auto initial=sim.ego_lane();
     CHECK(initial>=0);
     const auto next=sim.graph().lanes.at(initial).left;
@@ -2437,7 +2438,7 @@ void CityRecordedStart() {
                 CHECK_NEAR(ego.at("set_speed").get<double>()*3.6,32.7,.02);
             }
             if(limit==12.) {changed=true;break;}
-            sim.submit({{"branch","v3-raw"},{"choice",0},{"lever",0},{"traj",{{0,0,0,0,7},{8,56,0,0,7}}},
+            sim.submit({{"branch","neural-only"},{"choice",0},{"lever",0},{"traj",{{0,0,0,0,7},{8,56,0,0,7}}},
                         {"controls",{{"dt",.1},{"steer",{0.,0.}},{"accel",{0.}}}}});
         }
     } while(sim.step() && sim.time()<1);
@@ -2451,7 +2452,7 @@ void CityRecordedStart() {
     articulated.reset();
     const double hitch=-21.5*std::numbers::pi/180;
     CHECK_NEAR(articulated.ego().hitch,hitch,1e-6);
-    if(articulated.requested()) articulated.submit({{"branch","v3-raw"},{"choice",0},{"lever",0},
+    if(articulated.requested()) articulated.submit({{"branch","neural-only"},{"choice",0},{"lever",0},
         {"traj",{{0,0,0,0,8},{8,64,0,0,8}}},{"controls",{{"dt",.1},{"steer",{0.,0.}},{"accel",{0.}}}}});
     CHECK(articulated.step());
     CHECK_NEAR(articulated.ego().hitch,hitch,.02);
@@ -2473,7 +2474,7 @@ void CityDirectStoppedCar() {
 for line in sys.stdin:
     ego=json.loads(line)['ego']
     assert ego['trailer']['l2_m']==0 and ego['tag_axle']=='raised'
-    print(json.dumps(dict(branch='v3-hybrid', lever=0, traj=[[0,0,0,0,1.48],[8,60,0,0,1.48]],
+    print(json.dumps(dict(branch='neural-limited', lever=0, traj=[[0,0,0,0,1.48],[8,60,0,0,1.48]],
                           controls=dict(dt=.1,steer=[0,0],accel=[-.064]))), flush=True)
 )");
     cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote((dir/"policy.py").string());
@@ -2520,7 +2521,7 @@ void CityDirectSearchStop() {
     write(dir/"policy.py",R"(import sys, json
 for line in sys.stdin:
     stop=json.loads(line)['t']>=2
-    print(json.dumps(dict(branch='v3-hybrid', choice=-1 if stop else 0, lever=0,
+    print(json.dumps(dict(branch='neural-limited', choice=-1 if stop else 0, lever=0,
                           controls=dict(dt=.1,steer=[0,0],accel=[-4 if stop else 0]))),flush=True)
 )");
     cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote((dir/"policy.py").string());
@@ -2577,7 +2578,7 @@ void recorded_lane_choice(bool change) {
                                     change?row.ego.yaw-start.ego.yaw:0.,row.ego.v});
                 }
             }
-            sim.submit({{"branch","v3-raw"},{"lever",change?start.lat.lever:0},{"traj",std::move(path)},
+            sim.submit({{"branch","neural-only"},{"lever",change?start.lat.lever:0},{"traj",std::move(path)},
                         {"controls",{{"dt",.1},{"steer",std::move(steer)},{"accel",std::move(accel)}}}});
         }
         const auto lat=sim.lateral_now();

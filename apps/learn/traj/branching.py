@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 
-from mppi import road
+from sim_world import road
 from .splits import REPO
 
 sys.path.insert(0, str(REPO / "apps/sim/python"))

@@ -428,7 +428,7 @@ def replay_decisions(requests, log_dir, checkpoint=None):
     import gzip
     import re
     sys.path.insert(0, str(ROOT/"apps/learn"))
-    from traj.v3_driver import V3Driver
+    from traj.policy_driver import PolicyDriver
     matched = count = 0
     maximum = 0.
     driver = None
@@ -442,10 +442,10 @@ def replay_decisions(requests, log_dir, checkpoint=None):
                 if step not in wanted:
                     continue
                 ident = row["checkpoint_id"]
-                branch = row["branch"]
+                branch = recorded_names.branch(row["branch"])
                 weight = row["value_weight"]
-                if branch not in ("v3-raw", "v3-hybrid"):
-                    raise ValueError("Expected V3 decision")
+                if branch not in ("neural-only", "neural-limited"):
+                    raise ValueError("Expected TrajectoryModel decision")
                 if row.get("cruise"):
                     raise ValueError("Archived rule-ranked decisions require the original cruise.py revision")
                 extended = row.get("extended", False)
@@ -454,10 +454,10 @@ def replay_decisions(requests, log_dir, checkpoint=None):
                     path = Path(checkpoint or ident["path"]).resolve()
                     if not checkpoint and not path.is_relative_to((ROOT/"apps/learn/runs").resolve()):
                         raise ValueError("Specify --checkpoint for external models")
-                    driver = V3Driver(path, hybrid=branch=="v3-hybrid", value_weight=weight, commands=False, extended=extended)
+                    driver = PolicyDriver(path, safety_limits=branch=="neural-limited", value_weight=weight, commands=False, extended=extended)
                     if driver.checkpoint_id["sha256"] != ident["sha256"]:
                         raise ValueError("Checkpoint mismatch")
-                driver.select_mode(branch=="v3-hybrid")
+                driver.select_mode(branch=="neural-limited")
                 action = driver.restore_record(row)
                 if wanted[step] != (branch,row["choice"],row["lever"]):
                     raise ValueError("Bag and policy log disagree")
@@ -674,11 +674,11 @@ def main():
     parser.add_argument("--game", default=city_strips.DEFAULT_GAME)
     parser.add_argument("--sd", type=Path, default=ROOT/"apps/sim/out/rosbag-sil-parity/sdmap-cache.bin")
     parser.add_argument("--pre-546c216", action="append", default=[], metavar="RECORDING",
-                        help="Use historical Python MPPI lane selection only for the named recording")
+                        help="Use historical Python policy lane selection only for the named recording")
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--check-high-speed", action="store_true",
                         help="Check the fixed original replay cohort against high speed 8 s limits")
-    parser.add_argument("--checkpoint", type=Path, help="RAW model for projected rear encounters")
+    parser.add_argument("--checkpoint", type=Path, help="신경망 단독 model for projected rear encounters")
     parser.add_argument("--branches", type=int, default=0, help="Compare all 16 candidates for the first N rear events per bag")
     args = parser.parse_args()
     index = json.loads(args.index.read_text(encoding="utf8")) if args.index else {}
@@ -692,11 +692,9 @@ def main():
         parser.error("--branches needs --checkpoint")
     if args.checkpoint:
         import bag_branches
-        from traj.v3_driver import V3Driver
-        from traj.v3_teacher import CoupledDecoder
-        driver = V3Driver(args.checkpoint, batch_size=16)
-        decoder = CoupledDecoder()
-        pair = (V3Driver(driver.net), V3Driver(driver.net))
+        from traj.policy_driver import PolicyDriver
+        driver = PolicyDriver(args.checkpoint, batch_size=16)
+        pair = (PolicyDriver(driver.net), PolicyDriver(driver.net))
     for bag in sorted((ROOT/"bridge/recordings").glob("*/bag")):
         name = bag.parent.name
         if args.name and name != args.name:
@@ -732,7 +730,7 @@ def main():
                     result = bag_branches.rear_response(driver, event, row["area"], out, pair)
                     row["rear_tests"].append(result)
                     if i < args.branches:
-                        row["branches"].append(bag_branches.compare(driver, decoder, event, row["area"], out/f"event-{i}"))
+                        row["branches"].append(bag_branches.compare(driver, event, row["area"], out/f"event-{i}"))
                 except Exception as exc:
                     row.setdefault("event_errors", []).append([i, str(exc)])
                     failed += 1

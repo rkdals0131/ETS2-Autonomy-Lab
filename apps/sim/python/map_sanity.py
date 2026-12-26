@@ -132,7 +132,7 @@ def audit(graph, start, goal, *, front=4.658, width=2.55, axle=7.937, radius=4.0
                 turn = abs(math.remainder(heading(a, b)-heading(c, d), 360))
                 if gap > width/2 or turn > 30:
                     note("joint", uid, dict(target=target, gap=gap, angle=turn))
-                # The V3 corridor adds 3 m on both sides in junctions (mppi_world.hpp).
+                # The TrajectoryModel corridor adds 3 m on both sides in junctions (sim_world.hpp).
                 # A 13.6 m trailer can still be in the turn when the tractor reaches the road.
                 if lane["kind"] == "junction" and dest["kind"] == "road":
                     loss = 3 + (lane["width_m"] - dest["width_m"])/2

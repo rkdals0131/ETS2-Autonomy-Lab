@@ -53,7 +53,7 @@ void Workers::run(size_t count,std::function<void(size_t)> job) {
 
 void Slot::start() {
     auto map=config->static_lane_file.empty()?native_lanes(config->game_dir,config->route_file):nullptr;
-    observation=std::make_shared<v3::History>();
+    observation=std::make_shared<policy_observation::History>();
     sim=std::make_shared<CitySim>(*config,graph,std::move(map));
     sim->reset();
 }
@@ -67,7 +67,7 @@ void Slot::advance() {
 }
 
 void Slot::submit(const Action& action) {
-    // V3Driver의 tracking_answer와 같은 0.2초 격자와 마지막 조향점.
+    // PolicyDriver의 tracking_answer와 같은 0.2초 격자와 마지막 조향점.
     // 문자열 직렬화 없이 기존 PolicyClock과 정책 수신기를 그대로 거친다.
     using Json=nlohmann::json;
     const double v=sim->requested()->data.at("ego").at("v");
@@ -80,7 +80,7 @@ void Slot::submit(const Action& action) {
         accel.push_back(action.controls[2*i+1]);
     }
     steer.push_back(action.controls[2*(action.steps-1)]);
-    Json reply={{"branch",hybrid?"v3-hybrid":"v3-raw"},{"lever",action.lever},
+    Json reply={{"branch",safety_limits?"neural-limited":"neural-only"},{"lever",action.lever},
         {"traj",std::move(path)},{"controls",{{"dt",.1},{"steer",std::move(steer)},{"accel",std::move(accel)}}}};
     if(action.all_zero) reply["all_zero"]=true;
     observation->remember(sim->requested()->data,reply.at("traj"),reply.at("controls").at("accel"));
@@ -111,7 +111,7 @@ void Pool::detach() {
     for(size_t i=0;i<slots.size();++i) if(slots[i].branch) copies.push_back(i);
     workers.run(copies.size(),[&](size_t j) {
         auto& slot=slots[copies[j]];
-        auto obs=std::make_shared<v3::History>(*slot.observation);
+        auto obs=std::make_shared<policy_observation::History>(*slot.observation);
         slot.sim=slot.sim->fork(std::move(previous[copies[j]]));
         if(slot.assertive) {
             slot.sim->traffic().make_assertive();
@@ -141,7 +141,7 @@ static std::shared_ptr<const Graph> shared_graph(const CityConfig& cfg) {
     return graph;
 }
 
-void Pool::configure(int index,int argc,const char* const* argv,bool hybrid) {
+void Pool::configure(int index,int argc,const char* const* argv,bool safety_limits) {
     auto& slot=slots.at(index);
     Slot next;
     next.config=std::make_shared<const CityConfig>(parse_options(argc,argv,true));
@@ -149,7 +149,7 @@ void Pool::configure(int index,int argc,const char* const* argv,bool hybrid) {
     if(!cfg.direct_control || cfg.lateral!="drive") throw std::invalid_argument("배치 실행에는 직접 제어와 drive 모드가 필요합니다.");
     if(cfg.static_lane_file.empty() && cfg.game_dir.empty()) throw std::invalid_argument("지도 원본 폴더가 없습니다.");
     next.graph=shared_graph(cfg);
-    next.hybrid=hybrid;
+    next.safety_limits=safety_limits;
     previous[index].reset();
     slot=std::move(next);
     std::erase(waiting,index);

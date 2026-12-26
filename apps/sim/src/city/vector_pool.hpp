@@ -1,6 +1,6 @@
 #pragma once
 #include "city/city_sim.hpp"
-#include "v3_observation.hpp"
+#include "policy_observation.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -42,8 +42,8 @@ struct Slot {
     std::shared_ptr<const CityConfig> config;
     std::shared_ptr<const Graph> graph;
     std::shared_ptr<CitySim> sim;
-    std::shared_ptr<v3::History> observation;
-    bool hybrid=false,finished=false,branch=false,assertive=false;
+    std::shared_ptr<policy_observation::History> observation;
+    bool safety_limits=false,finished=false,branch=false,assertive=false;
     int lever=0,intent=0;
     std::string branch_out;
     double branch_duration=0;
@@ -59,7 +59,7 @@ struct Pool {
     std::vector<int> waiting;
     Workers workers;
     explicit Pool(int n,int threads):slots(n),previous(n),workers(threads) {}
-    void configure(int index,int argc,const char* const* argv,bool hybrid);
+    void configure(int index,int argc,const char* const* argv,bool safety_limits);
     void snapshot_copy(int source,int target);
     void detach();
     void step(const uint8_t* active);

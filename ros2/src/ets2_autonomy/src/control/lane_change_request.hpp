@@ -1,36 +1,4 @@
 #pragma once
-// drive_speed's turn signal lane change (cruise mode with LCC): the request from the turn signal
-// lever, why it waits, when it starts, and the change under way until merged. No ROS here; the
-// caller reads the target lane, merges and logs.
-// - The lever being on to one side is the request, whenever it went on (before engaging, before
-//   the side lane appears); hazards (both on) are none. It waits until the change can start, one
-//   change per time the lever goes on: after a change the lever has to go off (or to the other
-//   side) and on again for the next.
-// - A change can start while LCC steers on the followed lane (the provider's file, not a side
-//   lane), with the truck on it and no change under way. It then waits, in this order, for: a
-//   lane on that side; that lane one lane over (the truck's offset from it between 0.5 and 1.6
-//   of its width, on the far side: a left lane has the truck right of it, offset < 0); that lane
-//   still one lane over all along the change (lane_along below: not leaving, merging or ending
-//   before the merge reaches its centre; a lane that leaves, an exit lane splitting off, is taken
-//   when the merge's path stays on the two lanes); the assistance's own signal on for 3 s
-//   (the driver's starts as soon as the gap allows); the gap (lane_gap.hpp).
-// - own_signal must be the attribution of this frame's lever: the caller observes the lever in
-//   its TurnSignalControl before update(), so a lever change that follows the assistance's own
-//   press is its own from the first frame (2026-12-01: checked before, it read as the driver's
-//   and the change started at once).
-// - The lever going off while a request waits withdraws it.
-// - Gap making (the sim's koln exit waited on a vehicle beside the trailer until the exit lane
-//   split off): a request of the assistance's own signal that waits for a gap while the target lane
-//   stays one lane over for less than gap_room_s at the truck's speed (Target::room_s, lane_room)
-//   slows the truck to go behind the vehicle in the way, beside or ahead (gap_speed: its speed less
-//   gap_below_mps, at least gap_floor_mps); one behind passes or falls back
-//   by itself.
-//   The wait text says so ("...; slowing to go behind it"); when the target lane then goes
-//   before a gap came, the wait text for it ends "; no gap came in time".
-// - The change runs until its merge is done or LCC stops steering. Done: the merge reached the
-//   target lane's centre while LCC steered. Interrupted: LCC stopped steering first (the driver's
-//   steering, the truck off the merge's path, LCC off); the caller resets the merge with it, so
-//   "no merge" alone does not tell the two apart.
 #include "lane_gap.hpp"
 #include "lane_merge.hpp"
 #include <algorithm>
@@ -42,13 +10,6 @@
 #include <string>
 #include <vector>
 
-// How the target lane runs beside the followed one over a lane change: one lane over all along
-// (Beside), or it leaves (an exit lane splitting off), merges with the followed lane (a lane that
-// ends by joining ours, or ours joining it), or ends within the change. LeavesAfterMerge: it
-// leaves, but the merge's path stays on the two lanes until the truck is on it (the change can start:
-// moving into an exit lane before it splits off is the point of a route's change there). Across: the
-// merge from the truck's heading would carry it more than lane_change_overshoot_m past the target's
-// centre or the followed lane's (the truck still turning against the lanes, as in a junction).
 enum class LaneAlong {Beside,Leaves,Merges,Ends,LeavesAfterMerge,Across};
 inline constexpr double lane_change_overshoot_m=.5;
 inline const char* lane_along_text(LaneAlong a) {
@@ -249,8 +210,6 @@ inline PlannedLaneChange plan_lane_change(const LanePath& followed,const LanePat
     return out;
 }
 
-// Confirm a crossing already made under V3 control. A signal alone never
-// shortens the three-second notice for initiating a manoeuvre.
 inline bool entered_adjacent(const LanePath& from,const LanePath& to,double x,double y,double s,int side) {
     return -side*from.project(x,y,from.progress).offset>=from.width/2 &&
            to.project(x,y,s).d<to.width/2 && lane_beside(from,to,s,10,side)==LaneAlong::Beside;
@@ -288,8 +247,6 @@ struct LaneChangeRequest {
     // Once per frame. signal: the lever (-1 left, 1 right, 0 off, hazards or unknown); allowed:
     // cruise mode with LCC enabled; ready: LCC steers on the followed lane and the truck is on it;
     // own_signal: the assistance set the current signal (TurnSignalControl::by == 2).
-    // read_target(side) -> Target and gap() -> LaneGap are called only when the request is checked,
-    // in that order and only as far as the checks go, gap() earlier with little room left.
     template<class ReadTarget,class Gap>
     Events update(int signal,Clock::time_point now,bool allowed,bool ready,bool own_signal,ReadTarget&& read_target,Gap&& gap) {
         using namespace std::chrono_literals;
@@ -338,8 +295,6 @@ struct LaneChangeRequest {
         }
         return e;
     }
-    // The speed that makes the gap this frame (making_gap): the vehicle's speed less gap_below_mps, at least
-    // gap_floor_mps; NaN without gap making. It stays below the vehicle's own: at the same speed no gap comes.
     double gap_speed() const {
         if(!making_gap || !std::isfinite(blocking.speed)) return NAN;
         return std::max(blocking.speed-gap_below_mps,gap_floor_mps);

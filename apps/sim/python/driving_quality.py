@@ -211,7 +211,7 @@ def aggregate(rows):
 
 
 def table(groups):
-    lines = ["", "## Driving quality", "", "Episode means, event totals and worst peaks. Missing data shown as –.", ""]
+    lines = ["", "## Driving quality", "", "Episode means, event totals and worst peaks. Missing data shown as N/A.", ""]
     for keys in (("runs", "arrived", "collisions", "reds", "edge_events_5cm", "edge_s", "edge_longest_s", "edge_returns"),
                  ("open_s", "free_road_efficiency", "slow_open_ratio", "corner_hesitation"),
                  TOLL_COUNTS,
@@ -223,7 +223,7 @@ def table(groups):
                  ("jerk_p95", "jerk_max", "request_tv_s", "accel_reversals_min", "free_pct", "over_pct", "progress_pct")):
         lines.extend(["| group | "+" | ".join(keys)+" |", "|---|"+"---|"*len(keys)])
         for key, row in groups.items():
-            cells = ["–" if row.get(k) is None else f"{row[k]:.4g}" for k in keys]
+            cells = ["N/A" if row.get(k) is None else f"{row[k]:.4g}" for k in keys]
             lines.append("| "+key+" | "+" | ".join(cells)+" |")
         lines.append("")
     return lines

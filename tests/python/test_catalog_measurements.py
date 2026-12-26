@@ -81,11 +81,11 @@ def test_official_records_are_read_only(tmp_path, monkeypatch):
 
     monkeypatch.setattr(catalog, "items", [])
     monkeypatch.setattr(catalog, "inputs", set())
-    root = tmp_path / "v3-stage4-locked"
-    folder = root / "traffic-raw"
+    root = tmp_path / "traffic-locked"
+    folder = root / "traffic-neural-only"
     folder.mkdir(parents=True)
-    plan = root / "traffic-raw.json"
-    plan.write_text(json.dumps({"runs": [dict(name="trial", args=[], policy="v3", model="model.pt")]}))
+    plan = root / "traffic-neural-only.json"
+    plan.write_text(json.dumps({"runs": [dict(name="trial", args=[], policy="neural", model="model.pt")]}))
     req = catalog.add("요구사항", "REQ-ETS-TRAFFIC", "교통")
     with pytest.raises(ValueError):
         catalog.read_plan(plan)
@@ -97,29 +97,24 @@ def test_official_records_are_read_only(tmp_path, monkeypatch):
     [(role, name, related)] = req["links"]
     record = catalog.find(name)
     assert related and "_run" not in record
-    assert record["stage"] == "Stage 4"
+    assert record["stage"] == "보존된 주행"
     assert "0회 완주" in req["_note"]
 
 
 def test_viewer_results_follow_inputs_not_directory_name(tmp_path, monkeypatch):
     """같은 이름으로 실행한 주행도 시작 속도와 모델이 일치하는 계획에만 연결
-    [결과 연결](../../tools/catalog/timeline.py) [계획](../../tools/catalog/catalog.py)
+    [결과 연결](../../tools/catalog/timeline.py) [주행 표시](../../tools/catalog/experiments.py) [계획](../../tools/catalog/catalog.py)
     """
     import json
     from pathlib import Path
-
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]/"tools/catalog"))
-    import catalog
-    import experiments
-    import models
-    import timeline
+    from tools.catalog import catalog, experiments, models, timeline
 
     monkeypatch.setattr(catalog, "ROOT", tmp_path)
     monkeypatch.setattr(catalog, "SIM_OUT", tmp_path/"out")
     monkeypatch.setattr(catalog, "OUT", tmp_path)
     monkeypatch.setattr(catalog, "items", [])
     monkeypatch.setattr(catalog, "inputs", set())
-    run = dict(name="open", strip="road", seed=7, policy="v3", model="a.pt", args=["--start-speed", "40"])
+    run = dict(name="open", strip="road", seed=7, policy="neural", model="a.pt", args=["--start-speed", "40"])
     old = tmp_path/"out/interactive/old"
     (old/"open").mkdir(parents=True)
     (old/"open/metrics.json").write_text(json.dumps(dict(seed=7, end_reason="timeout")))

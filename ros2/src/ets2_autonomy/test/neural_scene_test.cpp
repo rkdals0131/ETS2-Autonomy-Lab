@@ -91,7 +91,7 @@ TEST(NeuralScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
     EXPECT_LE(scene["route"][0][0].get<double>(),-21.);
 }
 
-/// @brief 자차 속도와 도로 규칙을 변환하고, 교차로 대기 시간에 따른 V3 입력을 유지한다.
+/// @brief 자차 속도와 도로 규칙을 변환하고, 교차로 대기 시간에 따른 신경망 입력을 유지한다.
 TEST(NeuralScene,EgoRouteAndRules) {
     Fixture f;
     const auto scene=f.build({},{});
@@ -283,7 +283,7 @@ TEST(NeuralScene,CurvesPastTheRouteLine) {
         if(d>=260 && d<=320) {EXPECT_NEAR(k,.02,.001);++inside;}
     }
     EXPECT_EQ(inside,13);
-    // At 9 m/s the style permits the bend, but v3 needs the 8.66 m/s cap.
+    // At 9 m/s the style permits the bend, but the policy needs the 8.66 m/s cap.
     f.ego.set_speed=9;
     EXPECT_TRUE(f.build({},{}).at("curves").empty());
     EXPECT_FALSE(S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},S::policy_settings()).at("curves").empty());
@@ -399,7 +399,7 @@ TEST(NeuralScene,SceneFileJunctionCurves) {
     EXPECT_DOUBLE_EQ(lanes[0].width_m,3.2);
 }
 
-// The near grid field (apps/learn/mppi/near.py's contract): obstacle cells put into the local map through
+// The near grid field (apps/learn/sim_world/near.py's contract): obstacle cells put into the local map through
 // 0.25 m world-aligned frames; block corners, sizes, origins, bit numbers and base64 strings worked out by hand.
 namespace {
 constexpr double kCell=.25;

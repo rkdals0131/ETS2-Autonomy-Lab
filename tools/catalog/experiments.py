@@ -5,8 +5,12 @@ from math import cos, degrees, hypot, sin
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPen, QPolygonF
 
-import catalog
-from models import Row
+if __package__:
+    from . import catalog
+    from .models import Row
+else:
+    import catalog
+    from models import Row
 
 PROJECT = 'ETS2'
 
@@ -26,8 +30,8 @@ def scenario_name(case):
 
 
 def controller(policy):
-    return {'mppi':'MPPI 제어기', 'v3-teacher':'학습 데이터 생성용 제어기',
-            'v3-raw':'신경망 단독', 'v3-hybrid':'신경망과 물리 규칙 병용'}.get(policy, policy)
+    return {'teacher':'룰베이스', 'teacher_b':'룰베이스',
+            'neural-only':'신경망 단독', 'neural-limited':'신경망과 안전 제한'}.get(policy, policy)
 
 
 def outcome(code):
@@ -87,8 +91,8 @@ def traffic(item):
         scenario = scenario_name(case)
         name = route_name(recipe['strip']) + ('  '+scenario if scenario else '')
         policy = recipe.get('policy', '규칙 기반 제어')
-        if policy == 'v3':
-            policy = 'v3-hybrid' if '--v3-hybrid' in recipe.get('neural_args','').split() else 'v3-raw'
+        if policy == 'neural':
+            policy = 'neural-limited' if '--safety-limits' in recipe.get('neural_args','').split() else 'neural-only'
         if recipe.get('rig'):
             conditions['차량 편성'] = recipe['rig']
         if case:
@@ -100,7 +104,7 @@ def traffic(item):
         row = Row(key.relative_to(catalog.ROOT).as_posix(), item, name, '계획만 있음',
                   question=study.get('purpose', ''), conditions=conditions,
                   files=item['files'].copy())
-        if recipe.get('policy') == 'v3':
+        if recipe.get('policy') == 'neural':
             row.observation = recipe
         row.columns = {'제어 방식':controller(policy), '시드':recipe.get('seed')}
         if recipe.get('model'):

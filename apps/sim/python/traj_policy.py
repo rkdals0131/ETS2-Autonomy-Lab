@@ -1,6 +1,6 @@
 """녹화 재생과 도시 SIL의 신경망 실행기.
 
---v3 <체크포인트>로 V4 또는 이전 V3 가중치를 불러온다.
+--neural <체크포인트>로 신경망 가중치를 불러온다.
 정책은 장면 기준 궤적과 조향·가속 요청을 함께 반환한다.
 """
 from __future__ import annotations
@@ -32,16 +32,16 @@ class Policy:
     lever of the chosen branch. At exit the solve times (median, p95, p99, max ms), the CUDA memory peak
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
-    def __init__(self, *, v3, device="cuda", seed=0, log=None, sample_pipe=None, sample_log=None,
-                 v3_hybrid=False, v3_audit=False, v3_value_weight=None):
+    def __init__(self, *, neural, device="cuda", seed=0, log=None, sample_pipe=None, sample_log=None,
+                 safety_limits=False, value_weight=None):
         t0 = time.perf_counter()
         import torch
         torch.set_num_threads(1)
         self.torch = torch
         if device != "cuda" or not torch.cuda.is_available():
-            raise RuntimeError("V3Driver requires CUDA")
-        from traj.v3_driver import V3Driver
-        self.planner = V3Driver(v3, v3_hybrid, v3_audit, value_weight=v3_value_weight, commands=False)
+            raise RuntimeError("PolicyDriver requires CUDA")
+        from traj.policy_driver import PolicyDriver
+        self.planner = PolicyDriver(neural, safety_limits, value_weight=value_weight, commands=False)
         self.planner.reset_episode(seed)
         self.device = device
         self.ms = []
@@ -49,7 +49,7 @@ class Policy:
         TIMES["import_torch"] += time.perf_counter() - t0
         self.preview = None
         if sample_pipe or sample_log:
-            from mppi.preview import Preview
+            from sim_world.preview import Preview
             self.preview = Preview(sample_pipe, sample_log)
         self.warm_s = self.planner.warm()
         TIMES["policy_warm"] += self.warm_s
@@ -159,13 +159,12 @@ def serve_episodes(args, view=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--v3", type=Path, required=True, help="CUDA V4 or archived V3 road model, RAW by default")
+    p.add_argument("--neural", type=Path, required=True, help="CUDA 신경망 체크포인트 경로")
     p.add_argument("--view", choices=("gui", "capture"))
     p.add_argument("--capture-frame", type=int, action="append", default=[])
     p.add_argument("--view-speed", type=float, default=1.)
-    p.add_argument("--v3-hybrid", action="store_true")
-    p.add_argument("--v3-value-weight", type=float)
-    p.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
+    p.add_argument("--safety-limits", action="store_true")
+    p.add_argument("--value-weight", type=float)
     p.add_argument("--device", default="cuda")
     p.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--sample-pipe", help=argparse.SUPPRESS)
@@ -192,9 +191,9 @@ def main(argv=None):
 
 
 def make_policy(args):
-    return Policy(v3=args.v3, device=args.device, seed=args.seed, log=args.log,
+    return Policy(neural=args.neural, device=args.device, seed=args.seed, log=args.log,
                   sample_pipe=args.sample_pipe, sample_log=args.sample_log,
-                  v3_hybrid=args.v3_hybrid, v3_audit=args.v3_audit, v3_value_weight=args.v3_value_weight)
+                  safety_limits=args.safety_limits, value_weight=args.value_weight)
 
 
 def run_policy(policy, args, scenes, send, start, view=None):

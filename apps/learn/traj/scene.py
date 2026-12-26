@@ -1,42 +1,42 @@
 """Scene samples (contract C7, docs/42) as padded tensors with masks, and the cache that holds them.
 
-Reading (read_episode): a samples.jsonl line with "v": 2 is v2; a line without "v" is v1 and has
-only v1's fields (the rest is masked). A larger "v" is read as v2 (readers ignore fields they do
-not know, C7). samples.meta.json next to the file gives the grids; without it (v1) the defaults
-are v1's: a sample every 1 s, the future every 0.5 s for 8 s, no object past.
+Reading (read_episode): a samples.jsonl line with "v": 2 is annotated; a line without "v" is basic and has
+only basic's fields (the rest is masked). A larger "v" is read as annotated (readers ignore fields they do
+not know, C7). samples.meta.json next to the file gives the grids; without it (basic) the defaults
+are basic's: a sample every 1 s, the future every 0.5 s for 8 s, no object past.
 
 One sample (ego frame: origin base_link, x forward, y left; POS, SPEED, ACC, DIST scale the values):
   map_pts   [MAP, PTS, 4]  polyline points x/POS, y/POS and the unit direction to the next point.
                            The route (2 m points, -20 to +120 m) first, cut into chunks of PTS
                            points that share their end points (stride PTS - 1); then the lane
-                           centrelines (v2), chunked the same way, nearest and most relevant first
+                           centrelines (annotated), chunked the same way, nearest and most relevant first
                            (the ego's lane, lanes on the route, the lanes beside, the rest)
   map_attr  [MAP, 11]      route, lane, rel 0 / -1 / +1 / other, on_route, junction, width/4,
                            speed limit/SPEED, speed limit known
   map_mask  [MAP, PTS]     1 where the point exists
-  obj_pts   [OBJ, 1+PAST, 6 or 12]  each object's track: now, then the past grid (v2 objects_past
-                           resampled; v1 none): x/POS, y/POS, cos yaw, sin yaw, v/SPEED, dt (s);
+  obj_pts   [OBJ, 1+PAST, 6 or 12]  each object's track: now, then the past grid (annotated objects_past
+                           resampled; basic none): x/POS, y/POS, cos yaw, sin yaw, v/SPEED, dt (s);
                            with Grid.obj_route each point also relative to the route
                            (route_relative): s ahead of base_link's projection /POS, lateral
                            offset (left +) /ROUTE_LAT_M clipped to +-ROUTE_LAT_CLIP, cos and sin of
                            its yaw against the nearest route segment, on the route (|offset| <
                            LEAD_LATERAL_M), route known; all 0 without a route of two points
   obj_attr  [OBJ, 11]      length/10, width/3, a/ACC, a known, kind car / truck / trailer / parked
-                           car / parked trailer / unknown (all 0 in v1), past known (v2)
+                           car / parked trailer / unknown (all 0 in basic), past known (annotated)
   obj_mask  [OBJ, 1+PAST]  objects sorted by distance, the nearest OBJ kept
   light     [LIGHTS, 11]   d/DIST, remaining/30, remaining known, state one-hot (unknown, off,
                            amber to red, red, amber to green, green, asleep, other)
-  junction  [JUNCTIONS, 7] d/DIST, straight, left, right, stop sign, give-way sign, conflicts/8 (v2)
+  junction  [JUNCTIONS, 7] d/DIST, straight, left, right, stop sign, give-way sign, conflicts/8 (annotated)
   conflict  [CONFLICTS, 7] d/DIST, x/POS, y/POS, our priority/16, theirs/16, theirs > ours,
-                           theirs == ours (v2; every junction's conflicts, nearest first)
+                           theirs == ours (annotated; every junction's conflicts, nearest first)
   stop      [8]            reason one-hot 0-5 (none, light, barrier, destination, yield, stop
                            sign), distance/DIST, distance known. For a LiDAR obstacle the six
                            legacy flags are zero. stop_reason carries 6 for scoring.
-  goal      [3]            d/DIST, x/DIST, y/DIST (clipped to +-10; v2, masked when null or v1)
+  goal      [3]            d/DIST, x/DIST, y/DIST (clipped to +-10; annotated, masked when null or basic)
   ego       [21]           v/SPEED, a/ACC, yaw rate, hitch, steer, set speed/SPEED, speed
                            limit/SPEED, speed limit known, lever -1/0/+1, lane change none /
                            signal / wait_gap / execute, lane change side, trailer, c/10, l2/10,
-                           length/20, v2 (the fields after the lever are known)
+                           length/20, annotated (the fields after the lever are known)
   *_mask    1 = the token counts.
 The target: future resampled to the output grid (step, horizon) by linear interpolation from the
 ego's state now (0, 0, 0, v); yaw unwrapped first. A grid time past the last future point is
@@ -47,8 +47,8 @@ The cache (build_cache, load_cache): one directory, arrays/*.npy (memory-mappabl
 cache.json (grid, limits, the episodes) and timing.json (seconds per file: read and hash, JSON
 parse, tensorize; and the arrays' stack and save). Episodes are samples.jsonl files; a file whose bytes
 equal an earlier one is the same episode (kept once), and a line equal to a line already read is
-dropped (an episode that starts like another). Episodes are grouped for the split: v2 by the meta's
-(map, seed); v1 (no meta) by the folder name's first token and seed suffix ("rb-new-s3" and
+dropped (an episode that starts like another). Episodes are grouped for the split: annotated by the meta's
+(map, seed); basic (no meta) by the folder name's first token and seed suffix ("rb-new-s3" and
 "rb-off-s3" are one group: the same map and seed under different stack versions).
 """
 import dataclasses
@@ -96,7 +96,7 @@ LEAD_LATERAL_M = 2.0        # an object within this of the route line is on it
 LEAD_HEADING_RAD = math.radians(45)
 FOLLOW_RANGE_M = 50.0       # following: a lead on the route within this (from base_link)
 FREE_RANGE_M = 100.0        # free: no lead and no stop in force within this
-JUNCTION_TURN_M = 40.0      # junction_turn (v2): a left or right junction entry within this
+JUNCTION_TURN_M = 40.0      # junction_turn (annotated): a left or right junction entry within this
 
 
 @dataclasses.dataclass
@@ -399,13 +399,13 @@ def situations(d, version, route, stop_reason, stop_distance):
     """The SITUATIONS flags of one raw sample (overlapping):
       light_stop     a traffic-light stop in force (stop.reason 1)
       yield_wait     a junction yield or stop-sign stop in force (reason 4 or 5), or the teacher's
-                     yield_wait label (v2)
+                     yield_wait label (annotated)
       following      an object on the route ahead within FOLLOW_RANGE_M (lead_on_route)
       free           no object on the route and no stop in force within FREE_RANGE_M
       junction_turn  the planner's turn signal for a junction ("for the junction" in decision), or
-                     (v2) a left or right junction entry within JUNCTION_TURN_M
+                     (annotated) a left or right junction entry within JUNCTION_TURN_M
       lane_change    the planner's lane change state machine not idle (decision begins "lane
-                     change"), or (v2) ego.lane_change.state other than none"""
+                     change"), or (annotated) ego.lane_change.state other than none"""
     decision = str(d.get("decision") or "")
     teacher = d.get("teacher") or {}
     lead = lead_on_route(route, d.get("objects") or [])
@@ -427,7 +427,7 @@ def tensorize(d, grid, meta=None):
     and t (the caller sets them)."""
     g = grid
     version = int(d.get("v", 1)) if isinstance(d.get("v", 1), (int, float)) else 1
-    v2 = version >= 2
+    annotated = version >= 2
     out = {k: np.zeros(s, dtype=t) for k, (s, t) in shapes(g).items()}
     ego = d.get("ego") or {}
     v_now = _num(ego.get("v"))
@@ -441,7 +441,7 @@ def tensorize(d, grid, meta=None):
         out["map_attr"][k, 0] = 1                 # route
         out["map_attr"][k, 5] = 1                 # rel: other
         out["map_attr"][k, 6] = 1                 # on the route
-    if v2:
+    if annotated:
         chunks = []
         for lane in d.get("lanes") or []:
             pts = np.asarray(lane.get("pts") or [], dtype=np.float64).reshape(-1, 2)
@@ -483,7 +483,7 @@ def tensorize(d, grid, meta=None):
         points.append((k, 0, x, y, yaw))
         attr = out["obj_attr"][k]
         attr[0], attr[1] = length / 10.0, width / 3.0
-        if v2 and len(o) >= 9:
+        if annotated and len(o) >= 9:
             attr[2], attr[3] = _num(o[6]) / ACC, 1
             kind = int(_num(o[7], 9))
             attr[4 + (OBJECT_KINDS.index(kind) if kind in OBJECT_KINDS else 5)] = 1
@@ -507,7 +507,7 @@ def tensorize(d, grid, meta=None):
         out["light"][k] = np.concatenate([[_num(dist) / DIST, max(rem, 0) / 30.0, rem >= 0],
                                           _onehot(int(_num(state, -1)), LIGHT_STATES)])
         out["light_mask"][k] = 1
-    if v2:
+    if annotated:
         junctions = sorted(d.get("junctions") or [], key=lambda j: _num(j.get("d_m"), 1e9))
         conflicts = []
         for k, j in enumerate(junctions):
@@ -533,7 +533,7 @@ def tensorize(d, grid, meta=None):
         out["stop"][reason] = 1
     out["stop"][6], out["stop"][7] = (distance / DIST, 1) if distance >= 0 else (0, 0)
     out["stop_reason"], out["stop_distance"] = reason, distance
-    goal = d.get("goal") if v2 else None
+    goal = d.get("goal") if annotated else None
     if isinstance(goal, dict):
         out["goal"][:] = [np.clip(_num(goal.get(k)) / DIST, -10, 10) for k in ("d_m", "x", "y")]
         out["goal_mask"] = 1
@@ -547,7 +547,7 @@ def tensorize(d, grid, meta=None):
     e[6], e[7] = (limit / SPEED, 1) if limit >= 0 else (0, 0)
     lever = int(_num(ego.get("lever")))
     e[8 + {-1: 0, 0: 1, 1: 2}.get(lever, 1)] = 1
-    if v2:
+    if annotated:
         e[2], e[4] = _num(ego.get("yaw_rate")), _num(ego.get("steer"))
         lc = ego.get("lane_change") or {}
         state = lc.get("state", "none")
@@ -562,7 +562,7 @@ def tensorize(d, grid, meta=None):
     # Target and labels.
     out["target"], out["target_mask"] = resample_future(d.get("future") or [], v_now, g.times)
     out["situation"] = situations(d, version, route, reason, distance)
-    teacher = d.get("teacher") if v2 else None
+    teacher = d.get("teacher") if annotated else None
     if isinstance(teacher, dict):
         out["teacher_side"] = int(_num(teacher.get("want_side"), -2)) if "want_side" in teacher else -2
         out["teacher_yield"] = int(bool(teacher.get("yield_wait"))) if "yield_wait" in teacher else -1
@@ -575,7 +575,7 @@ def tensorize(d, grid, meta=None):
 
 # ---- Episodes ----------------------------------------------------------------------------------
 def read_meta(folder):
-    """samples.meta.json of a folder, or v1's defaults; "found" says which."""
+    """samples.meta.json of a folder, or basic's defaults; "found" says which."""
     path = pathlib.Path(folder) / "samples.meta.json"
     if path.exists():
         meta = json.loads(path.read_text(encoding="utf-8"))
@@ -585,7 +585,7 @@ def read_meta(folder):
 
 
 def group_key(folder, meta):
-    """The split group of an episode: v2's (map, seed) from the meta; otherwise the folder name's
+    """The split group of an episode: annotated's (map, seed) from the meta; otherwise the folder name's
     first token and its "-s<seed>" suffix."""
     if meta.get("found") and meta.get("map") is not None and meta.get("seed") is not None:
         return f"{meta['map']}|seed {meta['seed']}", "meta"
@@ -668,7 +668,7 @@ def build_cache(roots, out, grid=None, log=print, limit_episodes=None):
                          "meta": {k: v for k, v in meta.items() if k != "teacher"}, "teacher": meta.get("teacher"),
                          "same_as": []})
     if unknown_versions:
-        log(f"lines with v {sorted(unknown_versions)} read as v2 (unknown fields ignored)")
+        log(f"lines with v {sorted(unknown_versions)} read as annotated (unknown fields ignored)")
     n = len(columns["episode"])
     t_save = time.perf_counter()
     (out / "arrays").mkdir(parents=True, exist_ok=True)
@@ -762,13 +762,13 @@ META_FIELDS = ("format", "version", "map", "seed", "commit", "sample_every_s", "
 
 def inspect(roots, grid=None, log=print):
     """Read every samples.jsonl under the roots without caching and count what the reader sees:
-    versions, missing C7 v2 fields, extra fields, the meta, token use and truncation, target
-    coverage. A conformance check for a new writer (S36's v2)."""
+    versions, missing C7 annotated fields, extra fields, the meta, token use and truncation, target
+    coverage. A conformance check for a new writer (S36's annotated)."""
     grid = grid or Grid()
     files = discover(roots)
-    count = {"files": len(files), "lines": 0, "versions": {}, "missing_v2": {}, "missing_v2_ego": {}, "extra": {},
+    count = {"files": len(files), "lines": 0, "versions": {}, "missing_annotated": {}, "missing_annotated_ego": {}, "extra": {},
              "meta_missing": {}, "meta_found": 0, "lanes_per_line": [], "lane_chunks_dropped": 0, "objects_per_line": [],
-             "objects_with_past": 0, "objects_v2": 0, "junctions": 0, "conflicts": 0, "goals": 0, "teacher": 0,
+             "objects_with_past": 0, "objects_annotated": 0, "junctions": 0, "conflicts": 0, "goals": 0, "teacher": 0,
              "target_points_valid": [], "future_steps": set(), "situations": dict.fromkeys(SITUATIONS, 0), "errors": []}
     for path in files:
         meta = read_meta(path.parent)
@@ -796,16 +796,16 @@ def inspect(roots, grid=None, log=print):
             if v >= 2:
                 for k in V2_FIELDS:
                     if k not in d:
-                        count["missing_v2"][k] = count["missing_v2"].get(k, 0) + 1
+                        count["missing_annotated"][k] = count["missing_annotated"].get(k, 0) + 1
                 for k in V2_EGO:
                     if k not in (d.get("ego") or {}):
-                        count["missing_v2_ego"][k] = count["missing_v2_ego"].get(k, 0) + 1
+                        count["missing_annotated_ego"][k] = count["missing_annotated_ego"].get(k, 0) + 1
                 lanes = d.get("lanes") or []
                 count["lanes_per_line"].append(len(lanes))
                 chunks = sum(len(_chunks(len(l.get("pts") or []), grid.pts)) for l in lanes)
                 count["lane_chunks_dropped"] += max(0, chunks - grid.lane_chunks)
                 objs = d.get("objects") or []
-                count["objects_v2"] += len(objs)
+                count["objects_annotated"] += len(objs)
                 past = d.get("objects_past") or {}
                 count["objects_with_past"] += sum(1 for o in objs if len(o) >= 9 and str(int(_num(o[8], -1))) in past)
                 count["junctions"] += len(d.get("junctions") or [])

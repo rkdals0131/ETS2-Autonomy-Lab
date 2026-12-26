@@ -1,12 +1,13 @@
-"""Batch-one V3 and V4 latency from prepared host observations to CPU predictions."""
+"""Batch-one TrajectoryModel and PolicyModel latency from prepared host observations to CPU predictions."""
 import os
+import subprocess
 from pathlib import Path
 import time
 
 import pytest
 
 
-def test_v3_inference_latency(record_property, tmp_path):
+def test_inference_latency(record_property, tmp_path):
     """주변 차량을 반영하는 신경망의 추론 시간과 GPU 메모리 사용량
     [구성요소 시험](../../docs/requirements.md#req-ets-infer-latency)
     """
@@ -14,43 +15,35 @@ def test_v3_inference_latency(record_property, tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
 
-    run = {"1": "v3-stage4-b/r0_s4", "2": "v3-stage4-b/v2/r0_s4", "3": "v3-stage4-b/v3/r0_s4"}.get(
-        os.environ.get("ETS2_LATENCY_STAGE4"), "v3-stage3-v3/r1_s3")
-    checkpoint = Path(__file__).parent / "runs" / run / "best.pt"
-    stage5 = {"1": "v2", "2": "v2", "3": "v3"}.get(os.environ.get("ETS2_LATENCY_STAGE5"))
-    if stage5:
-        checkpoint = Path(__file__).parent / f"runs/v3-stage5/{stage5}/r0_s5/best.pt"
-    v4 = os.environ.get("ETS2_LATENCY_V4")
-    if v4:
-        checkpoint = Path(v4)
+    checkpoint = Path(os.environ.get("ETS2_LATENCY_MODEL", Path(__file__).parent/"runs/checkpoints/0660b2690367.pt"))
     random_weights = not checkpoint.is_file()
     if random_weights and os.environ.get("ETS2_LATENCY_RANDOM") != "1":
         pytest.skip(f"Missing {checkpoint}. Set ETS2_LATENCY_RANDOM=1 for a synthetic run.")
 
     import numpy as np
-    from mppi.dynamics import warm_scenes
-    from traj.v3_bench import used_mib
-    from traj.v3_driver import V3Driver
-    from traj.v3_obs import observe
+    from sim_world.dynamics import warm_scenes
+
+    def used_mib():
+        return int(subprocess.check_output(["nvidia-smi", "-i", "0", "--query-gpu=memory.used",
+                                            "--format=csv,noheader,nounits"], text=True).strip())
+    from traj.policy_driver import PolicyDriver
+    from traj.observation import observe
 
     if random_weights:
-        from traj.v3 import V3
+        from traj.motion_model import TrajectoryModel
         torch.manual_seed(0)
         checkpoint = tmp_path / "random.pt"
-        torch.save({"model": V3().state_dict()}, checkpoint)
+        torch.save({"model": TrajectoryModel().state_dict()}, checkpoint)
     record_property("random_weights", int(random_weights))
     record_property("checkpoint", str(checkpoint))
 
     scene = next(s for s in warm_scenes() if s["objects"])
     obs, _ = observe(scene)
     before = used_mib()
-    hybrid = os.environ.get("ETS2_LATENCY_HYBRID") == "1"
-    record_property("hybrid", int(hybrid))
-    driver = V3Driver(checkpoint, hybrid=hybrid)
-    if v4:
-        assert driver.architecture == "v4"
-    if stage5:
-        assert driver.net.scorer.value_weight.item() == 2.
+    safety_limits = os.environ.get("ETS2_LATENCY_SAFETY_LIMITS") == "1"
+    record_property("safety_limits", int(safety_limits))
+    driver = PolicyDriver(checkpoint, safety_limits=safety_limits)
+    interactive = driver.architecture == "interactive"
     driver.capture()  # FP16, batch 1, empty=False
     for _ in range(20):
         driver.infer(obs)
@@ -90,6 +83,6 @@ def test_v3_inference_latency(record_property, tmp_path):
     for name, value in metrics.items():
         record_property(name, value)
     assert nonfinite == 0
-    assert metrics["continuous_p99_ms"] <= (20.0 if v4 else 25.0)
-    assert metrics["paced_10hz_p99_ms"] <= (35.0 if v4 else 40.0)
-    assert metrics["vram_delta_mib"] <= (350 if v4 else 400)
+    assert metrics["continuous_p99_ms"] <= (20.0 if interactive else 25.0)
+    assert metrics["paced_10hz_p99_ms"] <= (35.0 if interactive else 40.0)
+    assert metrics["vram_delta_mib"] <= (350 if interactive else 400)

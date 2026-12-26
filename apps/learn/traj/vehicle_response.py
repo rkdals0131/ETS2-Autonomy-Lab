@@ -1,7 +1,7 @@
 """Identify the motion response used to roll out alternate actions on recorded traffic.
 
-Use the MPPI request that actually drove each frame. AssistState.accel_target_mps2
-is the parallel ACC output, even in MPPI drive. Steering uses the relative control
+Use the policy request that actually drove each frame. AssistState.accel_target_mps2
+is the parallel ACC output, even in policy drive. Steering uses the relative control
 fed to the measured steering plant in apps/sim/src/city/truck_plant.hpp.
 """
 from __future__ import annotations
@@ -100,7 +100,7 @@ def main():
     for folder in args.recordings:
         data = windows(*series(folder))
         if data is None:
-            print(folder.name, "no continuous MPPI drive", flush=True)
+            print(folder.name, "no continuous policy drive", flush=True)
             continue
         np.savez_compressed(args.out / (folder.name + ".npz"), response=data)
         print(folder.name, json.dumps(assess(data)), flush=True)

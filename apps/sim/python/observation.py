@@ -10,11 +10,11 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
-from vec_eval import CB, CityVec, V3Driver, groups, torch
+from vec_eval import CB, CityVec, PolicyDriver, groups, torch
 from catalog.development import read_plan
-from traj.v3_obs import views
-from traj import v3
-from mppi import road as coords
+from traj.observation import views
+from traj import motion_model
+from sim_world import road as coords
 
 sys.path.insert(0, str(CB.ROOT / 'apps/sim'))
 from viewer.replay import append
@@ -82,20 +82,20 @@ def frame(pool, driver, actions, i, k=None):
         relevant=relevant,
         futures=futures,
         selected=points(actions.traj[i, :, :2]),
-        policy='Hybrid' if driver.hybrid else 'RAW',
+        policy='신경망과 안전 제한' if driver.safety_limits else '신경망 단독',
     )
 
 
 @torch.inference_mode()
 def candidate(driver, k, i):
-    # 제안기가 출력한 조향 변화율은 기존 V3 전개 함수로 절대 조향 명령으로 바꾼다.
+    # 제안기가 출력한 조향 변화율은 기존 TrajectoryModel 전개 함수로 절대 조향 명령으로 바꾼다.
     result = driver.result
     controls = result['controls'][:, k : k + 1]
-    _, wheel = v3.rollout(driver.obs, controls)
+    _, wheel = motion_model.rollout(driver.obs, controls)
     traj = result['paths'][:, k, :, :4]
     return (
         traj[i].float().cpu().numpy(),
-        torch.stack((wheel[i, 0] / v3.P.WHEEL_PER_APPLIED, controls[i, 0, :, 1]), -1).float().cpu().numpy(),
+        torch.stack((wheel[i, 0] / motion_model.P.WHEEL_PER_APPLIED, controls[i, 0, :, 1]), -1).float().cpu().numpy(),
     )
 
 
@@ -118,7 +118,7 @@ class Session:
         grouped = groups(SimpleNamespace(model=None, mode=None), runs)
         if len(grouped) != 1:
             raise ValueError("동시에 보는 장면의 모델과 채점 방식을 맞춰 주세요.")
-        ((model, hybrid, weight, _),) = grouped
+        ((model, safety_limits, weight),) = grouped
         key = model, weight, width
         if getattr(self, 'key', None) != key:
             self.driver = None
@@ -131,7 +131,7 @@ class Session:
         self.original = list(range(len(runs)))
         self.names = {}
         self.info = {}
-        self.modes = {hybrid: self.original}
+        self.modes = {safety_limits: self.original}
         for i, r in enumerate(runs):
             self.names[i] = r['name']
             args = r['args']
@@ -139,7 +139,7 @@ class Session:
                 city=r.get('strip', ''),
                 duration=float(args[args.index('--seconds') + 1]) if '--seconds' in args else None,
             )
-            self.pool.configure(i, [*args, '--out', str(self.root / r['name'])], hybrid=hybrid)
+            self.pool.configure(i, [*args, '--out', str(self.root / r['name'])], safety_limits=safety_limits)
         self.pending = []
         self.forced = self.copy_ms = None
         self.begin('drive')
@@ -156,8 +156,8 @@ class Session:
         mode = next(iter(self.modes))
         pair = [False, True] if kind == 'modes' else [mode, mode]
         start = time.perf_counter_ns()
-        for j, hybrid in zip((a, b), pair):
-            self.pool.snapshot_copy(source, j, hybrid=hybrid)
+        for j, safety_limits in zip((a, b), pair):
+            self.pool.snapshot_copy(source, j, safety_limits=safety_limits)
         self.copy_ms = (time.perf_counter_ns() - start) / 1e6
         self.names[a], self.names[b] = 'A · ' + self.names[source], 'B · ' + self.names[source]
         # 다음 재생에서 GPU 출력 버퍼를 재사용한다. 아직 제출하지 않은 명령만 보관한다.
@@ -182,11 +182,11 @@ class Session:
         self.pending = []
         model, weight, width = self.key
         branch = self.source is not None
-        for hybrid, slots in self.modes.items():
+        for safety_limits, slots in self.modes.items():
             if self.driver is None:
-                self.driver = V3Driver(model, hybrid=hybrid, batch_size=width, value_weight=weight, commands=False)
+                self.driver = PolicyDriver(model, safety_limits=safety_limits, batch_size=width, value_weight=weight, commands=False)
             d = self.driver
-            d.select_mode(hybrid)
+            d.select_mode(safety_limits)
             active = d.request(pool, slots)
             for j in set(slots) - set(active):
                 state = pool.state(j)

@@ -439,7 +439,7 @@ def main():
     driver.add_argument("inputs", type=Path, nargs="+")
     driver.add_argument("--out", type=Path, required=True)
     driver.add_argument("--exe", type=Path, default=Path(__file__).resolve().parents[1]/"build"/"drive_replay")
-    driver.add_argument("--pre-546c216", action="store_true", help="이전 Python MPPI의 차로 재탐색 규칙을 대조할 때만 사용")
+    driver.add_argument("--pre-546c216", action="store_true", help="이전 Python policy의 차로 재탐색 규칙을 대조할 때만 사용")
     driver.add_argument("--clock", choices=("logged", "delivered"), default="logged")
     test = actions.add_parser("regression")
     test.add_argument("plant_exe", type=Path)

@@ -1,4 +1,4 @@
-"""Train and measure the per-vehicle trajectory forecaster (bev/agent_net.py) on the C7 v3 game scenes.
+"""Train and measure the per-vehicle trajectory forecaster (bev/agent_net.py) on the recorded C7 game scenes.
 
     .venv-cuda/Scripts/python -m bev.train_agents tensorize [--jobs 6]
     .venv-cuda/Scripts/python -m bev.train_agents train --run runs/bev/agents/k6 [--epochs 40] [--resume]
@@ -44,7 +44,7 @@ from bev import agents as AG
 from bev import cache
 from bev import grid as G
 from bev import occupancy as O
-from mppi.gpu_guard import game_running
+from sim_world.gpu_guard import game_running
 
 BASELINES = ("constant_velocity", "line", "current")
 COUNTS = ("inter", "union", "corr_occ", "corr_miss", "corr_false", "new_inter", "new_union")

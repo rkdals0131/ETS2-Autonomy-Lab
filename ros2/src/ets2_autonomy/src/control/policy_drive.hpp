@@ -24,7 +24,7 @@ inline double age(const State& state,int64_t now_ns) {
 inline bool lane_control(const State& state,double age_s,const Settings& settings,bool driving,bool driver_steering) {
     const auto& a=state.answer;
     return driving && !driver_steering && a && a->mode=="drive" &&
-           !state.invalid && state.child_alive && (a->branch=="v3-hybrid" || a->branch=="v3-raw") &&
+           !state.invalid && state.child_alive && neural::is_policy_branch(a->branch) &&
            age_s>=0 && age_s<=settings.max_age_s;
 }
 

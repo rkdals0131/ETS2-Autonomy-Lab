@@ -1,4 +1,4 @@
-"""Live V3 observations. Creating the tab only reads development plans."""
+"""Live TrajectoryModel observations. Creating the tab only reads development plans."""
 
 import json
 from pathlib import Path
@@ -190,7 +190,7 @@ class Observation(QWidget):
         )
         self.kind = QComboBox()
         self.kind.addItem('선택 vs 후보 · 첫 1초', 'candidate')
-        self.kind.addItem('RAW vs Hybrid', 'modes')
+        self.kind.addItem('신경망 단독 vs 안전 제한', 'modes')
         self.k = QSpinBox()
         self.k.setRange(0, 15)
         self.k.valueChanged.connect(self.inspect)
@@ -210,7 +210,7 @@ class Observation(QWidget):
                 runs = read_plan(plan)['runs']
             except (OSError, ValueError, KeyError):
                 continue
-            if all(r.get('policy') == 'v3' for r in runs):
+            if all(r.get('policy') == 'neural' for r in runs):
                 self.scenes.addItem(f'{plan.stem} · 전체 {len(runs)}장면', runs)
                 for run in runs:
                     self.scenes.addItem(f'{plan.stem} · {run.get("case") or run["name"]}', [run])
@@ -245,7 +245,7 @@ class Observation(QWidget):
         self.canvas.update()
 
     def choose_model(self):
-        model, _ = QFileDialog.getOpenFileName(self, '개발용 V3 모델', str(ROOT / 'apps/learn/runs'), '*.pt')
+        model, _ = QFileDialog.getOpenFileName(self, '개발용 신경망 모델', str(ROOT / 'apps/learn/runs'), '*.pt')
         if model:
             if self.model.findData(model) < 0:
                 self.model.addItem('/'.join(Path(model).parts[-4:]), model)

@@ -15,7 +15,7 @@ class Request(ct.Structure):
     _fields_ = [("slot", ct.c_int32), ("objects", ct.c_int32),
                 ("t", ct.c_double), ("v", ct.c_double), ("steer", ct.c_double),
                 ("previous_time", ct.c_double), ("lever", ct.c_int32), ("intent", ct.c_int32),
-                ("hybrid", ct.c_int32)]
+                ("safety_limits", ct.c_int32)]
 
 
 class Details(ct.Structure):
@@ -89,12 +89,12 @@ class CityVec:
         if fn(self.ptr, *args):
             raise RuntimeError(self.lib.city_vec_error(self.ptr).decode("utf-8", "replace"))
 
-    def configure(self, slot, args, *, hybrid=True, game=DEFAULT_GAME):
+    def configure(self, slot, args, *, safety_limits=True, game=DEFAULT_GAME):
         """sim_city 옵션 배열을 그대로 넘긴다. --ets2-parity도 공용 C++ 해석기에서 적용한다."""
         if "--game" not in args:
             args = [*args, "--game", game]
         argv = (ct.c_char_p * len(args))(*(str(s).encode() for s in args))
-        self._call(self.lib.city_vec_configure, slot, len(args), argv, int(hybrid))
+        self._call(self.lib.city_vec_configure, slot, len(args), argv, int(safety_limits))
         self.count = 0
 
     def step_until_policy(self, *, slots=None, prepare=None):
@@ -157,11 +157,11 @@ class CityVec:
         result["end"] = row.end.decode("utf-8")
         return result
 
-    def snapshot_copy(self, source, target, *, out=None, duration=0., hybrid=None, assertive=False):
+    def snapshot_copy(self, source, target, *, out=None, duration=0., safety_limits=None, assertive=False):
         """현재 상태를 공유하고 첫 쓰기 전에 분리한다. 이후 step_until_policy로 요청을 다시 받는다."""
         self._call(self.lib.city_vec_snapshot_copy, source, target, str(out).encode() if out else None, duration)
         if assertive:
             self._call(self.lib.city_vec_assertive, target)
-        if hybrid is not None:
-            self._call(self.lib.city_vec_branch_mode, target, int(hybrid))
+        if safety_limits is not None:
+            self._call(self.lib.city_vec_branch_mode, target, int(safety_limits))
         self.count = 0

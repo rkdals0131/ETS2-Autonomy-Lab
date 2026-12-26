@@ -39,7 +39,7 @@
 // Its reasons for recordings (planning/planner_debug.hpp, P1-10): one JSON object per tick on
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
 // traffic lights on the lane with their state, the drive node's junction wait, the toll booth and the lane change wishes. On by default (debug:=false: none).
-// The neural policy (planner/neural_child.hpp, apps/learn/mppi): neural:=shadow builds the policy scene every tick
+// The neural policy (planner/neural_child.hpp, apps/learn/traj): neural:=shadow builds the policy scene every tick
 // (planning/neural_scene.hpp, the same scene sim_city gives it) and hands it to the neural policy child on its own thread;
 // every answer and its solve time goes to /ets2/planning/neural (std_msgs/String, control/neural_drive.hpp's
 // format). neural:=drive also marks the answers for drive_speed's neural_drive, which then drives with them, and the neural policy's
@@ -285,24 +285,16 @@ int main(int argc,char** argv) {
                          <<", given "<<(*policy_actions==planning::policy::ActionSet::Lane?"lane":"all")<<" -> /ets2/planning/policy"<<std::endl;
             else std::cout<<"Policy ("<<c.policy<<") unavailable: "<<model.error()<<" (the tree decides alone)"<<std::endl;
         }
-        // The neural policy: off (default), shadow or drive; the child's command line from neural_python (apps/learn/.venv-cuda's
-        // python.exe), neural_script (apps/sim/python/traj_policy.py), neural_device (cuda or cpu), mppi_samples and
-        // neural_args (more traj_policy.py options, e.g. --set name=value); its stderr and its per-call log
-        // (--log) go to neural_log_dir (default: the working folder).
         const auto neural_mode=node->declare_parameter<std::string>("neural","off");
         if(neural_mode!="off" && neural_mode!="shadow" && neural_mode!="drive") throw std::runtime_error("neural must be off, shadow or drive");
         const auto neural_python=node->declare_parameter<std::string>("neural_python","");
         const auto neural_script=node->declare_parameter<std::string>("neural_script","");
         const auto neural_device=node->declare_parameter<std::string>("neural_device","cuda");
-        const auto mppi_samples=node->declare_parameter<int64_t>("mppi_samples",2048);
         const auto neural_args=node->declare_parameter<std::string>("neural_args","");
         const auto neural_log_dir=node->declare_parameter<std::string>("neural_log_dir","");
-        // neural_pause (settable while running, ros2 param set /ets2_planner neural_pause true): no scenes go to the child,
-        // which keeps its GPU memory (the GPU budget's OFF phases, apps/learn/mppi/README.md).
         node->declare_parameter("neural_pause",false);
         if(neural_mode!="off" && (neural_python.empty() || neural_script.empty())) throw std::runtime_error("neural needs neural_python and neural_script");
         if(neural_device!="cuda" && neural_device!="cpu") throw std::runtime_error("neural_device must be cuda or cpu");
-        if(mppi_samples<16) throw std::runtime_error("mppi_samples must be at least 16");
         // neural:=drive: the neural policy's lever takes the place of the tree's lane change command (planning::published_lever), so
         // the planner commands the turn signal.
         if(neural_mode=="drive") command=true;
@@ -449,7 +441,7 @@ int main(int argc,char** argv) {
             const auto dir=std::filesystem::path(neural_log_dir.empty()?".":neural_log_dir);
             const auto base=(dir/(std::string("neural-")+stamp)).string();
             // -E: the ROS environment's PYTHONPATH (the pixi Python's site-packages) breaks another Python's numpy.
-            std::string child_command=LineProcess::quote(neural_python)+" -E "+LineProcess::quote(neural_script)+" --device "+neural_device+" --samples "+std::to_string(mppi_samples)
+            std::string child_command=LineProcess::quote(neural_python)+" -E "+LineProcess::quote(neural_script)+" --device "+neural_device
                                 +" --log "+LineProcess::quote(base+".jsonl.gz");
             sample_pipe=std::make_unique<SamplePipe>();
             if(!sample_pipe->name().empty()) child_command+=" --sample-pipe "+LineProcess::quote(sample_pipe->name());

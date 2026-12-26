@@ -1,7 +1,7 @@
 {
   "runs": [
     {
-      "name": "s42-sd-dijon-open__raw",
+      "name": "s42-sd-dijon-open__neural",
       "base": "s42-sd-dijon-open",
       "strip": "s42-sd-dijon",
       "case": "open",
@@ -37,14 +37,14 @@
         "apps/sim/out/maps-s42/s42-sd-dijon.junctions.json"
       ],
       "phase": 1,
-      "policy": "v3",
+      "policy": "neural",
       "dump": false,
       "neural_args": "",
-      "model": "apps/learn/runs/v3-stage3/r0_s3/best.pt",
+      "model": "apps/learn/runs/checkpoints/bfe83920d2f6.pt",
       "study": "adjacent-traffic"
     },
     {
-      "name": "s42-sd-dijon-blocked__raw",
+      "name": "s42-sd-dijon-blocked__neural",
       "base": "s42-sd-dijon-blocked",
       "strip": "s42-sd-dijon",
       "case": "blocked",
@@ -84,14 +84,14 @@
         "apps/sim/out/maps-s42/s42-sd-dijon.junctions.json"
       ],
       "phase": 1,
-      "policy": "v3",
+      "policy": "neural",
       "dump": false,
       "neural_args": "",
-      "model": "apps/learn/runs/v3-stage3/r0_s3/best.pt",
+      "model": "apps/learn/runs/checkpoints/bfe83920d2f6.pt",
       "study": "adjacent-traffic"
     },
     {
-      "name": "s47-sd-calais-follow__raw",
+      "name": "s47-sd-calais-follow__neural",
       "base": "s47-sd-calais-follow",
       "strip": "s47-sd-calais",
       "case": "follow",
@@ -127,14 +127,14 @@
         "apps/sim/out/maps-s47/s47-sd-calais.junctions.json"
       ],
       "phase": 1,
-      "policy": "v3",
+      "policy": "neural",
       "dump": false,
       "neural_args": "",
-      "model": "apps/learn/runs/v3-stage3/r0_s3/best.pt",
+      "model": "apps/learn/runs/checkpoints/bfe83920d2f6.pt",
       "study": "lead-response"
     },
     {
-      "name": "s47-sd-calais-stop__raw",
+      "name": "s47-sd-calais-stop__neural",
       "base": "s47-sd-calais-stop",
       "strip": "s47-sd-calais",
       "case": "stop",
@@ -170,10 +170,10 @@
         "apps/sim/out/maps-s47/s47-sd-calais.junctions.json"
       ],
       "phase": 1,
-      "policy": "v3",
+      "policy": "neural",
       "dump": false,
       "neural_args": "",
-      "model": "apps/learn/runs/v3-stage3/r0_s3/best.pt",
+      "model": "apps/learn/runs/checkpoints/bfe83920d2f6.pt",
       "study": "lead-response"
     }
   ],

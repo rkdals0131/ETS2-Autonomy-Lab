@@ -1,4 +1,4 @@
-"""The semantic BEV grid C10 v1, drawn from one scene sample (C7 v3) with numpy.
+"""The semantic BEV grid C10 v1, drawn from one scene sample (recorded C7) with numpy.
 
     inputs, info = rasterize(sample)           # float32 [28, 320, 160]
     target, known = rasterize_target(sample)   # float32 [12, 4, 320, 160], [12, 320, 160]
@@ -507,7 +507,7 @@ def ego_boxes(sample):
 
 # ---- Entry points ---------------------------------------------------------------------------------
 def rasterize(sample):
-    """The 28 input channels of a C7 v3 sample and what was missing (info)."""
+    """The 28 input channels of a recorded C7 sample and what was missing (info)."""
     g = np.zeros((len(CHANNELS), ROWS, COLS), np.float32)
     info = {"scene_lines": "scene_lines" in sample, "lanes": len(sample.get("lanes") or [])}
     lanes = [lane for lane in (sample.get("lanes") or []) if isinstance(lane, dict)]

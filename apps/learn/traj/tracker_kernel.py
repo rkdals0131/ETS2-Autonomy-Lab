@@ -1,4 +1,4 @@
-"""Pure pursuit for the coupled V3/V4 decoder. One CUDA block follows one candidate."""
+"""Pure pursuit for the coupled TrajectoryModel/PolicyModel decoder. One CUDA block follows one candidate."""
 import torch
 import triton
 import triton.language as tl

@@ -118,11 +118,11 @@ TEST(NeuralDrive,StateFollowsTheMessages) {
 /// @brief 자식 프로세스의 응답을 제어 적용 판단까지 전달
 TEST(NeuralDrive,ChildAnswerMessageReachesTheGate) {
     // The child's line (traj_policy.py) as the planner publishes it, read back by drive_speed.
-    const std::string line=R"({"traj":[[0.0,0,0,0,8]],"lever":-1,"branch":"left/go","choice":4,"policy_log":"mppi-20261218-000000.jsonl.gz","policy_step":27,"solve_ms":28.4,"controls":{"dt":0.1,"steer":[0.1,0.1],"accel":[0.3]}})";
+    const std::string line=R"({"traj":[[0.0,0,0,0,8]],"lever":-1,"branch":"left/go","choice":4,"policy_log":"neural-20261218-000000.jsonl.gz","policy_step":27,"solve_ms":28.4,"controls":{"dt":0.1,"steer":[0.1,0.1],"accel":[0.3]}})";
     const auto m=NeuralChild::answer_message(line,2000000000,7.5,2020000000,2045000000,"drive");
     EXPECT_DOUBLE_EQ(m.at("solve_ms").get<double>(),25.0);EXPECT_DOUBLE_EQ(m.at("latency_ms").get<double>(),45.0);
     EXPECT_EQ(m.at("choice"),4);EXPECT_EQ(m.at("policy_step"),27);
-    EXPECT_EQ(m.at("policy_log"),"mppi-20261218-000000.jsonl.gz");
+    EXPECT_EQ(m.at("policy_log"),"neural-20261218-000000.jsonl.gz");
     EXPECT_DOUBLE_EQ(m.at("child_ms").get<double>(),28.4);EXPECT_EQ(m.at("lever"),-1);
     neural::State st;st.receive(m);
     ASSERT_TRUE(st.answer);EXPECT_EQ(st.answer->branch,"left/go");EXPECT_EQ(st.answer->mode,"drive");

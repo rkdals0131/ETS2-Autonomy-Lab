@@ -4,8 +4,14 @@ from itertools import chain
 from pathlib import Path
 from datetime import datetime
 
-import catalog
-from models import Row
+if __package__:
+    from . import catalog
+    from .models import Row
+    from .experiments import controller, outcome, route_name, show_finish, scenario_name
+else:
+    import catalog
+    from models import Row
+    from experiments import controller, outcome, route_name, show_finish, scenario_name
 
 
 def local_time(stamp):
@@ -54,7 +60,6 @@ def reports(index):
 
 
 def archived(exclude):
-    from experiments import controller, outcome, route_name, show_finish
     candidates = []
     base = catalog.watch(catalog.SIM_OUT/'development')
     for d in base.iterdir() if base.is_dir() else ():
@@ -141,8 +146,8 @@ def archived(exclude):
             start = t['start'] if t else metric.stat().st_mtime
             route = run.get('strip',name)
             policy = run.get('policy','')
-            if policy == 'v3':
-                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('neural_args','').split() else 'v3-raw'
+            if policy == 'neural':
+                policy = 'neural-limited' if '--safety-limits' in run.get('neural_args','').split() else 'neural-only'
             label = route_name(route)+'  '+controller(policy)
             key = str(folder.relative_to(catalog.ROOT))+'/'+name
             row = run_row(times if t else metric, key, timestamp(start), label, '시뮬레이션' if t else '결과 파일',
@@ -154,7 +159,7 @@ def archived(exclude):
                                    '모델 파일':run.get('model'), '제어 설정':run.get('neural_args','')})
             if run.get('model'):
                 row.properties['모델'] = catalog.model_name(run['model'])
-            if run.get('policy')=='v3' and run.get('model'):
+            if run.get('policy')=='neural' and run.get('model'):
                 row.observation = run
             if metric.is_file():
                 row.files['주행 결과'] = metric
@@ -167,7 +172,6 @@ def archived(exclude):
 
 
 def simulations(index):
-    from experiments import controller, outcome, route_name, scenario_name
     from dataclasses import replace
     completed = set()
     plans = {}
@@ -179,8 +183,8 @@ def simulations(index):
         for i, case in records(path):
             run, metrics = catalog.recorded_names.run(case['run']), case['metrics']
             policy = run.get('policy','규칙 기반 제어')
-            if policy == 'v3':
-                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('neural_args','').split() else 'v3-raw'
+            if policy == 'neural':
+                policy = 'neural-limited' if '--safety-limits' in run.get('neural_args','').split() else 'neural-only'
             route = run.get('strip') or run['name']
             kind = {'gui':'GUI','capture':'녹화','headless':'시뮬레이션'}[case['mode']]
             status = '실행 오류' if case['error'] else outcome(metrics['end_reason'])
@@ -200,7 +204,7 @@ def simulations(index):
             if run.get('model'):
                 row.conditions['모델 파일'] = run['model']
                 row.properties['모델'] = catalog.model_name(run['model'])
-            if policy in ('v3-raw','v3-hybrid') and run.get('model'):
+            if policy in ('neural-only','neural-limited') and run.get('model'):
                 row.observation = run
             for key, label, unit in [('sim_s','주행 시간','s'),('distance_m','주행 거리','m'),
                                      ('collisions','충돌','건'),('red_violations','신호 위반','건'),

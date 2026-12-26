@@ -45,9 +45,9 @@ struct After {
 const auto t0=Clock::time_point{}+1h;
 } // namespace
 
-/// V3가 실제로 옆 차로에 들어간 경우만 3초 전 전환하며 소등 후 재요청하지 않는다.
+/// 신경망이 실제로 옆 차로에 들어간 경우만 3초 전 전환하며 소등 후 재요청하지 않는다.
 /// [구성요소 시험](../../../../docs/requirements.md#req-ets-trajectory)
-TEST(LaneChangeRequest,V3Crossing) {
+TEST(LaneChangeRequest,NeuralCrossing) {
     LanePath from({{0,0},{100,0}},3.5),left({{0,3.5},{100,3.5}},3.5);
     EXPECT_FALSE(entered_adjacent(from,left,10,1.,10,-1));
     EXPECT_FALSE(entered_adjacent(from,left,10,2.,10,1));

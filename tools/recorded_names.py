@@ -28,9 +28,20 @@ def drive_line(line):
     return line.replace("MPPI ", "Neural policy ", 1)
 
 
+def branch(name):
+    return {"v3-raw": "neural-only", "v3-hybrid": "neural-limited"}.get(name, name)
+
+
 def run(row):
     """시뮬 실행 계획의 한 편."""
-    return {"neural_args" if k == "mppi_args" else k: v for k, v in row.items()}
+    result = {"neural_args" if k == "mppi_args" else k: v for k, v in row.items()}
+    if result.get("policy") == "v3":
+        result["policy"] = "neural"
+        if result.get("neural_args"):
+            result["neural_args"] = result["neural_args"].replace("--v3-hybrid", "--safety-limits").replace("--v3-value-weight", "--value-weight")
+    elif "policy" in result:
+        result["policy"] = branch(result["policy"])
+    return result
 
 
 def plan(data):

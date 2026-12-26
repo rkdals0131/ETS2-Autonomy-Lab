@@ -18,15 +18,14 @@ import closed_loop as cl
 from catalog.development import development
 
 sys.path.insert(0, str(CB.ROOT/"apps/learn"))
-from traj.v3_driver import V3Driver, lane_lever  # noqa: E402
-from traj import v3_obs, v4, scene as scenes  # noqa: E402
+from traj.policy_driver import PolicyDriver, lane_lever  # noqa: E402
+from traj import observation, policy_model, scene as scenes  # noqa: E402
 
 
 def _policy_options():
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("--v3-hybrid", action="store_true")
-    parser.add_argument("--v3-audit", action="store_true")
-    parser.add_argument("--v3-value-weight", type=float)
+    parser.add_argument("--safety-limits", action="store_true")
+    parser.add_argument("--value-weight", type=float)
     return parser
 
 
@@ -36,9 +35,9 @@ def groups(args, runs):
     groups = defaultdict(deque)
     for row in runs:
         if row["policy"] in cl.TEACHERS and args.model:
-            row.update(policy="v3", phase=1)
+            row.update(policy="neural", phase=1)
             row.pop("neural_args", None)
-        if row["policy"] != "v3":
+        if row["policy"] != "neural":
             raise ValueError("룰베이스 계획의 배치 추론에는 --model이 필요합니다.")
         row["args"] = cl.parity_args(row["args"])
         if args.model:
@@ -50,16 +49,16 @@ def groups(args, runs):
             raise ValueError("개발용 신경망 체크포인트를 찾을 수 없습니다.")
         flags = shlex.split(row.get("neural_args") or "")
         if args.mode:
-            flags = [f for f in flags if f != "--v3-hybrid"]
-            if args.mode == "hybrid":
-                flags.append("--v3-hybrid")
+            flags = [f for f in flags if f != "--safety-limits"]
+            if args.mode == "neural-limited":
+                flags.append("--safety-limits")
             row["neural_args"] = shlex.join(flags)
         cfg = options.parse_args(flags)
         if getattr(args, "physics_oracle", False):
-            if cfg.v3_hybrid or cfg.v3_value_weight != 0. or "--no-traffic" not in row["args"]:
-                raise ValueError("Physics Oracle requires an empty-road RAW plan with value weight zero")
+            if cfg.safety_limits or cfg.value_weight != 0. or "--no-traffic" not in row["args"]:
+                raise ValueError("Physics Oracle requires an empty-road 신경망 단독 plan with value weight zero")
             row["selection"] = "physics_oracle"
-        groups[model, cfg.v3_hybrid, cfg.v3_value_weight, cfg.v3_audit].append(row)
+        groups[model, cfg.safety_limits, cfg.value_weight].append(row)
     return groups
 
 
@@ -88,7 +87,7 @@ def driving_sample(obs, paths, features, choice):
         corridor = torch.from_numpy(c).expand(len(paths), -1, -1)
         request = lane_lever(torch.from_numpy(paths), corridor, torch.zeros(len(paths)))
         directed = request == np.sign(delta)
-        valid = directed & v4.predicted_safe(torch.from_numpy(features))
+        valid = directed & policy_model.predicted_safe(torch.from_numpy(features))
         sample.update(directed=bool(directed.any()), available=bool(valid.any()),
                       selected=bool(choice >= 0 and valid[choice]))
     return sample
@@ -97,22 +96,17 @@ def driving_sample(obs, paths, features, choice):
 class Episode:
     """장면 저장·교사 채점은 계획에서 명시한 경우에만 실행한다."""
 
-    def __init__(self, run, folder, audit, hybrid, stack, architecture):
+    def __init__(self, run, folder, safety_limits, stack, architecture):
         self.run, self.folder = run, folder
-        self.hybrid = hybrid
+        self.safety_limits = safety_limits
         self.architecture = architecture
-        self.branch = "v3-hybrid" if hybrid else "v3-raw"
+        self.branch = "neural-limited" if safety_limits else "neural-only"
         self.start = time.time()
         folder.mkdir()
         self.log = stack.enter_context(gzip.open(folder/"neural.jsonl.gz", "xt", compresslevel=3, encoding="utf8"))
         self.dump = None
         if run.get("dump"):
             self.dump = stack.enter_context(gzip.open(folder/"policy_scenes.jsonl.gz", "xt", compresslevel=3, encoding="utf8"))
-        self.previous = None
-        self.decoder = None
-        if audit:
-            from traj.v3_teacher import CoupledDecoder
-            self.decoder = CoupledDecoder()
         self.first_ms = self.total_ms = self.max_ms = 0.
         self.off = False
         self.edges = self.all_zero = 0
@@ -128,46 +122,33 @@ class Episode:
             self.first_ms = elapsed
         self.total_ms += elapsed
         self.max_ms = max(self.max_ms, elapsed)
-        stats = actions.metrics(info.ids, i, self.hybrid, observe_ms, infer_ms, self.architecture)
+        stats = actions.metrics(info.ids, i, self.safety_limits, observe_ms, infer_ms, self.architecture)
         mask = actions.zero_mask[i]
         edge = info.measured_edge
         # The configured cruise target may differ from the posted speed.
         # Compare observations before deceleration relief, also in summary-only runs.
-        if packed.size == v3_obs.DRIVING_WIDTH:
+        if packed.size == observation.DRIVING_WIDTH:
             speed = row.v
-            posted = float(packed[v3_obs.WIDTH+v3_obs.CRUISE["speeds"]])
+            posted = float(packed[observation.WIDTH+observation.CRUISE["speeds"]])
             if posted > 0:
                 self.posted_samples += 1
                 self.above_posted += int(speed > posted)
             self.speed_samples += 1
-            self.above_cap += int(speed > v3_obs.views(packed)["corridor"][30, 15])
-            excess = max(0., speed-float(packed[v3_obs.WIDTH]))
+            self.above_cap += int(speed > observation.views(packed)["corridor"][30, 15])
+            excess = max(0., speed-float(packed[observation.WIDTH]))
             self.above_cruise += int(excess > 0.)
             self.cruise_excess += excess
             self.peak_cruise_excess = max(self.peak_cruise_excess, excess)
-        if self.dump or self.decoder:
+        if self.dump:
             s = scenes.finite_scene(pool.scene(row.slot))
-            traj = actions.traj[i]
-            if self.decoder:
-                from mppi import road
-                from traj import v3_teacher, v3_driver
-                w = v3_teacher.observe(self.decoder, s)
-                commands = actions.commands[i]
-                if not 0 < row.t-row.previous_time <= 2.:
-                    self.previous = None
-                labels = v3_teacher.evaluate(self.decoder, s, w, commands, self.previous)
-                stats.update(v3_driver.audit_metrics(w, labels, traj, stats["choice"]))
-                self.previous = row.t, road.to_world(s["pose"], traj[:, :2])
-                edge = v3_driver.measured_edge(s, w)
-            if self.dump:
-                obs, paths, features = diagnostics
-                stats["driving"] = driving_sample(v3_obs.views(obs[i]), paths[i], features[i], actions.choice[i])
-                answer = actions.answer(s, i)
-                answer.update(branch=self.branch, solve_ms=elapsed)
-                # Keep counterfactual diagnostics out of the scene consumed by the policy.
-                candidates = dict(choice=int(actions.choice[i]), terms=actions.heads[i].tolist(),
-                                  first_command=actions.commands[i, :, 0].tolist(), edge_m=features[i, :, 5].tolist())
-                self.dump.write(_line(dict(scene=s, answer=answer, candidates=candidates)))
+            obs, paths, features = diagnostics
+            stats["driving"] = driving_sample(observation.views(obs[i]), paths[i], features[i], actions.choice[i])
+            answer = actions.answer(s, i)
+            answer.update(branch=self.branch, solve_ms=elapsed)
+            # Keep counterfactual diagnostics out of the scene consumed by the policy.
+            candidates = dict(choice=int(actions.choice[i]), terms=actions.heads[i].tolist(),
+                              first_command=actions.commands[i, :, 0].tolist(), edge_m=features[i, :, 5].tolist())
+            self.dump.write(_line(dict(scene=s, answer=answer, candidates=candidates)))
         self.edges += int(edge > .05 and not self.off)
         self.off = edge > .05
         self.all_zero += int(actions.all_zero[i])
@@ -198,15 +179,15 @@ class Group:
 
     def __init__(self, args, key, todo, stack, history):
         self.args, self.todo, self.stack, self.history = args, todo, stack, history
-        model, self.hybrid, weight, self.audit = key
+        model, self.safety_limits, weight = key
         self.out = Path(args.out).resolve()
         n = min(args.batch_size, len(todo))
         self.pool = stack.enter_context(CityVec(n, args.threads))
-        self.net = V3Driver(model, batch_size=args.batch_size, hybrid=self.hybrid, value_weight=weight,
-                            commands=self.audit or any(r.get("dump") for r in todo))
+        self.net = PolicyDriver(model, batch_size=args.batch_size, safety_limits=self.safety_limits, value_weight=weight,
+                            commands=any(r.get("dump") for r in todo))
         if args.physics_oracle:
-            if not getattr(self.net.net, "milestone_one", False):
-                raise ValueError("Physics Oracle requires a milestone 1 checkpoint")
+            if not getattr(self.net.net, "short_horizon", False):
+                raise ValueError("Physics Oracle requires a short-horizon checkpoint")
             self.net.net.oracle = True
         self.slots = {}
         self.pending = []
@@ -217,8 +198,8 @@ class Group:
     def start(self, i):
         run = self.todo.popleft()
         d = self.out/run["name"]
-        self.slots[i] = Episode(run, d, self.audit, self.hybrid, self.stack, self.net.architecture)
-        self.pool.configure(i, [*run["args"], "--out", str(d)], hybrid=self.hybrid, game=self.args.game)
+        self.slots[i] = Episode(run, d, self.safety_limits, self.stack, self.net.architecture)
+        self.pool.configure(i, [*run["args"], "--out", str(d)], safety_limits=self.safety_limits, game=self.args.game)
 
     def finish(self, i):
         episode = self.slots[i]
@@ -325,7 +306,7 @@ def run(args):
                                            allocated_mib=torch.cuda.memory_allocated()/2**20,
                                            reserved_mib=torch.cuda.memory_reserved()/2**20))
                 for group in pools:
-                    results.append(dict(hybrid=group.hybrid, batch_size=group.net.size, capture_s=group.net.capture_s,
+                    results.append(dict(safety_limits=group.safety_limits, batch_size=group.net.size, capture_s=group.net.capture_s,
                                         **group.timing))
                 del group
             except BaseException:
@@ -359,11 +340,11 @@ def main(argv=None):
     parser.add_argument("--game", default=CB.DEFAULT_GAME)
     parser.add_argument("--ets2-parity", action="store_true")
     parser.add_argument("--model", help="계획의 모델을 지정한 개발용 체크포인트로 교체한다.")
-    parser.add_argument("--mode", choices=("raw", "hybrid"), help="생략하면 계획의 채점 방식을 유지한다.")
+    parser.add_argument("--mode", choices=("neural-only", "neural-limited"), help="생략하면 계획의 채점 방식을 유지한다.")
     parser.add_argument("--case", action="append")
     parser.add_argument("--summary-only", action="store_true")
     parser.add_argument("--compare-inputs", type=Path, help="녹화한 신경망 기록(JSONL.gz)와 SIL의 패커 채널별 분포를 inputs.json에 저장")
-    parser.add_argument("--physics-oracle", action="store_true", help="V4 빈 도로 예측 물리 진단")
+    parser.add_argument("--physics-oracle", action="store_true", help="PolicyModel 빈 도로 예측 물리 진단")
     args = parser.parse_args(argv)
     run(args)
 

@@ -36,8 +36,8 @@ class Figure:
     def __init__(self, stack, args):
         folder = Path(args.log).parent
         folder.mkdir(exist_ok=True, parents=True)
-        self.model = Path(args.v3)
-        self.policy = 'V3 hybrid' if args.v3_hybrid else 'V3 raw'
+        self.model = Path(args.motion_model)
+        self.policy = 'TrajectoryModel safety_limits' if args.safety_limits else 'TrajectoryModel raw'
         self.speed = args.view_speed
         self.reset(folder)
         self.capture = args.view == 'capture'

@@ -1,7 +1,7 @@
 #pragma once
 #include "prediction/st_plan.hpp"
 // The scene the trajectory policies read (the samples' scene without "future", apps/sim/python/traj_policy.py,
-// apps/learn/mppi): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
+// apps/learn/sim_world): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
 // calls and the planner's neural policy child build it here from the planner's Context and the caller's ego, lanes,
 // objects and their past.
 #include "control/junction_speed.hpp"
@@ -91,7 +91,7 @@ struct Settings {
 inline Settings policy_settings() {
     Settings s;
     s.route_ahead_m=260;s.lane_radius_m=s.route_ahead_m;s.object_radius_m=200;s.junction_m=260;s.past_s=2;
-    s.curve_observation_mps2=1.5;  // Include bends relevant to v3 even with a faster game style.
+    s.curve_observation_mps2=1.5;
     return s;
 }
 
@@ -310,8 +310,8 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     }
     scene["junctions"]=std::move(junctions);
     const double waited=std::isfinite(c.wait_since)?w.t-c.wait_since:0;
-    const double v3_decel=1+std::clamp((waited-5)/10,0.0,1.0);
-    scene["yield_courtesy"]={{"on",true},{"decel_mps2",round_to(v3_decel,.001)},{"gap_m",3.0},
+    const double courtesy_decel=1+std::clamp((waited-5)/10,0.0,1.0);
+    scene["yield_courtesy"]={{"on",true},{"decel_mps2",round_to(courtesy_decel,.001)},{"gap_m",3.0},
                              {"headway_s",1.0},{"lead_s",1.0},{"margin_max_s",2.0}};
     // 정지 판단이 사용한 GPS 구간에서 목적지까지 남은 거리.
     scene["goal"]=nullptr;
@@ -344,7 +344,7 @@ inline std::string base64(const std::vector<uint8_t>& bytes) {
     return out;
 }
 
-// The near occupancy grid (apps/learn/mppi/near.py, the scene field "near"): the local map's cells that
+// The near occupancy grid (apps/learn/sim_world/near.py, the scene field "near"): the local map's cells that
 // overlap the ego rectangle [x_min, x_max] x [y_min, y_max] (drive axle frame), as their world-aligned
 // bounding block, not resampled. Cell (i, j) of the field is map cell (i0 + i, j0 + j); bit j nx + i, most
 // significant bit of each byte first, is 1 for an obstacle. x, y: the block's corner (i0, j0) cell_m in the

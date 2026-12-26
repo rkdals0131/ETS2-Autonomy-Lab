@@ -1,4 +1,4 @@
-"""Per-vehicle future trajectories from C7 v3 scenes: tensors, the reference predictors, the measures
+"""Per-vehicle future trajectories from recorded C7 scenes: tensors, the reference predictors, the measures
 and the rasteriser onto the C10 target grid, numpy only.
 
 tensorize(sample) -> dict of fixed-size arrays (A_MAX agent slots, M_MAX map tokens), all in the
@@ -16,7 +16,7 @@ sample's ego frame (x forward, y left, base_link at t):
            semaphore's own yaw) and its points in that frame. Lanes and semaphores come first, then
            junction and lane lines, centre lines, edges; nearer ones first within each.
   line     the minimum ADE / FDE over the hypotheses of the ego stack's turn predictor (occupancy.line_hypotheses)
-C7 v3 has no blinker or AI intent field, so none is an input.
+recorded C7 has no blinker or AI intent field, so none is an input.
 
 Measures (per agent, over the valid future steps): ADE = mean displacement, FDE = displacement at
 6.0 s (agents whose 6.0 s point exists), miss = min-over-modes FDE > MISS_M.

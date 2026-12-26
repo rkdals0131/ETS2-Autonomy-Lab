@@ -1,4 +1,4 @@
-"""V3/V4 패커에서 패딩을 제외한 행만 채널별로 비교한다. 원본 관측은 저장하지 않는다."""
+"""TrajectoryModel/PolicyModel 패커에서 패딩을 제외한 행만 채널별로 비교한다. 원본 관측은 저장하지 않는다."""
 import base64
 import gzip
 import json
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from traj.v3_obs import WIDTH, views
+from traj.observation import WIDTH, views
 
 
 class ObservationStats:

@@ -3,7 +3,8 @@ from collections import deque
 
 import numpy as np
 
-from traj import scorer, v3_teacher
+from traj import scorer
+from traj.scene import Grid
 from .figure import Figure
 
 
@@ -28,7 +29,7 @@ class City:
             if len(points)>1 and np.min(np.linalg.norm(points,axis=1))<58:
                 lines.append(points)
         lines.extend([scene["route"], past, np.asarray(answer["traj"])[1:,1:3]])
-        arrays = scorer.scoring_inputs({"v": scene["v"], "ego": ego}, v3_teacher.GRID)
+        arrays = scorer.scoring_inputs({"v": scene["v"], "ego": ego}, Grid(route_chunks=16, obj_route=True, past=2.))
         centers, yaws, half = scorer.ego_boxes(np.zeros((1,1,4)), [0.], arrays)
         boxes = [(i+1,*xy,a,2*l,2*w) for i,(xy,a,(l,w)) in
                  enumerate(zip(centers[0,0],yaws[0,0],half))]

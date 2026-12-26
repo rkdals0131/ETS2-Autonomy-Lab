@@ -232,7 +232,7 @@ def apply_recorded_latency(runs):
     previous = None
     for _, _, msg in messages(BAG, "planning/neural"):
         item = json.loads(msg.data)
-        if item.get("kind") != "answer" or item.get("policy_log") != "mppi-20261221-221339.jsonl.gz":
+        if item.get("kind") != "answer" or not (item.get("policy_log") or "").endswith("-20261221-221339.jsonl.gz"):
             continue
         step = item["policy_step"]
         if step >= first:

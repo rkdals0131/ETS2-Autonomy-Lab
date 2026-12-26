@@ -11,21 +11,20 @@ from city_vec import CityVec
 from city_strips import ROOT
 
 sys.path.insert(0, str(ROOT/"apps/learn"))
-from mppi import dynamics
-from traj import branching as branches
 
 
 def encounter(pool, event, area, style, folder):
+    from closed_loop import parity_args
     x, y, h, v = event["pose"]
     _, u, w, angle, speed, length = event["rear"]
     # CityTraffic.inject uses the front bumper. GT positions denote box centres.
     px, py = u + length*.5*math.cos(angle), w + length*.5*math.sin(angle)
     spec = (f"pos={px},{py},{math.degrees(angle)};at=0;length={length};"
             f"speed={speed*3.6};initial={speed*3.6}")
-    args = branches.loop.parity_args(["--graph", str(area), "--start", f"{x},{y},{math.degrees(h)}",
+    args = parity_args(["--graph", str(area), "--start", f"{x},{y},{math.degrees(h)}",
                "--start-speed", str(v*3.6), "--seconds", "39", "--no-traffic", "--no-goal",
                "--inject", spec, "--ai-style", style, "--out", str(folder)])
-    pool.configure(16, args, hybrid=False)
+    pool.configure(16, args, safety_limits=False)
     if not pool.step_until_policy(slots=[16]):
         return None
     scene = pool.scene(16)
@@ -49,7 +48,7 @@ def compare_inputs(live, direct, pool, scene):
 
 
 def rear_response(driver, event, area, out, pair=None):
-    """Replay the signal request with a RAW controller. Keep losses separate from non-braking."""
+    """Replay the signal request with a 신경망 단독 controller. Keep losses separate from non-braking."""
     results = {}
     for style in ("normal", "assertive"):
         with tempfile.TemporaryDirectory(dir=out) as dest, CityVec(17, threads=1) as pool:
@@ -75,8 +74,10 @@ def rear_response(driver, event, area, out, pair=None):
                 spawn_error_m=math.dist(start[:2], event["pose"][:2]), **results)
 
 
-def compare(driver, decoder, event, area, out):
-    """Freeze the RAW proposals and compare the post-8s Stage 5 continuation labels."""
+def compare(driver, event, area, out):
+    """후보 16개를 고정하고 8초 뒤 후속 주행을 비교한다."""
+    from sim_world import dynamics
+    from traj import branching as branches
     results = {}
     for style in ("normal", "assertive"):
         folder = out/style
@@ -89,7 +90,7 @@ def compare(driver, decoder, event, area, out):
                 driver.enqueue_pool(pool)
                 actions = driver.collect()
                 paths = driver.result["paths"][0, :, :, :4].float().cpu().numpy()
-                angle = decoder.states(scene, actions.commands[0])[-1].numpy()
+                angle = dynamics.branch_states(scene, actions.commands[0])[-1].numpy()
                 controls = np.stack((angle/dynamics.WHEEL_PER_APPLIED,
                                      actions.commands[0,:, :, 1]), axis=-1).astype("f")
                 selected = int(actions.choice[0])

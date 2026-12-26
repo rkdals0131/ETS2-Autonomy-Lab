@@ -535,9 +535,9 @@ int GtDrive::run() {
                 // An explicit provider loss is different from a pending map update.
                 // Keep the driver's axes until a new road request with a valid lane.
                 if(pilot_mode && neural_drive && !road.lane && is_no_lane_error(road.lane_problem) &&
-                   neural_state.answer && (neural_state.answer->branch=="v3-hybrid" || neural_state.answer->branch=="v3-raw")) {
+                   neural_state.answer && neural::is_policy_branch(neural_state.answer->branch)) {
                     last_attempt.result="failed";last_attempt.why=road.lane_problem;
-                    std::cout<<"V3: cannot engage on this road: "<<road.lane_problem<<std::endl;
+                    std::cout<<"Neural policy: cannot engage on this road: "<<road.lane_problem<<std::endl;
                     return End::Released;
                 }
                 // The autopilot drives: the yard session drops what it waited for, the arrival is new.

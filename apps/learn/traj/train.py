@@ -2,8 +2,8 @@
 and the report. From apps/learn (the GPU environment by default):
 
     .venv-cuda/Scripts/python -m traj inspect --src ../sim/out/batch-s36             # read only, C7 check
-    .venv-cuda/Scripts/python -m traj cache   --src ../sim/out --out runs/traj/cache-v1
-    .venv-cuda/Scripts/python -m traj all     --cache runs/traj/cache-v1 --run runs/traj/check --plan check
+    .venv-cuda/Scripts/python -m traj cache   --src ../sim/out --out runs/traj/cache-basic
+    .venv-cuda/Scripts/python -m traj all     --cache runs/traj/cache-basic --run runs/traj/check --plan check
     (or one step at a time: train --name ..., eval, export, report)
 
 run layout: <run>/run.json (the cache and the split rule), split.json (episode indices of train,
@@ -60,13 +60,9 @@ TRAIN_DEFAULTS = {"epochs": 60, "minutes": 4.0, "batch": 256, "lr": 5e-4, "weigh
                   "patience": 8, "seed": 1, "w_yaw": 5.0, "w_v": 1.0, "w_cls": 1.0, "w_handover": 1.0, "handover_s": 1.0,
                   "w_near": 1.0, "near_s": 1.0}
 PLANS = {
-    # The check of this bundle (S37): small networks on the v1 samples, a few minutes each (30 epochs
-    # of about 5.5 s on the GPU for 21.5k samples: the whole cosine schedule fits under the limit).
     "check": {"entries": [{"name": "single-100k", "size": "100k", "head": "single"},
                           {"name": "multi-100k", "size": "100k", "head": "multi", "modes": 6}],
               "train": {"epochs": 30, "minutes": 5.0}},
-    # The study after the teacher settles (docs/40 B/C): three sizes x two heads, at most 30 min each
-    # (fit() shortens the schedule of an entry whose 100 epochs would not fit).
     "full": {"entries": [{"name": f"{h}-{s}", "size": s, "head": h, **({"modes": 6} if h == "multi" else {})}
                          for s in N.SIZES for h in ("single", "multi")],
              "train": {"minutes": 30.0, "epochs": 100, "patience": 10}},
@@ -817,7 +813,7 @@ def main(argv=None):
         p.add_argument("--step", type=float, default=0.5, help="output step, s (0.1 also works)")
         p.add_argument("--horizon", type=float, default=8.0, help="output horizon, s")
 
-    c = sub.add_parser("cache", help="read samples.jsonl (v1, v2) into a cache")
+    c = sub.add_parser("cache", help="read samples.jsonl (basic, annotated) into a cache")
     c.add_argument("--src", nargs="+", required=True, help="folders (searched for samples.jsonl) or files")
     c.add_argument("--out", required=True)
     grid_args(c)

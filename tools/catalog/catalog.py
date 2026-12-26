@@ -406,27 +406,22 @@ def find(name):
 
 
 def model_name(path):
-    checkpoint = Path(path).parent
-    runs = ROOT/'apps/learn/runs'
     model = ROOT/path
-    label = model.relative_to(runs) if model.is_relative_to(runs) else Path(path)
-    return {('v3-road-v3', 'r0'): '빈 도로 학습 모델',
-            ('v3-stage3', 'r0_s3'): '초기 교통 모델',
-            ('v3-stage3-v2', 'r1_s3'): '두 번째 교통 모델',
-            ('v3-stage3-v3', 'r1_s3'): '교통 상황 학습 모델'}.get(
-                (checkpoint.parent.name, checkpoint.name), label.as_posix())
+    runs = ROOT/'apps/learn/runs'
+    if model.parent == runs/'checkpoints':
+        return f"신경망 {model.stem}"
+    return (model.relative_to(runs) if model.is_relative_to(runs) else Path(path)).as_posix()
 
 
 def locked_evaluation(root):
-    stage = root.name.removeprefix('v3-stage').removesuffix('-locked')
-    stage_label = 'Stage 1~2' if stage == '12' else 'Stage '+stage
+    stage_label = '보존된 주행'
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
         summary = watch(folder/'summary.json')
         if not summary.is_file():
             continue
         plan = watch(folder.with_suffix('.json'))
         combined = watch(root/'teacher-combined.json')
-        if folder.name == 'v3-teacher' and combined.is_file():
+        if folder.name.endswith('-teacher') and combined.is_file():
             plan = combined
         if not plan.is_file():
             continue
@@ -444,9 +439,9 @@ def locked_evaluation(root):
             empty = '--no-traffic' in run['args']
             criterion = find('REQ-ETS-EDGE' if empty else 'REQ-ETS-TRAFFIC')
             policy = run['policy']
-            if policy == 'v3':
-                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('neural_args','').split() else 'v3-raw'
-            raw = policy == 'v3-raw'
+            if policy == 'neural':
+                policy = 'neural-limited' if '--safety-limits' in run.get('neural_args','').split() else 'neural-only'
+            standalone = policy == 'neural-only'
             files = {'평가 기록':'docs/learning/README.md', '실행 계획':plan,
                      '결과 집계':summary}
             if footprint.is_file():
@@ -454,8 +449,8 @@ def locked_evaluation(root):
             item = add('공식 평가', root.name+'/'+folder.name+'/'+name, '공식 평가 기록 (읽기 전용)', '', '학습 정책', files=files)
             item['stage'] = stage_label
             item['_locked'] = record, edges.get(record['base']), policy, run
-            connect(criterion, item, '주행 평가' if raw else '비교 실험', related=True)
-            if raw and criterion:
+            connect(criterion, item, '주행 평가' if standalone else '비교 실험', related=True)
+            if standalone and criterion:
                 batches.setdefault((criterion['name'],run['model']), []).append(record)
         for (key, model), rows_in_batch in batches.items():
             req = find(key)
@@ -773,7 +768,7 @@ def collect(*, official=True):
     discover()
     engineering()
     if official:
-        for root in sorted(watch('apps/learn/runs').glob('v3-*-locked')):
+        for root in sorted(watch('apps/learn/runs').glob('*-locked')):
             locked_evaluation(watch(root))
     traceability()
     scenario_gaps()

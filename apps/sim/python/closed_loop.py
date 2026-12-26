@@ -1,6 +1,6 @@
 """도시 SIL에서 규칙 스택과 직접 제어 정책을 평가한다.
 
-plan은 teacher와 v3=<체크포인트>를 조합한다.
+plan은 teacher와 neural=<체크포인트>를 조합한다.
 run은 기존 주행 계획에도 정책의 실게임 지연과 조향·가속 요청을 적용한다.
 summary는 시뮬레이터 종료 사유와 GPS 도착을 구분해 기록한다.
 """
@@ -33,7 +33,7 @@ import recorded_names  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
-WORKERS = ("v3",)
+WORKERS = ("neural",)
 DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
@@ -67,7 +67,7 @@ def plan(args):
     base = recorded_names.plan(json.loads(Path(args.from_plan).read_text(encoding="utf-8")))["runs"] if args.from_plan else CB.plan(args)
     runs = []
     for b in base:
-        # Reuse the scene, never the previous policy's hybrid or collection flags.
+        # Reuse the scene, never the previous policy's safety limits or collection flags.
         b = {k: v for k, v in b.items() if k != "neural_args"}
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
@@ -250,8 +250,8 @@ def run(args):
     history = CB.start_history(runs) if not args.view else None
     if args.view:
         CB.check_run_names(runs)
-    if args.view and any(r["policy"] != "v3" for r in runs):
-        raise ValueError("The viewer requires V3 policies")
+    if args.view and any(r["policy"] != "neural" for r in runs):
+        raise ValueError("The viewer requires TrajectoryModel policies")
     if args.capture_frame and args.view != "capture":
         raise ValueError("--capture-frame requires --view capture")
     if args.view == "capture" and args.resident_neural:
@@ -557,11 +557,11 @@ def load(out, runs, route_root=None, timelines=None):
             elif not gps_finish(trace, m["goal_xy"], route, m.get("rig")):
                 end = "off_goal"
         cfg = m.get("execution")
-        if cfg and r["policy"] == "v3" and "branch" not in cfg:
+        if cfg and r["policy"] == "neural" and "branch" not in cfg:
             cmd = (m.get("policy") or {}).get("command", "").split()
-            if "--v3" in cmd:
-                cfg["branch"] = "v3-hybrid" if "--v3-hybrid" in cmd else "v3-raw"
-        data = quality.read(d) if r["policy"] == "v3" else {}
+            if "--neural" in cmd:
+                cfg["branch"] = "neural-limited" if "--safety-limits" in cmd else "neural-only"
+        data = quality.read(d) if r["policy"] == "neural" else {}
         if timelines is not None and alignment is not None:
             timelines[r["name"]] = d, trace, alignment, data
         policy = m.get("policy") or {}
@@ -632,10 +632,10 @@ def common_prefix(rows, runs, timelines):
     pairs = []
     for group in groups.values():
         for base in group:
-            if (base.get("execution") or {}).get("architecture", base["policy"]) != "v3":
+            if (base.get("execution") or {}).get("architecture", "") != "trajectory":
                 continue
             for other in group:
-                if (other.get("execution") or {}).get("architecture") != "v4":
+                if (other.get("execution") or {}).get("architecture") != "interactive":
                     continue
                 shared = min(r["route"]["progress_m"] for r in (base, other))
                 if shared <= 0:
@@ -675,7 +675,7 @@ def summary(args):
     for model in dict.fromkeys(r["against"] for r in prefixes):
         for key, values in quality.aggregate([r for r in prefixes if r["against"] == model]).items():
             del values["arrived"]
-            prefix_groups[f"{model} vs V3 / {key}"] = values
+            prefix_groups[f"{model} vs trajectory / {key}"] = values
     reported = {r["name"] for r in rows}
     missing = [r["name"] for r in runs if r["name"] not in reported]
     teacher_by_base = {r["base"]: r for r in rows if r["policy"] == args.baseline}
@@ -748,7 +748,7 @@ def summary(args):
                      f"{'켜짐' if cfg['driver_taps'] else '꺼짐'} |")
     lines[:0] = quality.table(scorecard)
     if prefixes:
-        lines += ["## Common GPS prefix vs V3", *quality.table(prefix_groups)]
+        lines += ["## Common GPS prefix vs trajectory", *quality.table(prefix_groups)]
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
@@ -762,7 +762,7 @@ def main(argv=None):
     a.add_argument("--policies", required=True)
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
-    a.add_argument("--neural-args", default="", help="more traj_policy.py arguments of the policy runs (--v3-hybrid, --v3-audit)")
+    a.add_argument("--neural-args", default="", help="more traj_policy.py arguments of the policy runs (--safety-limits)")
     a.add_argument("--policy-sim-args", default="", help="정책 장면의 관측 범위 등 sim_city 추가 옵션. "
                    "예를 들어 --route-ahead 250 --lane-radius 150 --object-radius 120")
     a.add_argument("--auto-share", type=float, default=0.0)
@@ -780,7 +780,7 @@ def main(argv=None):
     r.add_argument("--out", help="required unless --view writes a new observation")
     r.add_argument("--jobs", type=int, default=10)
     r.add_argument("--case", action="append", help="select a named case from the plan")
-    r.add_argument("--view", choices=("gui", "capture"), help="observe V3 plans live; use --jobs 1 to keep one window across scenes")
+    r.add_argument("--view", choices=("gui", "capture"), help="observe TrajectoryModel plans live; use --jobs 1 to keep one window across scenes")
     r.add_argument("--capture-frame", type=int, action="append", default=[], help="also save a PNG at this zero-based video frame")
     r.add_argument("--view-model", help="override the model only for a new viewer session")
     r.add_argument("--view-speed", type=float, default=1., help="GUI rate, 0 for unlimited")
