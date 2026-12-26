@@ -807,9 +807,9 @@ class InteractionTest(unittest.TestCase):
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     def test_live_policy_log_replay(self):
-        """실게임 응답과 압축 로그를 연결해 같은 체크포인트로 선택과 점수를 재현한다.
+        """게임과 녹화 재생의 응답을 각각 압축 로그에 연결해 선택과 점수를 재현한다.
         [통합 시험](../../docs/requirements.md#req-ets-trajectory)
-        [재추론](../sim/python/bag_parity.py)"""
+        [재추론](../sim/python/bag_parity.py) [로그 경로](../../tools/recorded_names.py)"""
         import tempfile
         from pathlib import Path
         from traj.v3_stage5_branches import data
@@ -819,7 +819,8 @@ class InteractionTest(unittest.TestCase):
         model = data.cf.REPO / "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
         with tempfile.TemporaryDirectory() as tmp:
             for hybrid in (False, True):
-                log = Path(tmp)/f"neural/neural-20261218-00000{int(hybrid)}.jsonl.gz"
+                folder = Path(tmp)/"neural" if hybrid else Path(tmp)
+                log = folder/f"neural-20261218-00000{int(hybrid)}.jsonl.gz"
                 log.parent.mkdir(exist_ok=True)
                 m = Policy(v3=model, v3_hybrid=hybrid, log=log)
                 requested = {}

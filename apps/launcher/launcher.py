@@ -29,21 +29,6 @@ LOG_ROOT = BRIDGE_ROOT / "recordings" / "logs"
 # The launcher's own remembered choices (the assistance switches), next to bridge.local.json but
 # apart from it: the relay reads that file and rejects keys it does not know. Git-ignored (*.local.json).
 CHOICES = BRIDGE_ROOT / "config" / "launcher.local.json"
-# The learned tactical policy's model (docs/38) for the planner's policy switch: off, shadow
-# (shown as "기록만(섀도 모드)": it decides beside the behavior tree and is recorded and compared,
-# the tree decides) or command (shown as "차선 변경에 적용": its lane changes replace overtaking
-# and keep right). Without the file the switch is disabled. The stored values stay off/shadow/command.
-POLICY_MODEL = PROJECT_ROOT / "apps" / "learn" / "models" / "policy-lane.onnx"
-POLICY_NAMES = {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "차선 변경에 적용"}
-# Who decides the driving, chosen in the window ("driving"), and the planner's neural parameter for each.
-DRIVING_NAMES = {"rules": "룰베이스", "neural-record": "신경망(기록만)", "neural": "신경망"}
-NEURAL_MODES = {"rules": "off", "neural-record": "shadow", "neural": "drive"}
-NEURAL_POLICIES = {"mppi": "Python MPPI", "v3-hybrid": "cruise.py 규칙을 함께 씀", "v3-raw": "cruise.py 규칙 점수만 함께 씀"}
-NEURAL_OPTIONS = ("neural_policy", "v3_checkpoint", "v3_value_weight")
-NEURAL_PYTHON = PROJECT_ROOT / "apps" / "learn" / ".venv-cuda" / "Scripts" / "python.exe"
-NEURAL_SCRIPT = PROJECT_ROOT / "apps" / "sim" / "python" / "traj_policy.py"
-NEURAL_LOG_DIR = LOG_ROOT / "neural"
-NEURAL_CLOSE_S = 18   # the planner's end while its child closes stdin and finishes its gzip trailer
 # The stop switch's label (the checkbox and the log): the planner's stops (traffic lights, barriers,
 # stop signs, the destination), the turn signals at
 # junctions, paying at a manual toll booth (the game's Enter, pressed only there), and drive_speed's
@@ -268,40 +253,22 @@ def route_destination(route_path):
     return isinstance(polyline, list) and len(polyline) >= 2
 
 
-def current_choices(data):
-    """A choices file's values under the names in use: the older "mppi" and "mppi_policy" as "driving" and
-    "neural_policy" when those are absent."""
-    data = dict(data)
-    mode, policy = data.pop("mppi", None), data.pop("mppi_policy", None)
-    for name, value in NEURAL_MODES.items():
-        if mode == value:
-            data.setdefault("driving", name)
-    if policy is not None:
-        data.setdefault("neural_policy", policy)
-    return data
-
-
 def load_assist_choices(path=None):
     """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, destination, with turn signals at junctions, the toll booth's payment, the speed limit
-    preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
-    shadow, command), the wide junction turns and turn conflicts trials, the yard mode, the engage mode
-    (autopilot, cruise), the autopilot's offset (unit and value) and who decides the driving.
+    preview and the junction speed cap), automatic overtaking and keep right,
+    the wide junction turns and turn conflicts trials, the yard mode, the engage mode
+    (autopilot, cruise) and the autopilot's offset (unit and value).
     DEFAULT_CHOICES without a readable
     file; a value of the wrong kind is the default."""
     choices = dict(DEFAULT_CHOICES)
     try:
         data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            data = current_choices(data)
             for name in CHOICE_SWITCHES:
                 if isinstance(data.get(name), bool):
                     choices[name] = data[name]
-            if data.get("policy") in POLICY_NAMES:
-                choices["policy"] = data["policy"]
             if data.get("engage") in ENGAGE_NAMES:
                 choices["engage"] = data["engage"]
-            choices["driving"] = driving_of(data)
-            choices.update({k: data[k] for k in NEURAL_OPTIONS if k in data})
             if data.get("offset_unit") in OFFSET_UNITS:
                 choices["offset_unit"] = data["offset_unit"]
                 choices["offset_value"] = DEFAULT_OFFSET[data["offset_unit"]]
@@ -317,12 +284,10 @@ def save_assist_choices(choices, path=None):
     try:
         path = Path(path or CHOICES)
         temporary = path.with_name(path.name + ".tmp")
-        policy = choices.get("policy", DEFAULT_CHOICES["policy"])
         unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", DEFAULT_OFFSET.get(choices.get("offset_unit"), 10.0)))
         data = {name: bool(choices.get(name, DEFAULT_CHOICES[name])) for name in CHOICE_SWITCHES}
-        data.update(policy=policy if policy in POLICY_NAMES else "off", engage=engage_of(choices), offset_unit=unit, offset_value=value,
-                    driving=driving_of(choices))
-        data.update({k: choices[k] for k in NEURAL_OPTIONS if k in choices})
+        data.update(policy="off", engage=engage_of(choices), offset_unit=unit, offset_value=value,
+                    driving="rules")
         temporary.write_text(json.dumps(data), encoding="utf-8")
         os.replace(temporary, path)
         return ""
@@ -355,46 +320,7 @@ def write_relay_config(config):
         return config
 
 
-def driving_of(choices):
-    """Who decides the driving: the rules unless the network is chosen."""
-    return choices.get("driving") if choices.get("driving") in DRIVING_NAMES else DEFAULT_CHOICES["driving"]
-
-
-def neural_error(choices, python=None):
-    policy = choices.get("neural_policy", "mppi")
-    if not isinstance(policy, str) or policy not in NEURAL_POLICIES:
-        return f"알 수 없는 neural_policy {policy}"
-    if policy != "mppi":
-        path = choices.get("v3_checkpoint")
-        if not isinstance(path, str) or not path or not (PROJECT_ROOT / path).is_file():
-            return f"모델 파일 없음 ({path})"
-        weight = choices.get("v3_value_weight")
-        if weight is not None and (type(weight) not in (int, float) or not math.isfinite(weight)):
-            return "v3_value_weight에 유한한 숫자가 필요함"
-    if not Path(python or NEURAL_PYTHON).is_file():
-        return "CUDA 환경 파이썬 없음"
-    return ""
-
-
-def neural_mode(choices, python=None):
-    """The planner's neural parameter in force: off with the rules, and when the network cannot start."""
-    mode = NEURAL_MODES[driving_of(choices)]
-    return "off" if mode == "off" or neural_error(choices, python) else mode
-
-
-def driving_note(choices):
-    """What the choice of who drives does now, for the window and the log ("" with the rules)."""
-    driving = driving_of(choices)
-    if driving == "rules":
-        return ""
-    if error := neural_error(choices):
-        return f"신경망을 켤 수 없어 룰베이스가 운전합니다: {error}"
-    policy = choices.get("neural_policy", "mppi")
-    what = NEURAL_POLICIES[policy] + (f" · 모델 {choices['v3_checkpoint']}" if policy != "mppi" else " · 설정에 모델이 없음")
-    return ("운전은 룰베이스가 하고 신경망의 답만 기록합니다 · " if driving == "neural-record" else "") + what
-
-
-def planner_command(path_file, choices, stop_event=None, policy_model=None, neural_log_dir=None):
+def planner_command(path_file, choices, stop_event=None):
     """The planner's command line: the lane file, commanding the turn signal, and the switches
     (stops: signals, barriers, destination stops, stop signs, the turn signals
     at junctions and the manual toll booth's payment on, and the scene with drive_speed's
@@ -403,10 +329,7 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None, neur
     launcher's always do (load_assist_choices), not for a caller that gives the switches alone such as
     apps/replay; the LiDAR obstacle stop on its default, acting only in low-speed zones with the yard library's
     company yards among them; overtake_auto:
-    overtake_policy auto, which also changes back to the right lane by itself;
-    policy shadow or command with the model file, only when that file exists; with the network chosen its
-    child, its answers logged in neural_log_dir, NEURAL_LOG_DIR by default, with drive_speed's speed rule for
-    its reference speed: the engage mode and, for the autopilot, the offset as drive_speed gets them)."""
+    overtake_policy auto, which also changes back to the right lane by itself."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
@@ -419,25 +342,6 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None, neur
         command += ["-p", "destination_stop:=true"]
     if choices.get("overtake_auto"):
         command += ["-p", "overtake_policy:=auto"]
-    model = Path(policy_model or POLICY_MODEL)
-    if choices.get("policy") in ("shadow", "command") and model.is_file():
-        command += ["-p", "policy:=" + choices["policy"], "-p", "policy_model:=" + str(model)]
-    neural = neural_mode(choices)
-    if neural != "off":
-        command += ["-p", "neural:=" + neural, "-p", "neural_python:=" + str(NEURAL_PYTHON), "-p", "neural_script:=" + str(NEURAL_SCRIPT),
-                    "-p", "neural_log_dir:=" + str(neural_log_dir or NEURAL_LOG_DIR), "-p", "engage:=" + engage_of(choices)]
-        if choices.get("neural_policy", "mppi") != "mppi":
-            args = ["--v3", str(PROJECT_ROOT / choices["v3_checkpoint"])]
-            if choices["neural_policy"] == "v3-hybrid":
-                args.append("--v3-hybrid")
-            if choices.get("v3_value_weight") is not None:
-                args.extend(["--v3-value-weight", str(choices["v3_value_weight"])])
-            # Windows child command line inside a ROS YAML string scalar.
-            value = subprocess.list2cmdline(args).replace("'", "''")
-            command += ["-p", f"neural_args:='{value}'"]
-        if engage_of(choices) == "autopilot":
-            for name, value in offset_parameters(choices):
-                command += ["-p", f"{name}:={value}"]
     return command
 
 
@@ -448,7 +352,7 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
     switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its
     sign; drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
     slower through junction turns); with the trial switches the wide junction turns (junction_paths) and
-    the turn conflicts (turn_conflicts); with the network driving its controls (neural_drive). The
+    the turn conflicts (turn_conflicts). The
     autopilot with a yard library root: the yard mode (yard: the yard switch, on unless chosen off;
     yard_library; yard_game_version, the game's exe version, when known: drive_speed reads that folder,
     else the newest with a warning)."""
@@ -470,8 +374,6 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
         command += ["-p", "junction_paths:=true"]
     if choices.get("turn_conflicts"):
         command += ["-p", "turn_conflicts:=true"]
-    if neural_mode(choices) == "drive":
-        command += ["-p", "neural_drive:=true"]
     if engage == "autopilot" and yard_library:
         command += ["-p", "yard:=" + ("true" if choices.get("yard_auto", True) else "false"), "-p", "yard_library:=" + str(yard_library)]
         if yard_game_version:
@@ -572,18 +474,11 @@ def limit_preview_command(on):
     return drive_speed_parameter_command("limit_preview", on)
 
 
-def describe_assist_choices(choices, policy_model=None):
-    """One Korean phrase for the log: what the switches are now (the policy only when not off)."""
-    text = f"운전 {DRIVING_NAMES[driving_of(choices)]}, "
-    if note := driving_note(choices):
-        text = f"운전 {DRIVING_NAMES[driving_of(choices)]} ({note}), "
+def describe_assist_choices(choices):
+    """Describe the active switches in the launcher log."""
+    text = "운전 룰베이스, "
     text += (f"{STOPS_NAME} {'켬' if choices.get('stops') else '끔'}, "
             f"추월·복귀 자동 {'켬' if choices.get('overtake_auto') else '끔'}")
-    policy = choices.get("policy", "off")
-    if policy in ("shadow", "command"):
-        text += f", 학습 정책 {POLICY_NAMES[policy]}"
-        if not Path(policy_model or POLICY_MODEL).is_file():
-            text += "(모델 파일이 없어 끈 채로 띄움)"
     if choices.get("junction_paths"):
         text += f", {JUNCTION_PATHS_NAME} 켬"
     if choices.get("turn_conflicts"):
@@ -701,7 +596,6 @@ class Controller:
         self.param_wanted, self.param_pids = {}, {}
         # The engage mode changed while drive_speed was armed: it restarts with the new mode once released.
         self.drive_restart = False
-        self.planner_restart = False   # who decides the driving changed: the planner restarts with drive_speed
         self.last_route = 0.0  # the provider's route file read for the status (every 2 s)
         self.layout = None
         self.last_layout = self.last_listen = 0.0
@@ -896,13 +790,8 @@ class Controller:
         self.update(assist="standby")
 
     def _restart_drive(self):
-        """drive_speed again with the choices (a new engage mode, or who decides the driving: the planner too),
-        the provider and the others left running."""
+        """Restart drive_speed with the selected engage mode."""
         self._release_drive()
-        if self.planner_restart:
-            self._stop_planner(timeout=NEURAL_CLOSE_S)
-            self._spawn_planner()
-            self.planner_restart = False
         self.drive_restart = False
         self.drive_stop_event = StopEvent("drive")
         events = self.session_log.directory / "disengage.jsonl" if self.session_log else None
@@ -977,33 +866,6 @@ class Controller:
                     line += " 주행 노드에 목표 속도를 보냈습니다."
                 else:
                     line += " 주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다."
-                if neural_mode(self.assist_choices) != "off" and self.planner and self.planner.poll() is None:
-                    for name, text in offset_parameters(self.assist_choices):
-                        self._want_parameter("/ets2_planner", name, text)
-                    line += " 판단 노드(신경망)에도 보냈습니다."
-        else:
-            line += " 주행 보조가 켜질 때 적용합니다."
-        self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
-
-    def _apply_driving(self, driving):
-        """Who decides the driving: remembered for the next launcher run. The planner and drive_speed take it
-        when they start: while the assistance runs both restart, when nothing is armed (else once released)."""
-        before = driving_of(self.assist_choices)
-        self.assist_choices = {**self.assist_choices, "driving": driving}
-        now = driving_of(self.assist_choices)
-        if now == before:
-            return
-        error = save_assist_choices(self.assist_choices)
-        note = driving_note(self.assist_choices)
-        line = f"운전: {DRIVING_NAMES[now]}" + (f" ({note})." if note else ".")
-        if self.planner_path and self.job:  # the assistance was started
-            self.planner_restart = True
-            if self.drive and self.drive.poll() is None and self._drive_armed():
-                self.drive_restart = True
-                line += " 주행 보조가 켜져 있어 해제되면 바꿉니다."
-            else:
-                self._restart_drive()
-                line += " 판단 노드와 주행 노드를 다시 띄웠습니다."
         else:
             line += " 주행 보조가 켜질 때 적용합니다."
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
@@ -1029,7 +891,7 @@ class Controller:
             self.planner_stop_event.close()
         self.planner = self.planner_stop_event = None
 
-    def _apply_assist_choices(self, stops, overtake_auto, policy="off", junction_paths=False, yard_auto=None, turn_conflicts=None):
+    def _apply_assist_choices(self, stops, overtake_auto, junction_paths=False, yard_auto=None, turn_conflicts=None):
         """The assistance switches: remembered for the next launcher run, and while the assistance
         runs, the planner alone restarts with them (drive_speed, the provider and the relay go on).
         A planner started with the stops off cancels a stop the previous one left in drive_speed.
@@ -1046,10 +908,9 @@ class Controller:
         yard_changed = yard_auto != bool(before.get("yard_auto", True))
         turn_conflicts = bool(before.get("turn_conflicts")) if turn_conflicts is None else bool(turn_conflicts)
         conflicts_changed = turn_conflicts != bool(before.get("turn_conflicts"))
-        planner_changed = (stops_changed or bool(overtake_auto) != bool(before.get("overtake_auto"))
-                           or (policy if policy in POLICY_NAMES else "off") != before.get("policy", "off"))
+        planner_changed = stops_changed or bool(overtake_auto) != bool(before.get("overtake_auto"))
         self.assist_choices = {**before, "stops": bool(stops), "overtake_auto": bool(overtake_auto),
-                               "policy": policy if policy in POLICY_NAMES else "off", "junction_paths": bool(junction_paths),
+                               "policy": "off", "junction_paths": bool(junction_paths),
                                "yard_auto": yard_auto, "turn_conflicts": turn_conflicts}
         error = save_assist_choices(self.assist_choices)
         what = describe_assist_choices(self.assist_choices)
@@ -1186,7 +1047,7 @@ class Controller:
                 self.recording.close()
                 self.update(recording=self.recording.poll())
             self._release_drive()
-            self._stop_planner(timeout=NEURAL_CLOSE_S)
+            self._stop_planner()
             if self.relay_stop:
                 self.relay_stop.set()
             if self.relay:
@@ -1220,7 +1081,7 @@ class Controller:
             if self.planner_stop_event:
                 self.planner_stop_event.close()
             self.planner_stop_event = self.planner_path = None
-            self.drive_restart = self.planner_restart = False
+            self.drive_restart = False
             self.relay = self.foxglove = self.follow = self.sensor_change = self.job = self.relay_stop = self.hud = self.planner = self.occupancy = None
             self.map_files = self.yard_export = self.yard_export_args = None
             self.param_wanted, self.param_pids = {}, {}  # their processes ended with the job
@@ -1388,12 +1249,10 @@ class Controller:
                         self.update(sensors=dict(self.sensors))
                     elif action == "assist_choices":
                         self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False),
-                                                   values.get("policy", "off"), values.get("junction_paths", False), values.get("yard_auto"),
+                                                   values.get("junction_paths", False), values.get("yard_auto"),
                                                    values.get("turn_conflicts"))
                     elif action == "drive_choices":
                         self._apply_drive_choices(values.get("engage"), values.get("offset_unit"), values.get("offset_value"))
-                    elif action == "driving":
-                        self._apply_driving(values.get("driving"))
                     elif action in ("record_start", "record_stop"):
                         self._record(action)
                 except queue.Empty:
@@ -1565,18 +1424,8 @@ def show_window(controller):
     row += 1
     sensor_note = value(style="Note.TLabel", wraplength=520, justify="left")
     row += 1
-    # Who decides the driving, and what that does now (the model, the rules it uses with it).
-    driving = tk.StringVar(value=driving_of(controller.assist_choices))
     key("운전")
-    driving_frame = ttk.Frame(frame)
-    driving_frame.grid(row=row, column=1, sticky="w")
-    driving_buttons = [ttk.Radiobutton(driving_frame, text=text, variable=driving, value=name,
-                                       command=lambda: controller.request("driving", driving=driving.get()))
-                       for name, text in DRIVING_NAMES.items()]
-    for button in driving_buttons:
-        button.pack(side="left", padx=(0, 16))
-    row += 1
-    driving_text = value(style="Note.TLabel", wraplength=520, justify="left")
+    value(text="룰베이스")
     row += 1
     # The autopilot's target over the road's limit, remembered across runs. The engage mode, the offset's unit
     # and the planner's and drive_speed's switches are set in the choices file (CHOICES).
@@ -1703,12 +1552,6 @@ def show_window(controller):
         put(start, text="시작" if idle else "중지", state="disabled" if closing or phase == "stopping" else "normal")
         for check in sensor_checks:
             put(check, state="disabled" if closing or missing else "normal")
-        for button in driving_buttons:
-            put(button, state="disabled" if closing or phase == "stopping" else "normal")
-        note = driving_note(controller.assist_choices)
-        put(driving_text, text=note)
-        if bool(note) != bool(driving_text.winfo_manager()):
-            driving_text.grid() if note else driving_text.grid_remove()
         offset_on = not closing and phase != "stopping" and engage_of(controller.assist_choices) == "autopilot"
         put(offset_spin, state="normal" if offset_on else "disabled")
         put(offset_note, text="" if engage_of(controller.assist_choices) == "autopilot" else "자율주행에서만 씀")

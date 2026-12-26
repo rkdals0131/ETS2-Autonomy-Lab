@@ -17,7 +17,7 @@ Windows x64에서 ETS2(DX11)와 ROS 2 Jazzy를 실행한다. ROS 도구는 pixi,
 | 제어 | 판단을 조향, 가속, 제동 명령으로 바꾼다. C++에 있다 |
 | 안전 제한 | 누가 판단하든 C++가 막는다. 신호와 차단기, 앞차 보호, 충돌 직전 제동, 제어권 반환이다 |
 
-판단은 룰베이스와 신경망 가운데 하나가 맡고, [런처](../apps/launcher/README.md)에서 고른다. 신경망이 `cruise.py`의 규칙을 함께 쓰는 지금 상태와 이를 나누는 순서는 [설계 문서](learning/60_rules_to_network.md)에 있다.
+게임은 [런처](../apps/launcher/README.md)에서 룰베이스로 주행한다. 신경망은 [전환 계획](learning/60_rules_to_network.md)에 따라 시뮬레이터에서 학습하고 비교한다.
 
 이름은 계층과 원리로 짓는다. 버전, 단계, 날짜는 이름에 넣지 않고 git으로 구분한다.
 

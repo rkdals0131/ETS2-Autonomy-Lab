@@ -14,7 +14,7 @@ What runs (all in ROS domain 72, discovery on localhost only, below normal prior
   file revision is copied to <out>/lanes/. With --recorded-map the recording itself supplies these files;
 - the planner: launcher.planner_command with the chosen switches (rules = the traffic rules switch), from
   ros2/install or the colcon install folder given with --install (an own build's);
-- with --neural shadow: the planner's neural policy child as the launcher starts it (the CUDA
+- with --neural shadow --checkpoint FILE: run the network offline in a child (the CUDA
   environment's python, --neural-python), fed the axles, wheels and vehicle configuration from the bag
   (replay_lib.NEURAL_TOPICS) and the provider's scene file (180 m, as live); its answers on
   /ets2/planning/neural go to <out>/neural.jsonl with their age on arrival, its own log to <out>/neural-*.jsonl.gz;
@@ -47,8 +47,7 @@ sys.path.insert(0, str(ROOT / "apps" / "launcher"))
 sys.path.insert(0, str(HERE))
 import replay_lib as rl  # noqa: E402
 
-# replay.py --neural to the launcher's "driving" choice.
-NEURAL_CHOICES = {"off": "rules", "shadow": "neural-record"}
+NEURAL_PYTHON = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 
 DOMAIN_ID = 72
 DOTNET = ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
@@ -284,19 +283,30 @@ def use_install(install):
         sys.path[:] = [site] + [p for p in sys.path if not under(p, DEFAULT_INSTALL.resolve())]
 
 
-def planner_command(path_file, spec, event_name, extra, neural="off", neural_log_dir=None, offset=None):
+def planner_command(path_file, spec, event_name, extra, neural="off", neural_log_dir=None, offset=None,
+                    checkpoint=None, neural_python=NEURAL_PYTHON):
     """The launcher's planner command line (apps/launcher/launcher.py planner_command): "rules" is its
     traffic rules switch exactly; another combination is the switch-off command plus those switches. offset:
     the autopilot's (unit, value) for the network's speed rule (None: the launcher's default)."""
     import launcher
     names = rl.switch_names(spec)
-    choices = {"driving": NEURAL_CHOICES[neural]} | ({"offset_unit": offset[0], "offset_value": offset[1]} if offset else {})
+    choices = {"offset_unit": offset[0], "offset_value": offset[1]} if offset else {}
     if names == list(rl.RULE_SWITCHES):
-        command = launcher.planner_command(path_file, choices | {"stops": True}, event_name, neural_log_dir=neural_log_dir)
+        command = launcher.planner_command(path_file, choices | {"stops": True}, event_name)
     else:
-        command = launcher.planner_command(path_file, choices | {"stops": False}, event_name, neural_log_dir=neural_log_dir)
+        command = launcher.planner_command(path_file, choices | {"stops": False}, event_name)
         for name in names:
             command += ["-p", f"{name}:=true"]
+    if neural == "shadow":
+        if not checkpoint:
+            raise ValueError("shadow replay requires a checkpoint")
+        value = subprocess.list2cmdline(["--v3", str(checkpoint)]).replace("'", "''")
+        command += ["-p", "neural:=shadow", "-p", "neural_python:=" + str(neural_python),
+                    "-p", "neural_script:=" + str(ROOT / "apps/sim/python/traj_policy.py"),
+                    "-p", "neural_log_dir:=" + str(neural_log_dir), "-p", "engage:=autopilot",
+                    "-p", f"neural_args:='{value}'"]
+        for name, value in launcher.offset_parameters(choices):
+            command += ["-p", f"{name}:={value}"]
     for item in extra:
         command += ["-p", item]
     return command
@@ -334,10 +344,19 @@ def main(argv=None):
     parser.add_argument("--domain-id", type=int, default=DOMAIN_ID, help=f"the ROS domain of the replay and what it starts (default {DOMAIN_ID})")
     parser.add_argument("--speed-offset", help="the autopilot's offset for the network's speed rule, e.g. 9%% or 10km/h (default: the recording's "
                         "drive.log \"Driving armed\" line in force at --from, else the launcher's default)")
-    parser.add_argument("--neural-python", help="the python that runs traj_policy.py (default the launcher's, apps/learn/.venv-cuda)")
+    parser.add_argument("--checkpoint", type=Path, help="model file for --neural shadow")
+    parser.add_argument("--neural-python", type=Path, default=NEURAL_PYTHON, help="Python for traj_policy.py")
     args = parser.parse_args(argv)
     if args.neural_samples and args.neural == "off":
         parser.error("--neural-samples requires --neural shadow")
+    if args.neural == "shadow":
+        if not args.checkpoint or not args.checkpoint.is_file():
+            parser.error("--neural shadow requires --checkpoint FILE")
+        if not args.neural_python.is_file():
+            parser.error(f"no Python at {args.neural_python} (--neural-python)")
+        args.checkpoint = args.checkpoint.resolve()
+    elif args.checkpoint:
+        parser.error("--checkpoint requires --neural shadow")
     if args.occupancy and args.perception:
         parser.error("--occupancy replaces --perception's recorded topics: give one of them")
     if args.speed_offset:
@@ -370,12 +389,6 @@ def replay(args, recording, job, stop):
     if not planner_exe.is_file():
         sys.exit(f"no planner at {planner_exe} (--install: a colcon install folder with ets2_autonomy)")
     use_install(install)
-    if args.neural != "off":
-        import launcher
-        if args.neural_python:
-            launcher.NEURAL_PYTHON = Path(args.neural_python).resolve()
-        if launcher.neural_mode({"driving": NEURAL_CHOICES[args.neural]}) == "off":
-            sys.exit(f"no python for the network at {launcher.NEURAL_PYTHON} (--neural-python)")
     lane_dir, lanes_dir = out / "lane", out / "lanes"
     lane_dir.mkdir(parents=True)
     lanes_dir.mkdir()
@@ -586,7 +599,8 @@ def replay(args, recording, job, stop):
     spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
 
-    command = planner_command(lane_file, args.switches, stop.name, args.param, args.neural, out, offset)
+    command = planner_command(lane_file, args.switches, stop.name, args.param, args.neural, out, offset,
+                              args.checkpoint, args.neural_python.resolve())
     run["planner_command"] = command
     planner_env = install_environment(env, install)
     if neural_log:

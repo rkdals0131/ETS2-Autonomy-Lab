@@ -330,7 +330,11 @@ def neural_timeline(run_dir, run):
         for d in compressed(path):
             if d["t"] in plans:
                 row = plans[d["t"]]
-                row.update(held=int(d["held"]), near_blocked=int(bool(d.get("near_blocked"))))
+                if "held" in d:
+                    # Only the old MPPI planner reported these diagnostics.
+                    row.update(held=int(d["held"]), near_blocked=int(bool(d.get("near_blocked"))))
+                if "choice" in d:
+                    row.update(architecture=d.get("architecture"), choice=d["choice"], lever=d.get("lever"))
                 if option := d.get("lane_option"):
                     # A masked decision or an ongoing signal is not a fresh
                     # preference for KEEP. Report only evaluated alternatives.

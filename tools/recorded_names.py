@@ -50,5 +50,9 @@ def decision_logs(folder):
 
 
 def decision_log(logs, name):
-    """응답의 policy_log 이름이 가리키는 파일. 예전 파일은 이름이 mppi-로 시작하고 mppi 폴더에 있다."""
-    return Path(logs)/name.partition("-")[0]/name
+    """게임은 정책별 하위 폴더에, 녹화 재생은 출력 폴더에 바로 기록한다."""
+    game = Path(logs)/name.partition("-")[0]/name
+    replay = Path(logs)/name
+    if game.is_file() and replay.is_file():
+        raise ValueError(f"Ambiguous policy log: {name}")
+    return replay if replay.is_file() else game

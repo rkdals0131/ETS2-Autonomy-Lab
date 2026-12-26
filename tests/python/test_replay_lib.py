@@ -306,6 +306,32 @@ class RunsAndMatchingTest(unittest.TestCase):
         self.assertIsNone(rl.in_windows(int(19.9 * s), windows))
         self.assertIsNone(rl.in_windows(30 * s, windows))
 
+class NeuralTimelineTest(unittest.TestCase):
+    def test_network_and_legacy_diagnostics(self):
+        """[재생 보고서](../../apps/replay/report.py)는 신경망 선택을 기록하고 보류 여부가 있는 판단만 집계한다."""
+        import csv
+        import gzip
+        import tempfile
+        import report
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            run = dict(play_from_ns=START, play_to_ns=START+10**9, rate=1.)
+            with (out/"neural.jsonl").open("w", encoding="utf8") as f:
+                for t, branch in enumerate(("v3-raw", "keep")):
+                    print(json.dumps(dict(kind="answer", t=t, t_ns=START+(t+1)*10**8, branch=branch,
+                                          controls={"accel": [-.5]}, latency_ms=10)), file=f)
+            with gzip.open(out/"neural-20261226-221450.jsonl.gz", "wt", encoding="utf8") as f:
+                print(json.dumps(dict(t=0, architecture="v4", choice=0, lever=-1)), file=f)
+                print(json.dumps(dict(t=1, held=True)), file=f)
+            result = report.neural_timeline(out, run)
+            self.assertEqual((result["diagnostics"], result["held"]), (1, 1))
+            with (out/"neural.csv").open(encoding="utf8") as f:
+                first = next(csv.DictReader(f))
+            self.assertEqual((first["choice"], first["lever"], first["held"]), ("0", "-1", ""))
+
+
+
 
 class PassageTest(unittest.TestCase):
     """report.passage over a straight drive that slows to a stop 3 m before a line and goes on."""

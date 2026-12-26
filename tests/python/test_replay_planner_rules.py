@@ -20,6 +20,19 @@ import replay_lib as rl  # noqa: E402
 import replay  # noqa: E402
 
 
+class ShadowReplayTest(unittest.TestCase):
+    def test_explicit_checkpoint(self):
+        """실게임에서 제외한 신경망은 재생할 때 지정한 가중치와 속도 설정으로만 기록한다."""
+        args = ("lane.json", "rules", "stop", [])
+        with self.assertRaises(ValueError):
+            replay.planner_command(*args, neural="shadow")
+        command = replay.planner_command(*args, neural="shadow", neural_log_dir="out", offset=("percent", 9.),
+                                         checkpoint=Path("model dir/best.pt"))
+        self.assertIn("neural:=shadow", command)
+        self.assertIn("neural_args:='--v3 \"" + str(Path("model dir/best.pt")) + "\"'", command)
+        self.assertIn("speed_offset_percent:=9.0", command)
+
+
 class JunctionStopTest(unittest.TestCase):
     def lane(self, width=3.5):
         return rl.Lane({"start_s": 0.0, "lane_width_m": width, "points": [[x, 0.0] for x in range(0, 1201, 5)]})
