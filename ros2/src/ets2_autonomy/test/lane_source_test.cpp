@@ -3,6 +3,7 @@
 // file again gives (drive_speed before the cache parsed on every read), and an unchanged file is
 // parsed once.
 #include "control/lane_source.hpp"
+#include "drive_speed/road_files.hpp"
 #include <gtest/gtest.h>
 #include <chrono>
 #include <fstream>
@@ -38,6 +39,32 @@ std::string error_of(const std::string& file) {
     return "";
 }
 } // namespace
+
+/// @brief 지도 갱신 도중에도 현재 주기는 기존 차로와 속도표를 함께 사용하고 다음 주기에서 명시적인 차로 소실을 반영한다.
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-fallback)
+TEST(LaneSource,RoadFrameKeepsTheLaneUntilTheNextObservation) {
+    Dir dir("road_frame");
+    const auto file=dir.file("follow.json");
+    std::ofstream(file)<<R"({"frame_id":"world","lane_width_m":4,"path_id":7,"points":[[0,0],[200,0]],"speed_limit_mps":18,"events":[{"type":"speed_limit","s":100,"limit_mps":12},{"type":"junction","s":80,"s_end":95}]})";
+    drive_speed::RoadFiles map(file);
+    auto lane=map.load(0);
+    std::ofstream(file)<<R"({"frame_id":"world","no_lane":{"reason":"off_lane"}})";
+    map.extend(*lane,0);
+    std::vector<SpeedLimitEvent> events;double start=NAN;
+    map.limits(0,7,events,start);
+    ASSERT_EQ(events.size(),1u);EXPECT_EQ(events[0].limit_mps,12);EXPECT_EQ(start,18);
+    ASSERT_EQ(map.spans(0,7).size(),1u);
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    do {
+        map.begin_frame();
+        if(!map.read(0)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while(std::chrono::steady_clock::now()<until);
+    try {map.extend(*lane,0);FAIL()<<"explicit lane loss was not delivered";}
+    catch(const std::runtime_error& e) {EXPECT_TRUE(is_no_lane_error(e.what()));}
+    map.limits(0,8,events,start);
+    EXPECT_TRUE(events.empty());EXPECT_TRUE(std::isnan(start));EXPECT_TRUE(map.spans(0,8).empty());
+}
 
 /// @brief 좌우 차로 파일 경로 선택
 TEST(LaneSource,SideFileNames) {

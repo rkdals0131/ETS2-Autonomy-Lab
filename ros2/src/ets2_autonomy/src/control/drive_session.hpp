@@ -70,8 +70,8 @@ inline std::string controller_owner(const char* role) {
 
 // DriveCommand.sent_steady_ns: CLOCK_MONOTONIC on Linux, QPC on Windows (MSVC
 // steady_clock), the clock the receiver compares against (docs/16).
-inline uint64_t steady_ns() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+inline uint64_t steady_ns(std::chrono::steady_clock::time_point frame=std::chrono::steady_clock::now()) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(frame.time_since_epoch()).count();
 }
 
 // One /ets2/drive/control round trip, spinning the node while it waits.

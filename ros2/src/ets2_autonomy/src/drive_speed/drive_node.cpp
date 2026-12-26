@@ -24,6 +24,7 @@ std::array<double,2> DriveNode::rear_point(const FrameInputs& in) {
 
 std::pair<std::unique_ptr<LanePath>,int> DriveNode::find_lane(const FrameInputs& in) {
     if(initial.path_file.empty()) {road.lane_problem="no path_file";return {nullptr,0};}
+    lane_source->begin_frame();
     const auto [x,y]=rear_point(in);
     return lane_source->find(x,y,in.ego_yaw,road.lane_problem);
 }

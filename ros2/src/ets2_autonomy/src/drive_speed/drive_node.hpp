@@ -7,7 +7,7 @@
 #include "control/drive_session.hpp"
 #include "control/frame_inputs.hpp"
 #include "control/frame_pacer.hpp"
-#include "control/drive_files.hpp"
+#include "drive_speed/road_files.hpp"
 #include "control/pad_trigger.hpp"
 #include "control/parameters.hpp"
 #include "control/turn_signal.hpp"
@@ -79,7 +79,7 @@ struct DriveNode {
     // Autopilot: the pad (pad_trigger.hpp) and the provider's route file (whether the game has a destination).
     XInputPad pad;PadPress pad_press{PadCombo{}};
     std::string route_path;
-    std::optional<control::DriveFiles> lane_source;
+    std::optional<RoadFiles> lane_source;
 
     bool stopped() const;
     uint8_t axes() const;

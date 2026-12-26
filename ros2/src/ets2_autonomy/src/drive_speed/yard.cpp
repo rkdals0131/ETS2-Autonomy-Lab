@@ -406,7 +406,7 @@ End YardMode::yard_drive(bool start) {
         }
         // ---- The command.
         ets2_msgs::msg::DriveCommand command;
-        command.owner=owner;command.epoch=epoch;command.sequence=++sequence;command.sent_steady_ns=steady_ns();
+        command.owner=owner;command.epoch=epoch;command.sequence=++sequence;command.sent_steady_ns=steady_ns(now);
         command.axes=enabled_axes;
         const bool driving=mo.active;
         const bool standing=std::abs(frame.vehicle->speed_mps)<standstill::maneuver;

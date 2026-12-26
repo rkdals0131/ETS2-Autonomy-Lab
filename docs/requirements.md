@@ -118,6 +118,8 @@
 
 주행 중 룰베이스 자율주행을 켜거나 다시 시작할 때는 [제어권을 요청하기 전](../ros2/src/ets2_autonomy/src/gt_drive_node.cpp)에 현재 차로에서 조향을 시작할 수 있어야 한다. 인수 중에 자세가 달라져 [첫 제어 주기](../ros2/src/ets2_autonomy/src/control/drive_core.cpp)에 조향할 수 없으면 주행 명령을 보내지 않고 해제한다. 정차 출발은 기존대로 조향을 기다리며 직접 제어 정책은 차로 밖에서도 조향할 수 있다.
 
+[도로 제어 주기](../ros2/src/ets2_autonomy/src/drive_speed/session.cpp)는 지도 파일 읽기를 기다리지 않는다. 한 주기에서는 같은 차로 파일에서 얻은 경로와 제한속도, 교차로 정보를 사용한다. 새로 읽은 파일에 차로 소실이 명시되면 다음 차로 갱신에서 반영한다. [명령 유효 시간](base/16_ros2_bridge.md)은 해당 주기의 입력을 확정한 시각부터 계산한다.
+
 게임 상태가 0.2초 넘게 늦으면 [마지막 바퀴 각도와 제동을 유지](../ros2/src/ets2_autonomy/src/control/stale_hold.hpp)하고 가속은 0.2초 뒤 끊는다. 위치와 주변 차량 없이 게임이 0.5초를 넘게 흐르면 해제한다. 게임이 멈춰 있던 시간은 세지 않는다. 차량 상태가 1초를 넘게 오지 않거나 명령이 게임에 제때 닿지 못해 풀리면 일시정지로 다룬다. 3초 안에 상태가 돌아오고 운전자 입력이 없으면 다시 제어한다.
 
 측정 대상은 조향 상태와 인계 요청, 해제 기록이다. 센서 이상으로 차로를 잃은 뒤 감속해 정차하는 과정은 [추가 주행 시험](scenarios.md)에서 다룬다.
@@ -252,7 +254,7 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 게임과 도시 시뮬레이터는 [DriveCore](../ros2/src/ets2_autonomy/src/control/drive_core.cpp)에서 한 주기의 차로 선택, 선행차와 정지점 판단, [정책 제어권](../ros2/src/ets2_autonomy/src/control/policy_drive.hpp), 조향과 페달을 계산한다. 서로 다른 차량의 주기를 교차 실행해도 각 차량의 명령은 단독 실행과 비트 단위로 같아야 한다. 같은 관측, 응답 시각, 설정과 제어기 상태에서 제어권 판정과 조향, 가속 페달, 브레이크, 리타더 단계, 엔진 브레이크 명령이 같아야 한다. [ACC](../apps/control/matlab/acc/generated/ACC_Controller.cpp)가 비상 제동을 시작하는 주기부터 외부 가속 요청을 배제한다. 사용 차로가 없는 탐색 상태도 직접 제어를 허용하며, 차로 이탈 후 정책의 미래 궤적만으로 사용 차로를 교체하지 않는다.
 
-[주행 노드](../ros2/src/ets2_autonomy/src/drive_speed/drive_node.hpp)는 차량마다 [제어 상태](../ros2/src/ets2_autonomy/src/control/drive_core.hpp)를 하나씩 보관한다. [대기 중](../ros2/src/ets2_autonomy/src/gt_drive_node.cpp)과 [야드 주행 중](../ros2/src/ets2_autonomy/src/drive_speed/yard.cpp)에도 방향지시등과 상호작용 버튼의 누적 입력을 유지한다. 도로 주행을 다시 시작하면 [세션](../ros2/src/ets2_autonomy/src/drive_speed/session.hpp)의 정책 응답과 현재 교통을 사용하고, 차로 변경과 조향 제어기의 이력은 초기화한다. [시작 차로 탐색](../ros2/src/ets2_autonomy/src/drive_speed/drive_node.cpp)과 주행 중 갱신에는 같은 [지도 파일 입력](../ros2/src/ets2_autonomy/src/control/drive_files.hpp)을 쓴다. 계산한 명령은 [게임 메시지](../ros2/src/ets2_autonomy/src/drive_speed/drive_adapter.hpp)와 [시뮬레이터의 차량 입력](../apps/sim/src/city/drive_adapter.hpp)으로 값의 변경 없이 전달한다.
+[주행 노드](../ros2/src/ets2_autonomy/src/drive_speed/drive_node.hpp)는 차량마다 [제어 상태](../ros2/src/ets2_autonomy/src/control/drive_core.hpp)를 하나씩 보관한다. [대기 중](../ros2/src/ets2_autonomy/src/gt_drive_node.cpp)과 [야드 주행 중](../ros2/src/ets2_autonomy/src/drive_speed/yard.cpp)에도 방향지시등과 상호작용 버튼의 누적 입력을 유지한다. 도로 주행을 다시 시작하면 [세션](../ros2/src/ets2_autonomy/src/drive_speed/session.cpp)의 정책 응답과 현재 교통을 사용하고, 차로 변경과 조향 제어기의 이력은 초기화한다. [시작 차로 탐색](../ros2/src/ets2_autonomy/src/drive_speed/drive_node.cpp)과 주행 중 갱신에는 같은 [지도 파일 입력](../ros2/src/ets2_autonomy/src/drive_speed/road_files.hpp)을 쓴다. 계산한 명령은 [게임 메시지](../ros2/src/ets2_autonomy/src/drive_speed/drive_adapter.hpp)와 [시뮬레이터의 차량 입력](../apps/sim/src/city/drive_adapter.hpp)으로 값의 변경 없이 전달한다.
 
 [PlannerCore](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)는 [계획 노드](../ros2/src/ets2_autonomy/src/planner_node.cpp)의 [게임 어댑터](../ros2/src/ets2_autonomy/src/planner/adapter.hpp)와 [도시 SIL](../apps/sim/src/city/planner_adapter.hpp)에서 같은 관측과 시각에 같은 행동 트리, 정지점, 방향지시등과 [정책 장면](../ros2/src/ets2_autonomy/src/planning/neural_scene.hpp)을 산출한다. 차로와 경로를 구분하고 차량별로 정책 응답과 교통 이력을 유지한다. [도시 교통](../apps/sim/src/city/city_traffic.cpp)의 [AI 차량 상태](../apps/sim/src/city/city_traffic.hpp)에서 방향지시등은 좌회전 1, 우회전 2, 꺼짐 0으로 전달하며 [V3 관측](../apps/learn/traj/v3_obs.py)은 이를 미관측 128과 구분한다.
 

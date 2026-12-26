@@ -179,6 +179,7 @@ End DriveSession::session(double set_speed) {
         input.ground_truth=ground_truth;input.resident=resident;input.pilot_mode=pilot_mode;input.cruise_engage=cruise_engage;
         input.brake_pulse=cruise_button.brakes(acc,cruise_speed(frame));
         input.set_speed=set_speed;input.direct=neural_drive;input.policy_settings=neural_settings;
+        lane_source->begin_frame();
         input.map=&*lane_source;
         input.preview_on=preview_on.load();input.preview_deceleration=preview_deceleration.load();
         input.cap_on=junction_cap_on.load();input.paths_on=junction_paths_on.load();input.conflicts_on=turn_conflicts_on.load();
@@ -217,9 +218,12 @@ End DriveSession::session(double set_speed) {
         }
         ets2_msgs::msg::DriveCommand command;
         auto out=drive_tick(road,input,command);
-        if(!out.log.empty()) std::cout<<out.log<<std::flush;
-        if(!out.release.empty()) return ending(End::Released,out.release.c_str(),out.detail);
-        command.owner=owner;command.epoch=epoch;command.sequence=++sequence;command.sent_steady_ns=steady_ns();
+        if(!out.release.empty()) {
+            if(!out.log.empty()) std::cout<<out.log<<std::flush;
+            return ending(End::Released,out.release.c_str(),out.detail);
+        }
+        // Include time spent computing the command in the relay's freshness check.
+        command.owner=owner;command.epoch=epoch;command.sequence=++sequence;command.sent_steady_ns=steady_ns(now);
         auto& dbg=out.debug;
         const auto& lead=out.lead;
         const auto& goal=out.goal;
@@ -234,6 +238,7 @@ End DriveSession::session(double set_speed) {
         const double speed_target=out.speed_target,steering_target=out.steering_target;
         if(enabled_axes&2) pedal_sequence=command.sequence;
         publisher->publish(command);last_command=command;last_steered=steering;
+        if(!out.log.empty()) std::cout<<out.log<<std::flush;
         // ---- Publish: HUD inputs, AssistState, the lane in use, the disengage log, the 1 Hz line.
         // HUD inputs. The ACC mark: the lead's rear bumper (150 m at most), or without a lead
         // the gap ACC keeps (front bumper + 5 m + time gap); along the lane when the truck is
