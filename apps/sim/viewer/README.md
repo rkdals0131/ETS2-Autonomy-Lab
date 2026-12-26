@@ -8,23 +8,23 @@ Windows에서 저장소 루트 기준으로 `pixi install --locked`를 실행하
 
 ## 워크벤치에서 관찰
 
-[검증 워크벤치](../../../tools/catalog/README.md)의 **시뮬레이션** 탭에서 계획 전체 또는 한 장면을 고른다. **모델 선택**으로 개발용 V3 체크포인트를 지정하거나 계획 기본 모델을 사용한다. **재생** 전에는 시뮬레이터와 GPU 워커를 시작하지 않는다. 검증 목록의 V3 항목에서 **시뮬레이터 열기**를 누르면 그 한 장면을 바로 재생한다.
+[검증 워크벤치](../../../tools/catalog/README.md)의 **시뮬레이션** 탭에서 계획 전체 또는 한 장면을 고른다. **모델 선택**으로 개발용 궤적 모델 체크포인트를 지정하거나 계획 기본 모델을 사용한다. **재생** 전에는 시뮬레이터와 GPU 워커를 시작하지 않는다. 검증 목록의 궤적 모델 항목에서 **시뮬레이터 열기**를 누르면 그 한 장면을 바로 재생한다.
 
 - 한 장면을 2×2 또는 2×4로 실행하면 첫 시드부터 하나씩 늘린다. 묶음은 계획 순서대로 배치한다. 여러 슬롯을 재생하는 도중에도 격자 크기와 표시할 슬롯을 고를 수 있다. 타일을 클릭하면 후보 분석을 열고 Esc로 돌아간다.
 - Space로 일시정지·재생하고 ←·→로 기록을 한 프레임씩 이동한다. 배속은 0.25배부터 4배까지 선택한다. 최대 속도는 표시 대기를 생략한다. 눈금은 사건의 시작이며 종류를 고른 뒤 이전·다음으로 이동할 수 있다.
 - 청록색 실선은 선택한 경로다. 후보 행을 누르면 점선으로 그 후보를 강조한다. 교통 예측은 선택한 계획에 대한 응답이다. 진한 선일수록 확률이 높다. 경계 초과량이 5cm를 넘으면 차체를 붉게 표시한다.
-- 라이브 단일 화면이나 확대 화면에서 최신 시점에 일시정지하고 **분기 비교**를 누른다. A의 선택을 유지하면서 B에 지정 후보를 첫 1초 동안 적용하거나 A는 RAW, B는 Hybrid로 계속 달린다. 두 분기는 별도 기록에 남는다. **원본 복귀**를 누르면 같은 시점에서 다시 비교하거나 원주행을 계속할 수 있다. 저장된 프레임에서는 새 분기를 만들 수 없다.
+- 라이브 단일 화면이나 확대 화면에서 최신 시점에 일시정지하고 **분기 비교**를 누른다. A의 선택을 유지하면서 B에 지정 후보를 첫 1초 동안 적용하거나 A는 신경망 단독, B는 안전 제한 적용로 계속 달린다. 두 분기는 별도 기록에 남는다. **원본 복귀**를 누르면 같은 시점에서 다시 비교하거나 원주행을 계속할 수 있다. 저장된 프레임에서는 새 분기를 만들 수 없다.
 - **기록 열기**에서 `apps/sim/out/observations` 아래의 [주행 파일](replay.py) `drive.b3` 또는 `branch-*.b3`를 고른다. 기존 평가의 `summary.json` 또는 개별 `metrics.json`도 열 수 있다. 예전 기록은 저장된 시각의 차량 상태와 점수만 표시한다.
 - **PNG**로 현재 화면을 저장한다. **중지**나 창 종료 시 워커와 해당 작업 객체를 해제한다. CLI 화면과 영상은 [같은 Qt 렌더러](canvas.py)에 [기존 관찰 자료](city.py)를 전달한다.
 
 ## CLI에서 별도 창으로 연속 실행
 
 ~~~powershell
-pixi run observe --plan apps/sim/scenarios/stage5_demo.json --view-model apps/learn/runs/v3-stage4-b/v3/r0_s4/best.pt
-pixi run observe --plan apps/sim/scenarios/stage5_demo.json --view-model apps/learn/runs/v3-stage5/v3/r0_s5/best.pt
+pixi run observe --plan apps/sim/scenarios/policy_demo.json --view-model apps/learn/runs/checkpoints/03210062be70.pt
+pixi run observe --plan apps/sim/scenarios/policy_demo.json --view-model apps/learn/runs/checkpoints/0935031d2e22.pt
 ~~~
 
-[다섯 장면](../scenarios/stage5_demo.json)은 디종의 옆 차로가 비어 있거나 막힌 상황(`open`, `blocked`), 칼레의 선행차 추종과 정지 차량 접근(`follow`, `stop`), 신호 교차로(`city`) 순으로 진행된다. 한 장면만 보려면 `--case city`처럼 지정한다. [기존 네 장면](../scenarios/traffic.json)은 시작 위치와 주변 차량 조건이 다를 수 있다. [정지 차량 접근 시험](../scenarios/stopped.json)은 규칙 기반 제어용이며 [city_batch 실행법](../../../tools/catalog/README.md)을 따른다.
+[다섯 장면](../scenarios/policy_demo.json)은 디종의 옆 차로가 비어 있거나 막힌 상황(`open`, `blocked`), 칼레의 선행차 추종과 정지 차량 접근(`follow`, `stop`), 신호 교차로(`city`) 순으로 진행된다. 한 장면만 보려면 `--case city`처럼 지정한다. [기존 네 장면](../scenarios/traffic.json)은 시작 위치와 주변 차량 조건이 다를 수 있다. [정지 차량 접근 시험](../scenarios/stopped.json)은 규칙 기반 제어용이며 [city_batch 실행법](../../../tools/catalog/README.md)을 따른다.
 
 `observe`는 `closed_loop.py run --view gui --jobs 1 --view-speed 2`를 호출한다. 모델을 생략하면 계획에 지정된 가중치를 사용한다. 같은 모델과 설정이 이어지면 정책과 창을 유지한다. 장면마다 새 시뮬레이터를 시작하고 관측 이력, 궤적과 화면 시계를 초기화한다. 모델이나 정책 설정이 달라지면 창과 정책을 다시 시작한다. S 키로 현재 장면의 그림을 저장한다.
 

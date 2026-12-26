@@ -1,6 +1,6 @@
 # C2 전술 ONNX 정책
 
-V3와 별개인 차로 정책이다. [Python 계약](../../apps/learn/contract.py)과 [공용 입력 구현](../../ros2/src/ets2_autonomy/src/planning/policy_io.hpp)이 관측 순서·정규화·마스크를 정한다.
+기존 궤적 모델과 별개인 차로 정책이다. [Python 계약](../../apps/learn/contract.py)과 [공용 입력 구현](../../ros2/src/ets2_autonomy/src/planning/policy_io.hpp)이 관측 순서·정규화·마스크를 정한다.
 
 ## 행동
 

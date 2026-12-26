@@ -12,7 +12,7 @@ pixi run workbench --id REQ-ETS-RED
 pixi run workbench 시나리오 --filter "검증 필요"
 pixi run workbench 재검증
 pixi run workbench 이력 --search p99_ms --limit 5
-pixi run observe --plan apps/sim/scenarios/stage5_demo.json
+pixi run observe --plan apps/sim/scenarios/policy_demo.json
 ```
 
 관찰은 [SIL](../../apps/sim/README.md)의 현재 빌드를 사용한다. `--view-model`로 체크포인트를 바꿀 수 있다. 관찰 결과는 `apps/sim/out/observations`에 따로 보관한다.
@@ -25,7 +25,7 @@ GoogleTest는 시험 바로 위의 문서 주석에, Python은 시험 함수의 
 
 - 머리말에 기본 검증 수준을 적는다. Python은 모듈 문서의 상대 링크, C++는 `/// @covers ../src/control/acc_mpc.hpp`로 구현을 연결한다. 개별 시험 링크가 우선이다.
 - CTest는 실행 대상과 직접 연결한 라이브러리 소스를 사용한다. ROS 시험에서 구현을 생략하면 패키지 src의 직접 포함 헤더를 사용한다.
-- [차체 이탈](../../docs/learning/58_v3_unified_spec.md#req-ets-edge)과 [교통 주행](../../docs/requirements.md#req-ets-traffic)의 `공식 평가 전용` 링크를 유지한다. 구성요소 시험과 공식 기록은 구분하며 공식 실행은 별도 승인 대상이다.
+- [차체 이탈](../../docs/learning/58_trajectory_contract.md#req-ets-edge)과 [교통 주행](../../docs/requirements.md#req-ets-traffic)의 `공식 평가 전용` 링크를 유지한다. 구성요소 시험과 공식 기록은 구분하며 공식 실행은 별도 승인 대상이다.
 
 ## 시험 실행
 

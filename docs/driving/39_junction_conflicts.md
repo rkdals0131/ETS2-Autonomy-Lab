@@ -31,7 +31,7 @@
 
 ## 주행 중 진입 판단
 
-[주행 노드](../../ros2/src/ets2_autonomy/src/control/junction_turn.cpp)가 전방 150 m 안의 교차로를 살핀다. [진입 요구사항](../requirements.md#req-ets-trajectory)에 따라 양보 가속도 상한을 계산한다. 플래너는 양보 위치를 차로 변경 판단과 V3 관측에 쓰고, 신호·차단기·일시정지 표지·목적지 등 실제 정지 명령은 따로 보낸다.
+[주행 노드](../../ros2/src/ets2_autonomy/src/control/junction_turn.cpp)가 전방 150 m 안의 교차로를 살핀다. [진입 요구사항](../requirements.md#req-ets-trajectory)에 따라 양보 가속도 상한을 계산한다. 플래너는 양보 위치를 차로 변경 판단과 신경망 관측에 쓰고, 신호·차단기·일시정지 표지·목적지 등 실제 정지 명령은 따로 보낸다.
 
 ### 자리와 우선권
 

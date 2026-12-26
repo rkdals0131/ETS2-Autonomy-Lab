@@ -14,7 +14,7 @@
 | `bridge/config/launcher.local.json` | 목표 속도 보정, `engage`, `stops`, `overtake_auto`, `policy`, `driving`, 교차로와 야드 설정 |
 | `bridge/config/relay.local.json` | 시작할 때 만든 릴레이 설정 |
 
-이전 `policy`, `driving`, `mppi`, `neural_policy`와 체크포인트 설정은 운전 모드에 영향을 주지 않는다. 설정을 다시 저장하면 `policy`는 `off`로, `driving`은 `rules`로 기록된다. 주행 방식과 속도 보정값은 유지한다.
+이전 `policy`, `driving`, `neural_policy`와 체크포인트 설정은 운전 모드에 영향을 주지 않는다. 설정을 다시 저장하면 `policy`는 `off`로, `driving`은 `rules`로 기록된다. 주행 방식과 속도 보정값은 유지한다.
 
 ## 실행 로그와 종료
 

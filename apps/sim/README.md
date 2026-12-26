@@ -11,19 +11,17 @@ $root = 'apps/sim/out/repro-' + (Get-Date -Format yyyyMMdd-HHmmss-fff)
 New-Item -ItemType Directory $root -ErrorAction Stop
 & $py apps/sim/python/reproduction_plan.py --prepare --maps "$root/maps" --out "$root/plan.json"
 & $py apps/sim/python/city_batch.py run --plan "$root/plan.json" --out "$root/teacher" --summary-only --jobs 2
-$v4 = 'apps/learn/runs/onpolicy-90a1fc1/balanced/last.pt'
-foreach ($name in 'v3','v4raw','v4hybrid') {
-    $mode = if ($name -eq 'v4raw') { 'raw' } else { 'hybrid' }
-    $model = if ($name -eq 'v3') { 'apps/learn/runs/v3-stage5/v3/r0_s5/best.pt' } else { $v4 }
-    & $py apps/sim/python/vec_eval.py --plan "$root/plan.json" --out "$root/$name" --summary-only --batch-size 16 --threads 6 --mode $mode --model $model
+$model = 'apps/learn/runs/checkpoints/0935031d2e22.pt'
+foreach ($mode in 'neural-only','neural-limited') {
+    & $py apps/sim/python/vec_eval.py --plan "$root/plan.json" --out "$root/$mode" --summary-only --batch-size 16 --threads 6 --mode $mode --model $model
 }
 ```
 
 같은 지도로 새 계획을 만들 때는 기존 maps 경로와 새 출력 파일을 지정하고 `--prepare`를 생략한다. 개발 시드 61221, 자동 추월, ETS2 응답 지연을 사용한다. 배경 교통은 끄고 지정한 차량만 넣는다.
 
-실게임 기록이 있는 경우, V3 실행에 `--compare-inputs <같은 체크포인트의 정책 로그.jsonl.gz>`를 추가하면 패딩을 제외한 채널별 분포가 `inputs.json`에 남는다. `sil_replay.py events <세션 로그 폴더> <여러 episodes.jsonl 경로> --policy <bag 폴더> <정책 로그.jsonl.gz>`로 게임과 SIL 사건을 대조한다. `--policy`를 지정하면 수신 직전 100 ms 이내의 주행 상태별로 전 후보 탈락을 집계하고 상태 유실과 응답 미수신을 구분한다. 장면부터 응답까지 걸린 시간과 대기열을 제외한 처리 시간도 비교한다. `game_fine`은 게임 이벤트에서, `left_strip`은 주행 종료 사유에서 확인한다. 해당 입력이 없는 쪽은 null이다.
+실게임 기록이 있는 경우, 궤적 모델 실행에 `--compare-inputs <같은 체크포인트의 정책 로그.jsonl.gz>`를 추가하면 패딩을 제외한 채널별 분포가 `inputs.json`에 남는다. `sil_replay.py events <세션 로그 폴더> <여러 episodes.jsonl 경로> --policy <bag 폴더> <정책 로그.jsonl.gz>`로 게임과 SIL 사건을 대조한다. `--policy`를 지정하면 수신 직전 100 ms 이내의 주행 상태별로 전 후보 탈락을 집계하고 상태 유실과 응답 미수신을 구분한다. 장면부터 응답까지 걸린 시간과 대기열을 제외한 처리 시간도 비교한다. `game_fine`은 게임 이벤트에서, `left_strip`은 주행 종료 사유에서 확인한다. 해당 입력이 없는 쪽은 null이다.
 
-V3 Stage 5와 V4 도로 앵커의 `episodes.jsonl`에는 정책 관측 시점의 `speed_samples`도 남는다. `above_cap`은 기존 평가 속도(도로·곡선·정지선 제한, 감속 여유 적용 전), `above_cruise`는 운전자 설정과 접근 감속을 반영한 현재 목표의 초과 표본 수다. `mean_positive_mps`는 전체 관측 수로 나눈 양의 초과량, `peak_mps`는 최대 초과량이며 둘 다 설정 목표를 기준으로 한다. 관측한 도로 제한속도를 초과한 비율은 유효한 제한이 있는 표본만 사용해 `above_posted / posted_samples`로 계산한다.
+신경망 주행의 `episodes.jsonl`에는 정책 관측 시점의 `speed_samples`도 남는다. `above_cap`은 기존 평가 속도(도로·곡선·정지선 제한, 감속 여유 적용 전), `above_cruise`는 운전자 설정과 접근 감속을 반영한 현재 목표의 초과 표본 수다. `mean_positive_mps`는 전체 관측 수로 나눈 양의 초과량, `peak_mps`는 최대 초과량이며 둘 다 설정 목표를 기준으로 한다. 관측한 도로 제한속도를 초과한 비율은 유효한 제한이 있는 표본만 사용해 `above_posted / posted_samples`로 계산한다.
 
 별도 계획은 `--delayed-merge`로 생성한다. 독일 양쪽 차로에 `--closed-tolls --manual-toll-delay-s 7`을 적용하고 인접 부스의 차단기 너머에 통과 0.5초, 3.5초 뒤 차량을 한 대씩 넣는다. 7초는 실제 개방 시작까지의 6.898초를 근사했다. 두 차량의 주입 시각과 결제 횟수는 `episodes.jsonl`에서 확인한다. [녹화와 SIL 차이](../../docs/sim_to_real_20261221.md)에 사건·입력 분포 비교 방법을 기록했다.
 
@@ -42,7 +40,7 @@ V3 Stage 5와 V4 도로 앵커의 `episodes.jsonl`에는 정책 관측 시점의
 
 - `sim_city.exe`는 게임 없이 지도·교통·차량을 모사한다. 외부 정책은 [직접 제어](../../docs/requirements.md#req-ets-trajectory)만 사용한다.
 - 개발 주행과 학습 분기는 `sim_city`와 `city_vec`에서 실행한다. 합성 도로의 정적 코어는 도시 주행과 `sim_baseline`, `sim_test`가 공유한다.
-- `mppi_world.dll`은 [공용 장면 처리](../learn/mppi/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
+- `sim_world.dll`은 [공용 장면 처리](../learn/sim_world/README.md)를 수행한다. 시뮬레이터 바이너리와 Python의 장면·정책 버전을 맞춘다.
 
 ## 개발 경로 검사
 
@@ -50,15 +48,15 @@ V3 Stage 5와 V4 도로 앵커의 `episodes.jsonl`에는 정책 관측 시점의
 
 `spawn_exit`는 시작 속도에서 필요한 차로마다 3초씩 점등할 거리보다 출발 차로의 남은 길이가 짧음을 뜻한다. 끊긴 지선, 폭·방향 변화, 교차로 여유 폭 소멸, 회전 반경과 13.6 m 트레일러의 안쪽 쏠림은 검토용 경고다. 검사 통과만으로 차체 통과나 GPS 완주가 보장되지는 않는다.
 
-## Windows V3·V4 배치 주행
+## Windows 신경망 배치 주행
 
 Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi run test-city`로 `city_vec.dll`을 빌드한다.
-루트에서 `apps/learn/.venv-cuda/Scripts/python.exe -E apps/sim/python/vec_eval.py --plan apps/sim/scenarios/stage5_demo.json --out apps/sim/out/vec-demo --ets2-parity --model apps/learn/runs/v3-stage5/v3/r0_s5/best.pt --mode hybrid --batch-size 16`을 실행한다.
-개발용 직접 제어 계획의 `policy`는 양쪽 모두 `v3`이고 실제 구조는 체크포인트로 식별한다. `--model`과 `--mode`를 생략하면 계획의 가중치와 RAW·Hybrid 설정을 유지한다. 배치 크기는 1, 4, 8, 16, 32 중 고른다.
+루트에서 `apps/learn/.venv-cuda/Scripts/python.exe -E -X utf8 apps/sim/python/vec_eval.py --plan apps/sim/scenarios/policy_demo.json --out apps/sim/out/vec-demo --ets2-parity --model apps/learn/runs/checkpoints/0935031d2e22.pt --mode neural-limited --batch-size 16`을 실행한다.
+개발용 직접 제어 계획의 `policy`는 `neural`이다. `--model`과 `--mode`를 생략하면 계획의 가중치와 안전 제한 설정을 유지한다. 배치 크기는 1, 4, 8, 16, 32 중 고른다.
 새 폴더에 주행별 `metrics.json`, 정책 기록과 기존 GPS 요약, 배치 비용 `profile.json`을 남긴다. 반복 시험은 `--summary-only`로 에피소드 요약과 워크벤치 이력을 보관한다.
-장면 덤프와 `--v3-audit`는 추가 비용이 든다. `CityVec.snapshot_copy`는 현재 상태를 공유하고 첫 쓰기 전에 분리한다. 분기 직후 `step_until_policy(slots=[...])`로 지정한 슬롯만 전진시킬 수 있다. [Stage 5 분기 수집기](../learn/traj/v3_stage5_branches.py)는 원주행을 한 번만 진행하며 각 분기점에서 후보 두 개를 함께 실행한다.
+장면을 저장하면 추가 비용이 든다. `CityVec.snapshot_copy`로 상태를 공유하고 첫 쓰기 전에 분리한다. 분기 직후 `step_until_policy(slots=[...])`로 지정한 슬롯만 전진시킬 수 있다.
 
-[분기 수집](../learn/traj/v3_stage5_branches.py)의 `drive`와 `complete`는 `--batch-size 16`이 기본이다. 원주행을 시각순으로 재생하고 후보를 복제한 뒤 첫 8초는 해당 후보, 이후 30초는 V3로 주행한다. 짧게 끝난 분기와 마지막 묶음은 실제 요청만 제출한다. 학습 자료를 만들 때는 후보 전체를 저장하는 `dump`를 켠다.
+[교통 분기](../learn/traj/branch_teacher.py)는 같은 시각의 세계를 복제하고 후보 16개를 전개한다. 첫 8초의 결과와 장기 후속 주행을 구분한다.
 
 ## 도시 주행의 차량과 가상 시간
 
@@ -123,7 +121,7 @@ Windows x64와 AVX2, 저장소의 .NET 10 SDK와 PyTorch CUDA 환경에서 `pixi
 | `--static-world <띠.objects.bin>` | 지도에 놓인 고정 물체. 트럭이나 트레일러가 닿으면 주행을 끝낸다. |
 | `--no-near-grid` | 고정 물체와의 접촉만 보고 가상 라이다 격자는 만들지 않는다. |
 
-`sim_city`, `closed_loop.py`, `vec_eval.py`의 Python MPPI·V3 교사·V3 주행은 `--ets2-parity`가 기본이다. 10 Hz로 정책에 요청하고 응답은 48 ms 뒤, 차량 명령은 18 ms 뒤부터 적용한다. 자동 가속 입력은 없다. 규칙 스택은 자체 정지 해제 판단을 따른다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
+`sim_city`, `closed_loop.py`, `vec_eval.py`의 신경망 주행은 `--ets2-parity`가 기본이다. 10 Hz로 정책에 요청하고 응답은 48 ms 뒤, 차량 명령은 18 ms 뒤부터 적용한다. 자동 가속 입력은 없다. 규칙 스택은 자체 정지 해제 판단을 따른다. `metrics.json`의 `execution`과 주행 요약에 실제 실행 설정이 기록된다. 5단 공회전 접근에는 `--rig solo --start-gear 5 --start-speed 5.33`을 추가한다.
 
 [가상 시계](src/city/policy_clock.hpp)는 작업 중 들어온 장면 중에서 가장 최근 것만 보관한다. 추론을 시작할 수 있는 시각부터 지연을 계산하고 제어기는 원래 장면 시각부터 응답 나이를 계산한다. 실제 GPU 실행 시간은 처리량에만 영향을 준다. `metrics.json`의 `policy.age_ms`는 직접 제어가 적용된 프레임의 나이별 건수, `policy.dropped`는 대기 중 교체된 장면 수다. `episode.jsonl`의 `powertrain`은 SDK 기어, rpm, 적용 스로틀, 적용 브레이크, 리타더 단계, 엔진 브레이크, 경사각(rad) 순이다.
 
@@ -143,7 +141,7 @@ apps\learn\.venv-cuda\Scripts\python apps/sim/python/city_strips.py objects --ma
 
 [고정 물체](src/city/static_world.hpp)는 바닥에서 0.5~4 m 높이만 차체와 견준다. 연석은 넘어가고, 표지나 고깔처럼 밀리는 물체는 `metrics.json`의 `static_world.knocked`에 남기고 지나간다. 벽에 닿으면 `collision`에 물체의 종류, 이름, 지도 번호를 적는다. 미래를 갈라 보는 `run_branches`도 같은 판정을 쓴다.
 
-[가상 라이다](src/city/near_sensor.hpp)는 게임의 라이다 3대와 같은 자리, 각도, 5 Hz로 광선을 쏘고, 게임과 같은 [점유 분석](../../ros2/src/ets2_autonomy/src/perception/occupancy.hpp)으로 격자를 만든다. 철망과 나뭇잎은 광선의 절반이 통과한다. 격자는 Python MPPI의 `near` 입력과 규칙 주행의 장애물 정지에 들어간다. V3 신경망의 입력에는 격자가 없으므로 `city_vec` 묶음 실행은 접촉만 판정한다.
+[가상 라이다](src/city/near_sensor.hpp)는 게임의 라이다 3대와 같은 자리, 각도, 5 Hz로 광선을 쏘고, 게임과 같은 [점유 분석](../../ros2/src/ets2_autonomy/src/perception/occupancy.hpp)으로 격자를 만든다. 철망과 나뭇잎은 광선의 절반이 통과한다. 격자는 Python 이전 탐색기의 `near` 입력과 규칙 주행의 장애물 정지에 들어간다. 신경망의 입력에는 격자가 없으므로 `city_vec` 묶음 실행은 접촉만 판정한다.
 
 ## 녹화와 SIL 대조
 
@@ -217,7 +215,7 @@ $out = 'apps/sim/out/recorded-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 
 ```powershell
 $loop = 'apps/sim/python/closed_loop.py'
-$plan = 'apps/sim/scenarios/stage5_demo.json'
+$plan = 'apps/sim/scenarios/policy_demo.json'
 $out = 'apps/sim/out/development/' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 pixi run python $loop run --plan $plan --out $out --jobs 1 --summary-only
 pixi run python $loop summary --plan $plan --out $out --route-root .

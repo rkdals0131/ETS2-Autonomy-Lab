@@ -234,17 +234,17 @@
 
 [차량 시뮬레이터](../apps/sim/src/city/city_sim.cpp)
 
-[지도 제공기](../bridge/map_lane_provider/Program.cs)는 출구까지 여러 차로를 건너야 하는 경우에도 차로 정보를 1,500 m 이상 앞까지 준다. 저속 구역은 관측 범위 밖에 있어도 [장면](../ros2/src/ets2_autonomy/src/planning/neural_scene.hpp)이 시작 거리와 속도를 전하고, [첫 1초 목표 속도](../apps/sim/src/v3_observation.cpp)가 계획기와 같은 감속도로 낮아진다.
+[지도 제공기](../bridge/map_lane_provider/Program.cs)는 출구까지 여러 차로를 건너야 하는 경우에도 차로 정보를 1,500 m 이상 앞까지 준다. 저속 구역은 관측 범위 밖에 있어도 [장면](../ros2/src/ets2_autonomy/src/planning/neural_scene.hpp)이 시작 거리와 속도를 전하고, [첫 1초 목표 속도](../apps/sim/src/policy_observation.cpp)가 계획기와 같은 감속도로 낮아진다.
 
 기록된 궤적이 옆 차로로 이동하면 그 차로를 추종하고, 제어기가 직진을 선택하면 우측 복귀를 뺀 규칙 기반 차로 변경 요청이 있어도 원래 차로를 유지한다. 두 차로 중심에서 최종 횡방향 오차는 각각 0.3 m 미만이어야 한다.
 
-V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치하면, 기존 차로의 경계를 지나 해당 방향의 평행한 인접 차로 안에 들어온 트럭은 3초가 지나기 전에도 그 차로로 전환할 수 있다. 대상 차로의 방향과 전후 간격을 확인한다. 진입 전에는 기존 3초 규칙을 유지한다. [차로 변경](../ros2/src/ets2_autonomy/src/control/lane_change_request.hpp) 승인 전후 어느 때에 진입해도 직접 조향이 유효하고 목표 차로에 안착하면 변경을 마친다. 하나의 연속된 점등으로 두 번째 변경을 시작하지 않는다.
+신경망이 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치하면, 기존 차로의 경계를 지나 해당 방향의 평행한 인접 차로 안에 들어온 트럭은 3초가 지나기 전에도 그 차로로 전환할 수 있다. 대상 차로의 방향과 전후 간격을 확인한다. 진입 전에는 기존 3초 규칙을 유지한다. [차로 변경](../ros2/src/ets2_autonomy/src/control/lane_change_request.hpp) 승인 전후 어느 때에 진입해도 직접 조향이 유효하고 목표 차로에 안착하면 변경을 마친다. 하나의 연속된 점등으로 두 번째 변경을 시작하지 않는다.
 
-[정책 방향지시](../apps/learn/traj/v3_driver.py)는 5초 예측 중 인접 차로 중심 부근에 연속 0.5초 진입할 때 변경을 요청한다. 점등 후 감속으로 중심에 못 미쳐도 예측 마지막 0.5초 내내 같은 인접 차로 안에 있으면 방향을 유지한다. 반대 방향, 사라진 차로, 오래된 응답이나 전 후보 탈락으로 점등을 연장하지 않는다.
+[정책 방향지시](../apps/learn/traj/policy_driver.py)는 5초 예측 중 인접 차로 중심 부근에 연속 0.5초 진입할 때 변경을 요청한다. 점등 후 감속으로 중심에 못 미쳐도 예측 마지막 0.5초 내내 같은 인접 차로 안에 있으면 방향을 유지한다. 반대 방향, 사라진 차로, 오래된 응답이나 전 후보 탈락으로 점등을 연장하지 않는다.
 
 [우측 복귀](../ros2/src/ets2_autonomy/src/planning/behavior.cpp)는 규칙이 정하고, 제어기가 차로를 유지하는 동안 그대로 실행한다. 오른쪽 차로 앞 150 m 안에 20초 안에 따라잡을 차가 없고 앞뒤 간격이 비면 6초 뒤 점등한다. 경로를 보는 거리(1500 m) 안에서 왼쪽으로 합쳐지며 끝나는 차로로는 복귀하지 않는다. 20초는 독일 우측 통행 의무의 [경험칙](https://www.auto-motor-und-sport.de/verkehr/ausnahme-vom-rechtsfahrgebot-kennen-sie-die-20-sekunden-regel/)이다. 우측 복귀는 현재 속도로 점등 대기 시간이 지나기 전에 목적지의 차로 변경 금지 구간에 도달하면 새로 요청하지 않는다. 이 조건은 필수 출구와 이미 시작한 변경에는 적용하지 않는다.
 
-오프라인 Hybrid의 [측면 접촉 검사](../apps/learn/traj/v3.py)는 추월 차량이 깜빡이를 끈 채 1초 동안 인접 차로 안에 머물면 도로 곡률과 상대 횡속도를 반영한다. 인접 차로를 확인할 수 없으면 관측한 회전 속도를 사용한다. 자차가 옆 차로를 침범하는 후보도 검사한다.
+오프라인 안전 제한의 [측면 접촉 검사](../apps/learn/traj/motion_model.py)는 추월 차량이 깜빡이를 끈 채 1초 동안 인접 차로 안에 머물면 도로 곡률과 상대 횡속도를 반영한다. 인접 차로를 확인할 수 없으면 관측한 회전 속도를 사용한다. 자차가 옆 차로를 침범하는 후보도 검사한다.
 
 [지도 제공기](../bridge/map_lane_provider/Program.cs)가 도로 중간에서 경로를 다시 시작할 때 [차로 파일](../bridge/map_lane_provider/README.md)의 `rear_points`가 있으면 [정책 장면](../ros2/src/ets2_autonomy/src/planning/neural_scene.hpp)은 이전 경로의 번호와 관계없이 같은 도로의 후방 형상을 포함한다. [차로 추종](../ros2/src/ets2_autonomy/src/control/path_following.hpp)의 진행 거리와 이벤트 원점은 변경하지 않는다.
 
@@ -252,7 +252,7 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 [주행 노드](../ros2/src/ets2_autonomy/src/drive_speed/drive_node.hpp)는 차량마다 [제어 상태](../ros2/src/ets2_autonomy/src/control/drive_core.hpp)를 하나씩 보관한다. [대기 중](../ros2/src/ets2_autonomy/src/gt_drive_node.cpp)과 [야드 주행 중](../ros2/src/ets2_autonomy/src/drive_speed/yard.cpp)에도 방향지시등과 상호작용 버튼의 누적 입력을 유지한다. 도로 주행을 다시 시작하면 [세션](../ros2/src/ets2_autonomy/src/drive_speed/session.cpp)의 정책 응답과 현재 교통을 사용하고, 차로 변경과 조향 제어기의 이력은 초기화한다. [시작 차로 탐색](../ros2/src/ets2_autonomy/src/drive_speed/drive_node.cpp)과 주행 중 갱신에는 같은 [지도 파일 입력](../ros2/src/ets2_autonomy/src/drive_speed/road_files.hpp)을 쓴다. 계산한 명령은 [게임 메시지](../ros2/src/ets2_autonomy/src/drive_speed/drive_adapter.hpp)와 [시뮬레이터의 차량 입력](../apps/sim/src/city/drive_adapter.hpp)으로 값의 변경 없이 전달한다.
 
-[PlannerCore](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)는 [계획 노드](../ros2/src/ets2_autonomy/src/planner_node.cpp)의 [게임 어댑터](../ros2/src/ets2_autonomy/src/planner/adapter.hpp)와 [도시 SIL](../apps/sim/src/city/planner_adapter.hpp)에서 같은 관측과 시각에 같은 행동 트리, 정지점, 방향지시등과 [정책 장면](../ros2/src/ets2_autonomy/src/planning/neural_scene.hpp)을 산출한다. 차로와 경로를 구분하고 차량별로 정책 응답과 교통 이력을 유지한다. [도시 교통](../apps/sim/src/city/city_traffic.cpp)의 [AI 차량 상태](../apps/sim/src/city/city_traffic.hpp)에서 방향지시등은 좌회전 1, 우회전 2, 꺼짐 0으로 전달하며 [V3 관측](../apps/learn/traj/v3_obs.py)은 이를 미관측 128과 구분한다.
+[PlannerCore](../ros2/src/ets2_autonomy/src/planning/planner_core.cpp)는 [계획 노드](../ros2/src/ets2_autonomy/src/planner_node.cpp)의 [게임 어댑터](../ros2/src/ets2_autonomy/src/planner/adapter.hpp)와 [도시 SIL](../apps/sim/src/city/planner_adapter.hpp)에서 같은 관측과 시각에 같은 행동 트리, 정지점, 방향지시등과 [정책 장면](../ros2/src/ets2_autonomy/src/planning/neural_scene.hpp)을 산출한다. 차로와 경로를 구분하고 차량별로 정책 응답과 교통 이력을 유지한다. [도시 교통](../apps/sim/src/city/city_traffic.cpp)의 [AI 차량 상태](../apps/sim/src/city/city_traffic.hpp)에서 방향지시등은 좌회전 1, 우회전 2, 꺼짐 0으로 전달하며 [신경망 관측](../apps/learn/traj/observation.py)은 이를 미관측 128과 구분한다.
 
 직접 제어의 첫 유효 관측에서 전방 관측 범위 밖 출구를 위한 새 점등은 정책 응답을 한 주기 기다린다. 다음 주기까지 응답이 없으면 규칙이 점등한다. 관측 범위 안의 필수 출구, 운전자의 신호, 진행 중인 변경, 교차로 회전 신호와 부스 접근 시 규칙 제어는 유지한다.
 
@@ -272,11 +272,11 @@ V3가 주행 중이고 현재 요청과 실제 자동 방향지시등이 일치�
 
 [관측과 실제 응답](../apps/sim/python/replay_drive.py)을 [동일 제어기에 재생](../apps/sim/src/drive_replay.cpp)한다. 기록에 차로 파일이 아직 없거나 장애물 정지·차로 이탈·정지차 보호가 달라진 구간은 따로 집계한다. 나머지 진단 표본에서 직접 제어권 판정은 99% 이상 일치하고, 직접 제어 시 조향 목표와 가속 요청 MAE는 각각 0.005, 0.05 m/s² 이하여야 한다. 최종 액추에이터 명령의 오차도 별도로 기록한다.
 
-V3 규칙 병용 모드는 속력 2 m/s 이하로 관측한 차량의 등속 점유 영역과 트럭 또는 연결 차체가 겹치는 후보를 제외한다. 차체 전체보다 뒤에서 같은 방향으로 접근하고 8초간 중심이 자차 폭 안에 머무르는 뒤차는 현재 위치에서 충돌을 검사한다. 더 빠른 차는 앞범퍼를 완전히 지나갈 때까지 1초 앞의 측면 접촉을 검사한다. 두 V3 모드 모두 모든 후보가 0점이면 현재 조향을 유지하고 정지한다. 4 m/s 이상이거나 앞차·정지선에 필요하면 4 m/s²까지 감속하고, 그보다 느리면 약 1초에 멈추는 감속을 쓴다. 느린 정지로 주변 차에 닿으면 속도와 관계없이 4 m/s²로 멈춘다.
+안전 제한을 적용한 신경망은 속력 2 m/s 이하로 관측한 차량의 등속 점유 영역과 트럭 또는 연결 차체가 겹치는 후보를 제외한다. 차체 전체보다 뒤에서 같은 방향으로 접근하고 8초간 중심이 자차 폭 안에 머무르는 뒤차는 현재 위치에서 충돌을 검사한다. 더 빠른 차는 앞범퍼를 완전히 지나갈 때까지 1초 앞의 측면 접촉을 검사한다. 두 신경망 모드 모두 모든 후보가 0점이면 현재 조향을 유지하고 정지한다. 4 m/s 이상이거나 앞차·정지선에 필요하면 4 m/s²까지 감속하고, 그보다 느리면 약 1초에 멈추는 감속을 쓴다. 느린 정지로 주변 차에 닿으면 속도와 관계없이 4 m/s²로 멈춘다.
 
 [회전 판단](../ros2/src/ets2_autonomy/src/control/junction_turn.cpp)이 계산한 가속도 상한은 [직접 제어](../ros2/src/ets2_autonomy/src/control/policy_drive.hpp)의 가속 요청에도 적용한다. 더 강한 감속 요청은 유지한다. 정지 상태에서 요청이 0 이하이면 정지 제동을 유지한다.
 
-[공통 패커](../apps/sim/src/v3_observation.cpp)는 속도 예고와 제한속도, 차간 시간, 직전 가속 요청을 관측으로 제공한다. 도로 제한속도에 대한 운전자 설정을 구역 제한에 가산하지 않는다. [V4](../apps/learn/traj/v4.py)의 일반 추론에서는 신경망이 제안한 궤적을 학습한 점수로 선택한다. 속도 예고를 근거로 별도 규칙이 후보의 가속 요청이나 순위를 바꾸지 않는다.
+[공통 패커](../apps/sim/src/policy_observation.cpp)는 속도 예고와 제한속도, 차간 시간, 직전 가속 요청을 관측으로 제공한다. 도로 제한속도에 대한 운전자 설정을 구역 제한에 가산하지 않는다. [신경망](../apps/learn/traj/policy_model.py)의 일반 추론에서는 신경망이 제안한 궤적을 학습한 점수로 선택한다. 속도 예고를 근거로 별도 규칙이 후보의 가속 요청이나 순위를 바꾸지 않는다.
 
 정책 기록의 `choice_terms.zero_mask`는 후보 순서대로 각 안전 항이 0인 경우를 나타낸다. 접촉(`clear`) 1, 도로(`drivable`) 2, 신호(`signal`) 4, 속도(`speed_cap`) 8을 더한다. 예를 들어 6은 도로와 신호 항이 함께 0인 경우다.
 
@@ -284,15 +284,15 @@ V3 규칙 병용 모드는 속력 2 m/s 이하로 관측한 차량의 등속 점
 
 나란한 차로의 경로 진행률 계산 일치
 
-[경로 평가](../apps/learn/traj/v3_teacher.py) [신경망 입력 계산](../apps/learn/traj/v3.py)
+[경로 평가](../apps/learn/traj/scorer.py) [신경망 입력 계산](../apps/learn/traj/motion_model.py)
 
-출구를 위해 여러 차로를 옮길 때는 현재 위치에서 진입할 수 있는 인접 차로부터 선택한다. 오프라인 [방향지시기](../apps/learn/traj/v3_driver.py)는 제한속도와 현재 속도 중 큰 값으로 차로마다 45초를 달리는 거리(260~1,500 m) 안에 출구가 있으면 그 방향으로 이미 켠 신호를 간격이 열릴 때까지 유지한다.
+출구를 위해 여러 차로를 옮길 때는 현재 위치에서 진입할 수 있는 인접 차로부터 선택한다. 오프라인 [방향지시기](../apps/learn/traj/policy_driver.py)는 제한속도와 현재 속도 중 큰 값으로 차로마다 45초를 달리는 거리(260~1,500 m) 안에 출구가 있으면 그 방향으로 이미 켠 신호를 간격이 열릴 때까지 유지한다.
 
 룰베이스의 [출구 접근](../ros2/src/ets2_autonomy/src/planning/exit_approach.hpp)은 출구 차로가 열리는 곳에서의 속도를 정하고 그곳까지 0.45 m/s²로 미리 줄인다. 나란한 구간을 지나는 시간이 차로마다 4초, 자리 잡기 2초, 틈을 기다리는 4초를 더한 것보다 길어야 한다. 옆 차로의 흐름보다 4 m/s 느린 속도로도 [차로를 바꿀 틈](../ros2/src/ets2_autonomy/src/control/lane_gap.hpp)이 제때 오면 그보다 더 줄이지 않는다. 옆 차들이 지금 속도를 지킨다고 보고, 틈이 온 뒤에도 차로를 모두 건널 거리가 남아야 제때로 친다. [차로 변경 대기](../ros2/src/ets2_autonomy/src/control/lane_change_request.hpp)는 남은 시간이 20초보다 짧은데 옆이나 앞의 차에 막히면 그 차보다 4 m/s 느리게 뒤로 물러난다.
 
-차로 폭이 3.5 m인 시험에서 현재 경로와 횡방향으로 0 m, 3.5 m, 8 m 떨어진 세 궤적을 비교한다. 두 계산 방식이 현재 차로를 경로에 포함할 때는 각각 100%, 60%, 0%를, 옆 차로만 경로일 때는 0%, 100%, 0%를 산출해야 한다.
+차로 폭이 3.5 m인 시험에서 현재 경로와 횡방향으로 0 m, 3.5 m, 8 m 떨어진 세 궤적을 비교한다. 경로 평가에서 현재 차로를 경로에 포함할 때는 각각 100%, 60%, 0%를, 옆 차로만 경로일 때는 0%, 100%, 0%를 산출해야 한다.
 
-[지도 검사](../apps/sim/python/map_sanity.py)로 플레이어 경로를 확인한다. 유효한 출구까지 260 m 이내에서 두 차로 이상 옮겨야 할 때 [분기 수집](../apps/learn/traj/v3_stage5_branches.py)과 교사는 첫 이동 방향을 공유한다. 기한까지 진행한 거리의 인정 비율은 목표 방향 한 차로 100%, 직진 50%, 반대 방향 0%다. 경로 정보가 없으면 기존 계산을 유지한다.
+[지도 검사](../apps/sim/python/map_sanity.py)로 플레이어 경로를 확인한다. 유효한 출구까지 260 m 이내에서 두 차로 이상 옮겨야 할 때 [관측](../apps/learn/traj/observation.py)과 신경망의 경로 평가는 첫 이동 방향을 공유한다. 기한까지 진행한 거리의 인정 비율은 목표 방향 한 차로 100%, 직진 50%, 반대 방향 0%다. 경로 정보가 없으면 기존 계산을 유지한다.
 
 ### 교차로 통과
 
@@ -322,7 +322,7 @@ V3 규칙 병용 모드는 속력 2 m/s 이하로 관측한 차량의 등속 점
 
 ### 경로 추종
 
-학습한 모델은 주변 차량이 없는 경로에서 [차체가 도로를 벗어나지 않는 조건](learning/58_v3_unified_spec.md#req-ets-edge)을 만족해야 한다.
+학습한 모델은 주변 차량이 없는 경로에서 [차체가 도로를 벗어나지 않는 조건](learning/58_trajectory_contract.md#req-ets-edge)을 만족해야 한다.
 
 ### 교통이 있는 도로에서 주행
 
@@ -330,7 +330,7 @@ V3 규칙 병용 모드는 속력 2 m/s 이하로 관측한 차량의 등속 점
 
 다른 차량이 있는 도로에서 충돌과 신호 위반 없이 목적지 도착
 
-[학습 모델](../apps/learn/traj/v3_driver.py) [주행 평가 기준](learning/58_v3_unified_spec.md) [공식 평가 전용](learning/README.md)
+[학습 모델](../apps/learn/traj/policy_driver.py) [주행 평가 기준](learning/58_trajectory_contract.md) [공식 평가 전용](learning/README.md)
 
 신경망 단독 주행에서 완주율은 90% 이상, 충돌과 신호 위반은 각각 0건이어야 한다. 시뮬레이터가 도착을 기록하고 GPS 경로 진행률이 99%를 넘으며 앞범퍼가 목적지에서 10 m 미만일 때 완주로 센다.
 
@@ -401,9 +401,9 @@ Release 빌드에서 ACC MPC와 LCC MPC 각각 한 번의 연산에 걸리는 �
 
 주변 차량을 반영하는 주행 궤적을 10 Hz로 계산
 
-[추론 구현](../apps/learn/traj/v3_driver.py) [실게임 동시 실행 예산](learning/58_v3_unified_spec.md)
+[추론 구현](../apps/learn/traj/policy_driver.py) [실게임 동시 실행 예산](learning/58_trajectory_contract.md)
 
-V3Driver를 단독 실행할 때 배치 1, FP16 CUDA Graph, empty=False 조건에서 추론 시간의 99백분위수는 연속 호출 시 25.0 ms 이하, 10 Hz 호출 시 40.0 ms 이하여야 한다. GPU 메모리 사용량 증가는 400 MiB 이하이며 유한하지 않은 출력은 0건이어야 한다.
+PolicyDriver를 단독 실행할 때 배치 1, FP16 CUDA Graph, empty=False 조건에서 추론 시간의 99백분위수는 연속 호출 시 25.0 ms 이하, 10 Hz 호출 시 40.0 ms 이하여야 한다. GPU 메모리 사용량 증가는 400 MiB 이하이며 유한하지 않은 출력은 0건이어야 한다.
 
 주변 차량이 있는 합성 장면으로 20회 예열하고 연속 100회와 0.1초 간격 30회를 측정한다. 준비된 관측값을 GPU로 복사하는 시점부터 결과를 CPU로 가져와 반환할 때까지 측정한다. 호출 사이의 대기 시간과 장면 전처리는 제외한다. 모델을 불러오기 전과 예열 및 두 측정 구간 직후의 GPU 메모리 사용량을 비교한다. 게임과 함께 실행할 때는 별도 기준인 1.0 GiB와 80 ms를 적용한다.
 

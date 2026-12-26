@@ -13,6 +13,6 @@
 
 ## 계획과 적용의 경계
 
-[런처](../../apps/launcher/README.md)에서 룰베이스, 신경망(기록만), 신경망을 고른다. 신경망은 따라갈 선과 가속 요청을 낸다. 차로 위에서는 조향 제어기가 그 선을 [차로 안의 경로](61_rig_path.md)로 다듬어 따라간다. 게임과 도시 SIL의 V3 적용 조건은 [직접 제어 계약](../requirements.md#req-ets-trajectory)을 따른다. `policy=command`는 [전술 ONNX](../learning/38_policy_contract.md)의 자발적 차로 변경 경로다.
+[런처](../../apps/launcher/README.md)는 룰베이스로 게임을 실행한다. 신경망은 개발용 시뮬레이터에서 실행한다. 신경망은 따라갈 선과 가속 요청을 낸다. 차로 위에서는 조향 제어기가 그 선을 [차로 안의 경로](61_rig_path.md)로 다듬어 따라간다. 게임과 도시 SIL의 궤적 모델 적용 조건은 [직접 제어 계약](../requirements.md#req-ets-trajectory)을 따른다. `policy=command`는 [전술 ONNX](../learning/38_policy_contract.md)의 자발적 차로 변경 경로다.
 
 회전 시 뒤차체의 안쪽 궤적은 [회전 경로](../figures/04_mpc_junction_turn_swept_path.png), [차로 변경](../figures/05_mpc_highway_lane_change_trajectory.png), [후진 주차](../figures/06_articulated_reverse_parking_maneuver.png) 그림을 참고한다. 현재 실증 범위는 [B더블 회귀](../learning/55_recorded_regression.md)에 있다.
