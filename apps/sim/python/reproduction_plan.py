@@ -179,8 +179,8 @@ def scenario(strip, name, rank, case, start, speed, injection=None, *, measured=
         args.extend(["--inject", injection])
     key = f"{name}-{rank}-{case}"
     return dict(name=key, base=key, strip=name, case=case, lane=rank, route_kind="own", turn="own",
-                overtake="auto", seed=seed, base_seed=seed, args=args, phase=1, dump=False,
-                policy="v3", model="apps/learn/runs/v3-stage5/v3/r0_s5/best.pt", neural_args="--v3-hybrid")
+                overtake="auto", seed=seed, base_seed=seed, args=args, phase=0, dump=False,
+                policy="teacher", model=None)
 
 
 def recorded_starts(frame_ids, begin, end, *, towing=False):

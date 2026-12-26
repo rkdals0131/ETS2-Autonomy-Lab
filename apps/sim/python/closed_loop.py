@@ -1,6 +1,6 @@
 """도시 SIL에서 규칙 스택과 직접 제어 정책을 평가한다.
 
-plan은 teacher, mppi, v3-teacher, v3=<체크포인트>를 조합한다.
+plan은 teacher, v3=<체크포인트>와 과거 자료 수집용 v3-teacher를 조합한다.
 run은 기존 주행 계획에도 정책의 실게임 지연과 조향·가속 요청을 적용한다.
 summary는 시뮬레이터 종료 사유와 GPS 도착을 구분해 기록한다.
 """
@@ -33,7 +33,7 @@ import recorded_names  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
-WORKERS = ("mppi", "v3-teacher", "v3")
+WORKERS = ("v3-teacher", "v3")
 DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
@@ -67,6 +67,8 @@ def plan(args):
     base = recorded_names.plan(json.loads(Path(args.from_plan).read_text(encoding="utf-8")))["runs"] if args.from_plan else CB.plan(args)
     runs = []
     for b in base:
+        # Reuse the scene, never the previous policy's hybrid or collection flags.
+        b = {k: v for k, v in b.items() if k != "neural_args"}
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
             sim_args = list(b["args"]) + extra

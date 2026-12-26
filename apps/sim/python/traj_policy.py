@@ -1,6 +1,6 @@
 """실게임과 도시 SIL의 직접 제어 정책 실행기.
 
---v3 <체크포인트>는 신경망, --v3-teacher는 학습 자료 생성용 교사, 둘 다 없으면 Python MPPI다.
+--v3 <체크포인트>로 신경망을 실행한다. --v3-teacher는 과거 학습 자료 생성용이다.
 정책은 장면 기준 궤적과 조향·가속 요청을 함께 반환한다.
 """
 from __future__ import annotations
@@ -36,15 +36,18 @@ class Policy:
                  v3_teacher=False, collect_rig=None, v3=None, v3_hybrid=False, v3_audit=False,
                  v3_value_weight=None):
         t0 = time.perf_counter()
+        if not v3 and not v3_teacher:
+            raise ValueError("A checkpoint or explicit offline teacher is required")
         import torch
-        from mppi import planner as P
         torch.set_num_threads(1)
         self.torch = torch
         if device == "cuda" and not torch.cuda.is_available():
             device = "cpu"
-        cfg = P.Config(samples=samples)
-        for key, value in (overrides or {}).items():
-            setattr(cfg, key, type(getattr(cfg, key))(value))
+        if v3_teacher or collect_rig:
+            from mppi import planner as P
+            cfg = P.Config(samples=samples)
+            for key, value in (overrides or {}).items():
+                setattr(cfg, key, type(getattr(cfg, key))(value))
         if v3:
             if device != "cuda":
                 raise RuntimeError("V3Driver requires CUDA")
@@ -189,9 +192,9 @@ def serve_episodes(args, view=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    policy = p.add_mutually_exclusive_group()
+    policy = p.add_mutually_exclusive_group(required=True)
     policy.add_argument("--v3-teacher", action="store_true", help="offline v3 multi-lane lattice with an MPPI candidate")
-    policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
+    policy.add_argument("--v3", type=Path, help="CUDA V4 or archived V3 road model, RAW by default")
     p.add_argument("--view", choices=("gui", "capture"))
     p.add_argument("--capture-frame", type=int, action="append", default=[])
     p.add_argument("--view-speed", type=float, default=1.)

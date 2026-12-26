@@ -277,29 +277,16 @@ class Proposal(nn.Module):
         self.register_buffer("side", torch.tensor([0., 1., -1.]*5+[0.]))
         self.register_buffer("accel", torch.tensor([-3., -1., 0., .5, 1.2]).repeat_interleave(3))
 
-    def lateral_profile(self, ref, at, residual, demand=None):
+    def lateral_profile(self, ref, at, residual):
         b = len(ref)
         seconds = torch.arange(1, 9, device=ref.device)
         u = (seconds/4).clamp_max(1.)
         left, right = at[..., 8], at[..., 9]
         side = self.side[None, :, None]
-        if demand is not None:
-            side = demand.sides(side)
         lane = torch.where(side > 0, left, right)
         _, d0 = project(ref, ref.new_zeros(b, 1, 2))
         d0 = d0[:, :, None]
-        if demand is None:
-            target = torch.where(side == 0, 0., torch.where(lane != 0, lane, side*.6))
-        else:
-            # A joining or diverging centreline is not always an adjacent
-            # lane. Keep short in-lane corrections available on narrow bends.
-            width = at[..., 5]
-            neighbor = (lane.abs() >= .5*width) & (lane.abs() <= 1.6*width)
-            neighbor = neighbor & demand.allows_lane(side)
-            spread = (width/2-1.275).clamp(0., .25)
-            target = torch.where(side == 0, 0., torch.where(neighbor, lane, side*spread))
-            residual = .1*residual.tanh()
-            u = torch.where(neighbor & (side != 0), u, (seconds/3).clamp_max(1.))
+        target = torch.where(side == 0, 0., torch.where(lane != 0, lane, side*.6))
         # Keep the original operation order at zero offset, including FP32 rounding.
         lateral = d0 + (target-d0)*u.square()*(3-2*u) + residual
         dense = F.interpolate(torch.cat((d0.expand(-1, K, -1), lateral), -1),
@@ -322,10 +309,7 @@ class Proposal(nn.Module):
     def simulate(self, o, controls, articulated):
         return rollout(o, controls, articulated)
 
-    def cruise_limits(self):
-        return self.accel.float()[None]
-
-    def forward(self, o, enc, articulated=True, demand=None):
+    def forward(self, o, enc, articulated=True):
         scene, mask = enc
         b = len(scene)
         ref = o["corridor"]
@@ -337,18 +321,15 @@ class Proposal(nn.Module):
         residual = self.knots(h).float().view(b, K, 8, 2)
         cfg = CFG
         state = o["ego_hist"][:, -1]
-        request = (self.requests(o, residual) if demand is None else
-                   demand.requests(o, self.cruise_limits(), residual))
+        request = self.requests(o, residual)
         req = F.interpolate(torch.cat((request[..., :1], request), -1), size=81,
                             mode="linear", align_corners=True)[..., 1:].flatten(0, 1)
-        if demand is not None:
-            req = demand.start(req.view(b, K, 80)).flatten(0, 1)
         # Same lag and steering law as tracker_seed, with a batched current-lane reference.
         controls = torch.stack((torch.zeros_like(req), req), -1)
         speed = rollout(o, controls.view(b, K, 80, 2), False)[0][..., 3].flatten(0, 1)
         s = speed.cumsum(1)*cfg.dt
         at = take(ref, station(ref, s.view(b, K, 80)[..., 9::10]).round().long())
-        lateral, dense = self.lateral_profile(ref, at, residual[..., 0], demand)
+        lateral, dense = self.lateral_profile(ref, at, residual[..., 0])
         knots = torch.stack((lateral, request), -1)
         if (not self.legacy_tracker and speed.is_cuda and torch.is_inference_mode_enabled()
                 and P.TRACKER_STEPS == 2 and speed.dtype == torch.float32):
@@ -425,8 +406,58 @@ def box_separation(delta, a, b, half, rig):
     return sep
 
 
+HISTORY_STEP_S = .5
+
+
+def passing_poses(o, passing, time, xy, angle):
+    """Follow a confirmed adjacent lane for the one-second side contact test."""
+    ref, attrs = o["corridor"], o["agent_attr"]
+    actors = o["agents"][:, :, -1]
+    s, offset = project(ref, actors[..., :2])
+    lane = take(ref, station(ref, s).round().long())
+    cosine = (actors[..., 2:4]*lane[..., 2:4]).sum(-1)
+    lateral = (actors[..., 3]*lane[..., 2]-actors[..., 2]*lane[..., 3])*actors[..., 4]
+    t = time[:10]
+    progress = s[..., None]+t*(cosine*o["agents"][:, :, -1, 4])[..., None]
+    at = take(ref, station(ref, progress).round().long())
+    side = offset > 0
+    adjacent = torch.where(side, lane[..., 8], lane[..., 9])
+    target = torch.where(side[..., None], at[..., 8], at[..., 9])
+    # Keep the measured drift and the orientation of the other box.
+    # If either edge would leave the lane, retain the crossing check.
+    d = offset[..., None]+t*lateral[..., None]
+    sin = (1-cosine.square()).relu().sqrt()
+    half = .5*(sin*attrs[..., 0]+cosine.abs()*attrs[..., 1])
+    inside = (offset-adjacent).abs()+half <= lane[..., 5]*.5
+    covered = ((at[..., 14] > 0) & (target != 0)
+               & ((d-target).abs()+half[..., None] <= at[..., 5]*.5))
+    parallel = (passing & (attrs[..., 9] > 0) & (cosine > 0) & (adjacent != 0) & inside
+                & (s >= ref[:, :1, 4]) & (lane[..., 14] > 0) & covered.all(-1))
+    c, h = at[..., 2:4].unbind(-1)
+    c0, h0 = lane[..., 2:4].unbind(-1)
+    turn = torch.atan2(h*c0[..., None]-c*h0[..., None], c*c0[..., None]+h*h0[..., None])
+    # The inside lane travels a shorter arc than the reference.
+    along = progress-at[..., 4]+offset[..., None]*turn
+    curved = at[..., :2]+torch.stack((along*c-d*h, along*h+d*c), -1)
+    # Elsewhere an overtaker keeps its measured turn. A straight line would
+    # take every vehicle on the outside of a bend across the truck.
+    history = o["agents"][:, :, -2:]
+    (c0, h0), (c1, h1) = history[:, :, 0, 2:4].unbind(-1), history[:, :, 1, 2:4].unbind(-1)
+    rate = torch.atan2(h1*c0-c1*h0, c1*c0+h1*h0)/HISTORY_STEP_S
+    rate = rate.masked_fill(~(passing & (history[..., 6] > 0).all(-1)), 0.)
+    turned = rate[..., None]*t
+    chord = angle[..., None]+turned/2
+    reach = history[:, :, 1, 4:5]*t*torch.sinc(turned/(2*torch.pi))
+    arc = o["agents"][:, :, -1, None, :2]+reach[..., None]*torch.stack((chord.cos(), chord.sin()), -1)
+    near = torch.where(passing[..., None, None], arc, xy[..., :10, :])
+    near = torch.where(parallel[..., None, None], curved, near)
+    yaw = angle[..., None]+torch.where(parallel[..., None], turn, turned)
+    far = angle[..., None].expand(-1, -1, time[10:].numel())
+    return torch.cat((near, xy[..., 10:, :]), -2), torch.cat((yaw, far), -1)
+
+
 @torch.no_grad()
-def slow_contact(o, paths, demand=None):
+def slow_contact(o, paths):
     """Use all observed boxes, independent of learned relevance and predicted lane changes."""
     rig = o["rig_bodies"]
     centers, yaw = footprints(paths, rig)
@@ -470,10 +501,7 @@ def slow_contact(o, paths, demand=None):
                & (now[..., 1].abs() > half_width) & (closing > 0) & (now[..., 2] > 0))
 
     angle = o["poses"][:, 5:37, 2]
-    if demand is not None:
-        xy, angle = demand.passing_poses(o, passing, t, xy, angle)
-    else:
-        angle = angle[..., None]
+    xy, angle = passing_poses(o, passing, t, xy, angle)
     delta = xy[:, None, :, None, :, None] - centers[:, :, None, None]
     angle = angle[:, None, :, None, :, None]
     half = o["agent_attr"][:, None, :, None, None, None, :2]/2
@@ -562,7 +590,7 @@ def boundary_corners(paths, rig):
     return torch.cat((tractor.unsqueeze(-3), corners[..., 1:, :, :]), -3)
 
 
-def road_features(o, paths, corners, *, clearance=False):
+def road_features(o, paths, corners):
     ref = o["corridor"]
     s, offset = project(ref, corners)
     idx = station(ref, s).round().long()
@@ -583,12 +611,7 @@ def road_features(o, paths, corners, *, clearance=False):
     excess = (paths[..., 3]-allowed).relu().sum(-1)*CFG.dt
     over, stop = signal_features(o, progress.amax(-1), paths[..., -1, 3], progress[..., -1])
     route = route_efficiency(o, progress, d, idx)
-    result = edge, over, stop, excess, route, tail
-    if clearance:
-        # Retain a soft 20 cm margin over the first four seconds. Reuse the
-        # projection of every body, without changing the 5 cm edge test.
-        return result, (signed[..., 1:41]+.2).relu().mean(-1)
-    return result
+    return edge, over, stop, excess, route, tail
 
 
 def route_efficiency(o, progress, d, idx):
@@ -619,7 +642,7 @@ def route_efficiency(o, progress, d, idx):
     return (earned/target.clamp_min(10.)).clamp(0., 1.)
 
 
-def physics(o, paths, controls, ids=None, world=None, *, clearance=False):
+def physics(o, paths, controls, ids=None, world=None):
     """Batch of arbitrary candidates. Four-channel archives lack articulation only."""
     if paths.shape[-1] == 4:
         replay, _ = rollout(o, controls)
@@ -633,10 +656,7 @@ def physics(o, paths, controls, ids=None, world=None, *, clearance=False):
     else:
         traffic = interactions(o, ids, centers, yaw, world, short)
     corners = boundary_corners(paths, rig)
-    road = road_features(o, paths, corners, clearance=clearance)
-    if clearance:
-        road, cost = road
-    edge, over, stop, excess, progress, tail = road
+    edge, over, stop, excess, progress, tail = road_features(o, paths, corners)
     state = o["ego_hist"][:, None, -1]
     def derivative(x, start):
         return torch.diff(x, dim=-1, prepend=start.expand_as(x[..., :1]))/CFG.dt
@@ -654,7 +674,7 @@ def physics(o, paths, controls, ids=None, world=None, *, clearance=False):
     features = torch.stack((*traffic[:5], edge, over, stop, excess, progress,
                             acc.square().mean(-1), lat.abs().amax(-1), jerk.square().mean(-1),
                             steer.abs().amax(-1), continuity, tail, *traffic[5:]), -1)
-    return (features, cost) if clearance else features
+    return features
 
 
 def terminal_features(o, paths):
@@ -782,9 +802,9 @@ class V3(Forecast):
         self.encoder.load_state_dict({k[8:]: v for k, v in checkpoint["model"].items() if k.startswith("encoder.")})
         self.world.load_state_dict({k[6:]: v for k, v in checkpoint["model"].items() if k.startswith("world.")})
 
-    def forward(self, o, hybrid=False, value_weight=None, empty=False, demand=None):
+    def forward(self, o, hybrid=False, value_weight=None, empty=False):
         enc = self.encoder(o)
-        knots, paths, controls, angle = self.proposal(o, enc, demand=demand)
+        knots, paths, controls, angle = self.proposal(o, enc)
         ids = world = None
         if not empty:
             ids = relevant(o, paths)
@@ -795,13 +815,11 @@ class V3(Forecast):
             world = self.world(o, enc, ids, queries, present)
         features = physics(o, paths, controls, ids, world)
         heads, scores = self.scorer(paths, controls[..., 1], enc, features, hybrid, value_weight,
-                                    terminal_features(o, paths), slow_contact(o, paths, demand) if hybrid else None)
+                                    terminal_features(o, paths), slow_contact(o, paths) if hybrid else None)
         choice = scores.argmax(1)
         applied = torch.stack((angle/P.WHEEL_PER_APPLIED, controls[..., 1]), -1)
         result = dict(knots=knots, paths=paths, controls=controls, features=features, heads=heads,
                       scores=scores, choice=choice, traj=take(paths, choice), selected_controls=take(applied, choice))
-        if demand is not None:
-            result["applied"] = applied
         if world is not None:
             result.update(ids=ids, active=world[2], future=world[0][:, :K], logits=world[1][:, :K])
         return result

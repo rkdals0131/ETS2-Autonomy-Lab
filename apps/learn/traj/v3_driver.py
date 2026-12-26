@@ -1,4 +1,4 @@
-"""V3의 실게임·배치 SIL·오프라인 추론. 한 호출당 CUDA 그래프를 한 번 재생한다."""
+"""신경망 배치 SIL과 오프라인 추론. 한 호출당 CUDA 그래프를 한 번 재생한다."""
 import base64
 from dataclasses import dataclass
 import hashlib
@@ -11,11 +11,29 @@ import torch
 
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3, v3_teacher as teacher
-from .cruise import RoadDemand, driving, required_lanes
 from .scene import tracking_answer
 from .v3 import K, N, RIG, V3, load_stage12_r0, take
 from .v3_road_data import decision_metrics
-from .v3_obs import DRIVING_WIDTH, History, WIDTH, observe, views
+from .v3_obs import CRUISE, DRIVING_WIDTH, History, WIDTH, observe, views
+
+
+def driving(o):
+    """Speeds allowed zero to six seconds ahead, the road's limit, the headway and the last request."""
+    if "cruise" in o:
+        return o["cruise"].split(tuple(CRUISE.values()), -1)
+    # Archived observations lack the rules' own inputs.
+    ref, now = o["corridor"], o["ego_hist"][:, -1].float()
+    ahead = torch.arange(CRUISE["speeds"], device=now.device)*now[:, 3:4].clamp_min(3.)
+    return v3.interpolate(ref[..., 15], v3.station(ref, ahead)), ref[:, 30, 15:16], 1.3, now[:, 4:5]
+
+
+def required_lanes(o):
+    """Keep an existing indicator on while waiting for an exit lane to open."""
+    delta, due = o["corridor_meta"][:, 5:6], o["corridor_meta"][:, 6:7]
+    # Use the posted limit while queuing. Match the route flags in the map.
+    pace = o["ego_hist"][:, -1, 3:4].float().maximum(driving(o)[1])
+    reach = (45.*delta.abs()*pace).clamp(260., 1500.)
+    return torch.where((due >= 0) & (due < reach), delta, 0.)
 
 
 def measured_edge(scene, w):
@@ -208,39 +226,8 @@ class Actions:
                                                               all_zero=zero, zero_mask=self.zero_mask[i].tolist()))
 
 
-class DriveDemand(RoadDemand):
-    def requests(self, o, limits, residual):
-        requests = super().requests(o, limits, residual)
-        ref = o["corridor"]
-        end = o["corridor_meta"][:, :1]
-        v = self.speed
-        self.short_horizon = ((v.square() > 2*v3.CFG.stop_decel*(end-scorer.EGO_FRONT_M))
-                              & (self.line > end) & (v > self.target))
-        # Keep the last, centreline braking proposal on the achievable speed
-        # envelope, which already includes upcoming curves and speed limits.
-        s = torch.zeros_like(v)
-        commands = []
-        for _ in range(8):
-            cap = v3.interpolate(ref[..., 13], v3.station(ref, s+v))
-            cruise = self.target.maximum(v-v3.CFG.stop_decel)
-            acc = (cap.minimum(cruise)-v).clamp(v3.CFG.accel_min, 0.)
-            commands.append(acc)
-            s = s+v+.5*acc
-            v = v+acc
-        brake = torch.cat(commands, 1)
-        # Retain the stronger centreline anchor if the gentler trajectory
-        # runs wide. Both pass through the normal tracker and physical checks.
-        strong = brake.minimum(limits[:, :1])
-        first = torch.where(self.short_horizon, strong[:, :1], self.first[:, 0])
-        self.first = torch.cat((first[:, None], self.first[:, 1:]), 1)
-        return torch.cat((torch.where(self.short_horizon, strong, requests[:, 0])[:, None],
-                          requests[:, 1:-1],
-                          torch.where(self.short_horizon, brake, requests[:, -1])[:, None]), 1)
-
-
 class FrozenV3(V3):
     """Keep the V3 neural feature distribution, with continuous physical limits."""
-    cruise = False
 
     def forward(self, o, hybrid=False, value_weight=None, empty=False):
         c = o["corridor"]
@@ -250,51 +237,29 @@ class FrozenV3(V3):
         # discrete junction feature only. Never modify the shared observation.
         room = (c[..., 6]-left >= road.JUNCTION_ROOM_M/2)*road.JUNCTION_ROOM_M
         prior = torch.cat((c[..., :6], (left+room)[..., None], (right-room)[..., None], c[..., 8:]), -1)
-        demand = None
-        if self.cruise:
-            demand = DriveDemand(o) if hybrid else RoadDemand(o)
-        result = super().forward(dict(o, corridor=prior), False, value_weight, empty, demand)
+        result = super().forward(dict(o, corridor=prior), False, value_weight, empty)
         paths, features = result["paths"], result["features"]
-        measured = v3.road_features(o, paths, v3.boundary_corners(paths, o["rig_bodies"]), clearance=self.cruise)
-        if self.cruise:
-            measured, cost = measured
-        edge = measured[0]
+        edge = v3.road_features(o, paths, v3.boundary_corners(paths, o["rig_bodies"]))[0]
         features[..., 5] = edge
-        if not hybrid and demand is None:
+        if not hybrid:
             return result
 
-        scores = result["scores"]
-        if hybrid:
-            # Reapply the four physical caps before selecting the command.
-            heads = result["heads"]
-            clear = (~v3.slow_contact(o, paths, demand)).float()
-            drivable = torch.where(edge > .05, (-3*edge).exp(), 1.)*(features[..., 15] <= 0)
-            signal = ((features[..., 6] == 0) & (features[..., 7] == 0)).float()
-            caps = torch.stack((clear, drivable, signal, (-.2*features[..., 8]).exp()), -1)
-            safety = torch.minimum(heads[..., :4], caps)
-            if demand is not None:
-                # Relax only the horizon veto when every proposal failed.
-                # Keep the learned drivable head and all other physical caps.
-                horizon = (demand.short_horizon & (features[..., 15] > 0) & (edge <= .05)
-                           & (clear > 0) & (signal > 0) & (safety[..., 3] > 0))
-                fallback = horizon & ~(safety > 0).all(-1).any(1, keepdim=True)
-                gentle = fallback[:, -1:] & (heads[:, -1:, :4] > 0).all(-1)
-                safety[:, -1, 1] = torch.where(gentle[:, 0], heads[:, -1, 1], safety[:, -1, 1])
-                safety[:, 0, 1] = torch.where((fallback[:, :1] & ~gentle)[:, 0], heads[:, 0, 1], safety[:, 0, 1])
-            weight = self.scorer.value_weight if value_weight is None else value_weight
-            quality = v3.total_score(torch.ones_like(safety), heads[..., 4:8], heads[..., 8], weight)
-            a, b, c, d = safety.unbind(-1)
-            scores = (a*b*c*d)*quality
-            result["heads"] = torch.cat((safety, heads[..., 4:]), -1)
-        if demand is not None:
-            scores = demand.prefer(o, scores, paths, result["controls"], features, cost)
+        # Reapply the four physical caps before selecting the command.
+        heads = result["heads"]
+        clear = (~v3.slow_contact(o, paths)).float()
+        drivable = torch.where(edge > .05, (-3*edge).exp(), 1.)*(features[..., 15] <= 0)
+        signal = ((features[..., 6] == 0) & (features[..., 7] == 0)).float()
+        caps = torch.stack((clear, drivable, signal, (-.2*features[..., 8]).exp()), -1)
+        safety = torch.minimum(heads[..., :4], caps)
+        weight = self.scorer.value_weight if value_weight is None else value_weight
+        quality = v3.total_score(torch.ones_like(safety), heads[..., 4:8], heads[..., 8], weight)
+        a, b, c, d = safety.unbind(-1)
+        scores = (a*b*c*d)*quality
+        result["heads"] = torch.cat((safety, heads[..., 4:]), -1)
         choice = scores.argmax(1)
-        if demand is not None:
-            selected = take(result.pop("applied"), choice)
-        else:
-            u = take(result["controls"], choice)
-            angle = v3.rollout(o, u[:, None], False)[1][:, 0]
-            selected = torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1)
+        u = take(result["controls"], choice)
+        angle = v3.rollout(o, u[:, None], False)[1][:, 0]
+        selected = torch.stack((angle/P.WHEEL_PER_APPLIED, u[..., 1]), -1)
         result.update(scores=scores, choice=choice, traj=take(paths, choice), selected_controls=selected)
         return result
 
@@ -302,7 +267,7 @@ class FrozenV3(V3):
 class V3Driver:
     """입력 행 순서와 독립적인 고정 배치. 요청 이력과 레버는 풀에서 읽고 제출한 뒤에만 갱신한다."""
 
-    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True, graph_rows=None, cruise=True):
+    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None, value_weight=None, *, batch_size=1, commands=True, graph_rows=None, extended=True):
         size = batch_size
         self.expert = expert
         self.decoder = teacher.CoupledDecoder() if audit or expert else None
@@ -330,16 +295,14 @@ class V3Driver:
                 # Pre-stage-5 files have no learned terminal head. Their
                 # reference scores use the unfused tracker's FP32 rounding.
                 self.net.proposal.legacy_tracker = "scorer.value_head.0.weight" not in state["model"]
-                cruise = cruise and not self.net.proposal.legacy_tracker
+                extended = extended and not self.net.proposal.legacy_tracker
                 load_stage12_r0(self.net, state)
         self.architecture = getattr(self.net, "architecture", "v3")
         self.net.half().cuda().eval()
         self.graph = None
         from .v4 import RoadIntentProposal
-        self.cruise = cruise and (isinstance(self.net, FrozenV3) or isinstance(self.net.proposal, RoadIntentProposal))
-        if isinstance(self.net, FrozenV3):
-            self.net.cruise = self.cruise
-        self.width = DRIVING_WIDTH if self.cruise else WIDTH
+        self.extended = extended and (isinstance(self.net, FrozenV3) or isinstance(self.net.proposal, RoadIntentProposal))
+        self.width = DRIVING_WIDTH if self.extended else WIDTH
         self.host = torch.empty((self.width+10)*size, dtype=torch.float32, pin_memory=True)
         self.input = torch.empty_like(self.host, device="cuda")
         end = self.width*size
@@ -361,7 +324,7 @@ class V3Driver:
         n = self.graph_rows
         rows = self.graph_input[:n*self.width].view(n, self.width)
         obs = views(rows)
-        if self.cruise:
+        if self.extended:
             obs["cruise"] = rows[:, WIDTH:]
         context = self.graph_input[n*self.width:].view(torch.float64).view(n, 5)
         self.result = self.net(obs, hybrid=self.hybrid, value_weight=self.value_weight, empty=False)
@@ -427,11 +390,11 @@ class V3Driver:
         rows = slice(start, start+len(paths))
         speed, _, previous, intent = torch.from_numpy(self.state[rows, :4]).float().unbind(1)
         obs = {k: torch.from_numpy(x) for k, x in views(self.rows[rows]).items()}
-        if self.cruise:
+        if self.extended:
             obs["cruise"] = torch.from_numpy(self.rows[rows, WIDTH:])
         zero = torch.zeros(len(paths), dtype=torch.bool)
-        lever, request = lane_signals(torch.from_numpy(paths), obs["corridor"], previous, intent, zero, speed, sustain=self.cruise,
-                                      required=required_lanes(obs)[:, 0] if self.cruise else None)
+        lever, request = lane_signals(torch.from_numpy(paths), obs["corridor"], previous, intent, zero, speed, sustain=self.extended,
+                                      required=required_lanes(obs)[:, 0] if self.extended else None)
         return lever.int().numpy(), request.int().numpy()
 
     def request(self, pool, slots=None):
@@ -547,7 +510,7 @@ class V3Driver:
             else:
                 np.copyto(dst, obs[key])
         ego = obs["ego_hist"][-1]
-        if self.cruise:
+        if self.extended:
             archived = {k: torch.from_numpy(x[None]) for k, x in views(self.rows[0]).items()}
             self.rows[0, WIDTH:] = np.concatenate([np.ravel(x) for x in driving(archived)])
         self.state[0] = ego[3], ego[6], 0, 0, 1
@@ -567,7 +530,7 @@ class V3Driver:
                     wall_infer_ms=self.last["infer_ms"],
                     vram_alloc_mb=torch.cuda.memory_allocated()/2**20,
                     vram_reserved_mb=torch.cuda.memory_reserved()/2**20,
-                    checkpoint_id=self.checkpoint_id, value_weight=self.value_weight, cruise=self.cruise,
+                    checkpoint_id=self.checkpoint_id, value_weight=self.value_weight, extended=self.extended,
                     corridor_meta=views(self.rows[0])["corridor_meta"].tolist(),
                     zero_mask=self.last["choice_terms"]["zero_mask"],
                     packed=base64.b64encode(self.host.numpy()).decode("ascii"))

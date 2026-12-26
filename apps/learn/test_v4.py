@@ -2,7 +2,7 @@
 
 검증 수준: 구성요소 시험
 [녹화](bev/bag_scene.py) [장면](traj/v4_data.py) [공동 학습](traj/v4_train.py) [보정](traj/v4_reliability.py)
-[주행](traj/v4.py) [교사](traj/v4_teacher.py) [빈 도로](traj/v4_empty.py) [배치 평가](../sim/python/vec_eval.py) [분기](traj/v3_stage5_branches.py)
+[주행](traj/v4.py) [교사](traj/v4_teacher.py) [빈 도로](traj/v4_empty.py) [계획](../sim/python/closed_loop.py) [배치 평가](../sim/python/vec_eval.py) [분기](traj/v3_stage5_branches.py)
 [회랑](mppi/road.py) [패커](../../ros2/src/ets2_autonomy/src/planning/mppi_world.hpp)
 """
 import numpy as np
@@ -476,6 +476,24 @@ def test_anchor_following_and_launch():
     assert (launch[..., 0][follows] > 0).all()
 
 
+def test_anchor_selection_uses_the_network():
+    """속도 예고가 있는 배치에서도 제안한 제어를 유지하고 학습한 점수로 후보를 고른다.
+    [구성요소 시험](../../docs/learning/60_rules_to_network.md#작업-순서와-크기)
+    """
+    model = v4.V4().eval()
+    model.proposal = v4.RoadIntentProposal().eval()
+    model.scorer = v4.AnchorScorer().eval()
+    o = {k: torch.from_numpy(x)[None] for k, x in observe(warm_scenes()[0])[0].items()}
+    o["cruise"] = torch.tensor([[6.]*7 + [20., 1.3, -1.]])
+    with torch.inference_mode():
+        result = model(o, empty=True)
+        _, paths, controls, _ = model.proposal(o, model.encoder(o))
+        _, scores = model.scorer(model.scorer.inputs(o, paths, result["features"]))
+    torch.testing.assert_close(result["controls"], controls)
+    torch.testing.assert_close(result["scores"], scores)
+    torch.testing.assert_close(result["traj"], v3.take(paths, scores.argmax(1)))
+
+
 def test_anchor_signal_independence():
     """정지선 위험이 같은 두 후보의 신호 안전도는 가속·저크와 순위 학습으로 달라지지 않는다."""
     net = v4.AnchorScorer()
@@ -561,6 +579,29 @@ def test_empty_oracle_and_value():
         second = model(o, value_weight=0., empty=True)
     assert not torch.equal(first["heads"][..., 8], second["heads"][..., 8])
     torch.testing.assert_close(first["scores"], second["scores"])
+
+
+def test_reuse_scene_without_policy_flags(tmp_path):
+    """과거 Hybrid 계획에서 장면을 가져와도 새 모델과 룰베이스는 이전 채점 방식을 상속하지 않는다."""
+    import json
+    from types import SimpleNamespace
+    import closed_loop
+    import vec_eval
+
+    old, out = tmp_path/"previous.json", tmp_path/"new.json"
+    scene = dict(name="exit", policy="v3", args=["--seed", "71307"], neural_args="--v3-hybrid")
+    old.write_text(json.dumps({"runs": [scene]}), encoding="utf8")
+    model = tmp_path/"network.pt"
+    model.touch()
+    closed_loop.plan(SimpleNamespace(from_plan=old, out=out, policies=f"teacher,v3={model}",
+                                     policy_sim_args="", dump=False, neural_args=""))
+    teacher, network = json.loads(out.read_text(encoding="utf8"))["runs"]
+    assert "--v3-hybrid" not in closed_loop.policy_command(network, tmp_path, "python")
+    tasks = vec_eval.groups(SimpleNamespace(model=str(model), mode=None), [teacher])
+    (checkpoint, hybrid, _, _), = tasks
+    assert checkpoint == model.resolve() and not hybrid
+    assert teacher["policy"] == "v3" and teacher["phase"] == 1
+
 
 
 def test_oracle_evaluation_scope():

@@ -1,4 +1,4 @@
-"""Windows 도시 SIL의 개발용 V3 계획을 같은 프로세스 안에서 실행한다."""
+"""Windows 도시 SIL의 개발용 신경망 계획을 같은 프로세스 안에서 실행한다."""
 import argparse
 from collections import defaultdict, deque
 from contextlib import ExitStack
@@ -35,16 +35,19 @@ def groups(args, runs):
     options = _policy_options()
     groups = defaultdict(deque)
     for row in runs:
+        if row["policy"] in cl.TEACHERS and args.model:
+            row.update(policy="v3", phase=1)
+            row.pop("neural_args", None)
         if row["policy"] != "v3":
-            raise ValueError("배치 실행기는 V3 전용입니다.")
+            raise ValueError("룰베이스 계획의 배치 추론에는 --model이 필요합니다.")
         row["args"] = cl.parity_args(row["args"])
         if args.model:
             row["model"] = args.model
         if not row.get("model") or not development(row["model"]):
-            raise ValueError("개발용 V3 체크포인트가 필요합니다.")
+            raise ValueError("개발용 신경망 체크포인트가 필요합니다.")
         model = (CB.ROOT/row["model"]).resolve()
         if not development(model) or not model.is_file():
-            raise ValueError("개발용 V3 체크포인트를 찾을 수 없습니다.")
+            raise ValueError("개발용 신경망 체크포인트를 찾을 수 없습니다.")
         flags = shlex.split(row.get("neural_args") or "")
         if args.mode:
             flags = [f for f in flags if f != "--v3-hybrid"]

@@ -6,7 +6,7 @@
 
     python apps/sim/python/bag_replay.py bridge/recordings/<세션>/bag <폴더> --at 200 260 --seconds 60
 
---at은 녹화 시작부터의 초다. <폴더>/plan.json을 vec_eval.py --plan에 넘긴다.
+--at은 녹화 시작부터의 초다. <폴더>/plan.json을 closed_loop.py run --plan에 넘긴다.
 """
 import argparse
 import bisect
@@ -27,7 +27,6 @@ STEP_S = .1
 # 게임의 AI 위치는 화면 프레임보다 드물게 갱신되어 같은 값과 두 걸음이 섞인다.
 SMOOTH_S = .042
 LOST_S = .5
-MODEL = "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
 
 
 def window(bag, topics, begin=None, end=None):
@@ -273,7 +272,7 @@ def extract(bag, folder, at, seconds, game, cache, *, margin_m=500.):
     print(f"{name}: 주변 차 {len({t['id'] for t in tracks})}대, 신호 {len(plans)}개"
           f"{'' if agreement is None else f' (기록과 일치 {agreement:.1%})'}, {length:g}초")
     return dict(name=name, base=name, strip=name, case="recorded", lane=0, route_kind="own", turn="own", overtake="auto",
-                seed=1, base_seed=1, args=args, phase=1, dump=False, policy="v3", model=MODEL, neural_args="--v3-hybrid")
+                seed=1, base_seed=1, args=args, phase=0, dump=False, policy="teacher", model=None)
 
 
 def main():

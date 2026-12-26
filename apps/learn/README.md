@@ -1,23 +1,23 @@
-# V3 학습과 추론
+# 도로 주행 모델 학습과 추론
 
 [동결 계약](../../docs/learning/58_v3_unified_spec.md) · [주행 결과](../../docs/learning/README.md) · [룰베이스와 신경망을 나누는 설계](../../docs/learning/60_rules_to_network.md) · [게임 설정](../launcher/README.md)
 
 ## 환경
 
-루트에서 Python 3.13으로 설치한다. 기존 가상 환경과 로컬 가중치가 있다면 그대로 쓴다. CUDA 환경은 런처와 재생에도 사용한다.
+루트에서 Python 3.13으로 설치한다. 기존 가상 환경과 로컬 가중치가 있다면 그대로 쓴다. CUDA 환경은 오프라인 추론과 녹화 재생에 사용한다.
 
 ```powershell
 py -3.13 -m venv apps/learn/.venv-cuda
 apps/learn/.venv-cuda/Scripts/python.exe -m pip install -r apps/learn/requirements-cuda.txt --extra-index-url https://download.pytorch.org/whl/cu132
 ```
 
-CPU 전용은 `requirements.txt`와 PyTorch CPU 인덱스를 사용한다. V3 주행에는 CUDA가 필요하다. 저장소 루트의 `pixi run test-city`로 공용 관측 패커를 빌드한다. 실게임과 오프라인 도구는 `mppi_world.dll`, 도시 풀은 `city_vec.dll`에서 같은 C++ 패커를 호출한다.
+CPU 전용은 `requirements.txt`와 PyTorch CPU 인덱스를 사용한다. 신경망 폐루프 주행에는 CUDA가 필요하다. 저장소 루트의 `pixi run test-city`로 공용 관측 패커를 빌드한다. 단건 추론은 `mppi_world.dll`, 도시 풀은 `city_vec.dll`에서 같은 C++ 패커를 호출한다.
 
 ## 정책과 데이터
 
-- [추론 진입점](../sim/python/traj_policy.py)의 `--v3 <경로>`는 RAW를 사용한다. `--v3-hybrid`는 규칙을 병용하고 `--v3-audit`는 선택 후 교사·물리 평가를 기록한다.
+- [추론 진입점](../sim/python/traj_policy.py)의 `--v3 <경로>`는 V4와 이전 V3 체크포인트를 지원한다. 기본은 RAW다. `--v3-hybrid`는 물리 안전 제한을 적용하고 `--v3-audit`는 선택 후 교사 평가를 기록한다. 예전 `cruise.py` 점수가 포함된 결과를 재현하려면 그때의 코드와 가중치를 사용한다.
 - [V3Driver](traj/v3_driver.py)는 단건과 배치 모두 요청한 크기의 CUDA 그래프를 처음 한 번만 준비한다.
-- Stage 5A 체크포인트는 `apps/learn/runs/v3-stage5/v3/r0_s5/best.pt`다. [런처](../launcher/README.md)와 [도시 SIL](../sim/README.md)에서 같은 파일을 지정한다.
+- 게임 [런처](../launcher/README.md)는 룰베이스로만 실행한다. 신경망은 [도시 SIL](../sim/README.md)이나 [녹화 재생](../replay/README.md)에서 체크포인트를 지정해 비교한다.
 - [장면 표본](../../docs/learning/42_trajectory_yard_sample_contracts.md) → [관측](traj/v3_obs.py) → [모델](traj/v3.py) → [주행](traj/v3_driver.py). [교사](traj/v3_teacher.py)는 학습과 사후 비교에 쓴다.
 - 학습은 게임 종료 후 `apps/learn`에서 실행한다. Stage 5A는 [데이터](traj/v3_stage5_data.py) → [학습](traj/v3_stage5_train.py) → [평가](traj/v3_stage5_eval.py) 순이다. 실험별로 `runs/` 아래 새 경로를 사용하고 녹화·가중치를 Git에 넣지 않는다.
 
